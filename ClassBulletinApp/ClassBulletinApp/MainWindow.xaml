@@ -1382,9 +1382,32 @@
                                                 Click="BtnAboutReleasePage_Click"/>
                                         <Button x:Name="BtnAboutDownload" Content="下载最新版" Padding="16,8" FontSize="13.5" Cursor="Hand"
                                                 Background="#E8F7EE" BorderBrush="#9BD3AE" Visibility="Collapsed"
-                                                ToolTip="直接下载最新版安装包"
+                                                ToolTip="在程序内下载安装包，显示进度并校验 SHA256"
                                                 Click="BtnAboutDownload_Click"/>
+                                        <!-- 一期：下载完成后只负责"告诉你文件在哪"，不执行安装包（二期再说） -->
+                                        <Button x:Name="BtnAboutOpenFolder" Content="打开所在文件夹" Padding="16,8" FontSize="13.5" Cursor="Hand"
+                                                Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}"
+                                                Visibility="Collapsed" ToolTip="在资源管理器中选中已下载的安装包"
+                                                Click="BtnAboutOpenFolder_Click"/>
+                                        <Button x:Name="BtnAboutCancelDownload" Content="取消下载" Padding="16,8" FontSize="13.5" Cursor="Hand"
+                                                Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}"
+                                                Visibility="Collapsed" ToolTip="停止下载并删除未完成的文件"
+                                                Click="BtnAboutCancelDownload_Click"/>
                                     </WrapPanel>
+                                    <!-- 下载进度：真百分比（服务器给了 Content-Length），约每 250ms 刷新一次 -->
+                                    <Border x:Name="PanelAboutProgress" Visibility="Collapsed" Margin="0,12,0,0" Padding="12,10"
+                                            Background="White" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <TextBlock x:Name="TxtAboutPercent" DockPanel.Dock="Right" Text="0%" FontSize="13" FontWeight="Bold"
+                                                           Foreground="#143A7A" Margin="12,0,0,0"/>
+                                                <TextBlock x:Name="TxtAboutProgressLabel" Text="准备下载…" FontSize="12.5" Foreground="#374151" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                            <ProgressBar x:Name="BarAboutDownload" Height="12" Minimum="0" Maximum="100" Value="0"
+                                                         Margin="0,8,0,0" BorderThickness="0"
+                                                         Foreground="{DynamicResource PrimaryBrush}" Background="{DynamicResource LineBrush}"/>
+                                        </StackPanel>
+                                    </Border>
                                     <TextBlock x:Name="TxtAboutUpdStatus" FontSize="13" Foreground="#374151" TextWrapping="Wrap"
                                                Margin="0,10,0,0" Text="尚未检查。点「检查更新」获取 Gitee 上的最新版本。"/>
                                     <Border x:Name="PanelAboutNotes" Visibility="Collapsed" Background="White"

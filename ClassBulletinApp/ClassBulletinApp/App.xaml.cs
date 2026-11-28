@@ -7068,6 +7068,43 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // 一期自更新：控件齐全且默认收起；SHA256SUMS 解析必须离线可验，
+            // 否则界面上的「校验通过」可能是假的（*文件名 与双空格两种格式都要认）。
+            Check("r170 程序内下载进度区与 SHA256 清单解析（离线）", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 8 };   // 关于页
+                w.Show();
+                w.UpdateLayout();
+
+                if (w.FindName("PanelAboutProgress") is not System.Windows.Controls.Border panel)
+                    throw new Exception("PanelAboutProgress 缺失");
+                if (panel.Visibility != Visibility.Collapsed)
+                    throw new Exception("下载进度区不该一开始就露出来");
+                if (w.FindName("BtnAboutOpenFolder") is not System.Windows.Controls.Button open
+                    || open.Visibility != Visibility.Collapsed)
+                    throw new Exception("「打开所在文件夹」初始不该可见");
+                if (w.FindName("BtnAboutCancelDownload") is not System.Windows.Controls.Button cancel
+                    || cancel.Visibility != Visibility.Collapsed)
+                    throw new Exception("「取消下载」初始不该可见");
+
+                const string sums =
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *ClassBulletinApp-1.0.26-setup-win-x64.exe\n" +
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  ClassBulletinApp-1.0.26-portable-win-x64.zip\n";
+                if (UpdateDownloader.ParseChecksum(sums, "ClassBulletinApp-1.0.26-setup-win-x64.exe") != new string('a', 64))
+                    throw new Exception("SHA256SUMS 的 *文件名 格式没解析出来");
+                if (UpdateDownloader.ParseChecksum(sums, "ClassBulletinApp-1.0.26-portable-win-x64.zip") != new string('b', 64))
+                    throw new Exception("SHA256SUMS 的双空格格式没解析出来");
+                if (UpdateDownloader.ParseChecksum(sums, "not-exist.exe") != null)
+                    throw new Exception("文件名不匹配却返回了哈希（会校验错文件）");
+                if (UpdateDownloader.ParseChecksum("deadbeef *x.exe", "x.exe") != null)
+                    throw new Exception("短哈希被当成 SHA256 接受了");
+
+                var p = new UpdateDownloadProgress { BytesRead = 50, TotalBytes = 200 };
+                if (System.Math.Abs(p.Percent - 25) > 0.001)
+                    throw new Exception("进度百分比算错：" + p.Percent);
+                return w;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());

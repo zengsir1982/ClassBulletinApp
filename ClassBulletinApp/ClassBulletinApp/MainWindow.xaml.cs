@@ -2967,6 +2967,23 @@ public partial class MainWindow : Window
     /// <summary>上次检查到的 Gitee 发布版本（「下载最新版」按钮要用它的直链）。</summary>
     private UpdateChecker.ReleaseInfo? _aboutRelease;
 
+    // 一期自更新：只下载 + 校验 + 打开所在文件夹，不执行安装包。
+    private CancellationTokenSource? _aboutDownloadCts;
+    private bool _aboutDownloading;
+    private string _aboutDownloadedPath = "";
+
+    /// <summary>检查更新 / 换版本时把上一次下载的界面状态清干净。</summary>
+    private void ResetAboutDownloadUi()
+    {
+        if (PanelAboutProgress != null) PanelAboutProgress.Visibility = Visibility.Collapsed;
+        if (BtnAboutOpenFolder != null) BtnAboutOpenFolder.Visibility = Visibility.Collapsed;
+        if (BtnAboutCancelDownload != null) BtnAboutCancelDownload.Visibility = Visibility.Collapsed;
+        if (BarAboutDownload != null) BarAboutDownload.Value = 0;
+        if (TxtAboutPercent != null) TxtAboutPercent.Text = "0%";
+        if (TxtAboutProgressLabel != null) TxtAboutProgressLabel.Text = "准备下载…";
+        _aboutDownloadedPath = "";
+    }
+
     /// <summary>切到「关于」标签时才刷新：里面的数据源 / 身份 / 课表规模会随操作变化。</summary>
     private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -3801,8 +3818,9 @@ public partial class MainWindow : Window
     /// <summary>检查更新：读 Gitee 上的最新发布版本（异步，不卡界面）。</summary>
     private async void BtnAboutCheck_Click(object sender, RoutedEventArgs e)
     {
-        if (BtnAboutCheck == null) return;
+        if (BtnAboutCheck == null || _aboutDownloading) return;
         BtnAboutCheck.IsEnabled = false;
+        ResetAboutDownloadUi();
         string oldText = BtnAboutCheck.Content as string ?? "检查更新";
         BtnAboutCheck.Content = "检查中…";
         if (TxtAboutUpdStatus != null) TxtAboutUpdStatus.Text = "正在连接 Gitee…";
@@ -3859,15 +3877,109 @@ public partial class MainWindow : Window
     private void BtnAboutReleasePage_Click(object sender, RoutedEventArgs e)
         => OpenUrl(UpdateChecker.ReleasePageUrl, "打开 Gitee 发布页");
 
-    private void BtnAboutDownload_Click(object sender, RoutedEventArgs e)
+    /// <summary>下载最新版：程序内下载 + 进度条 + SHA256 校验，完成后给「打开所在文件夹」。</summary>
+    private async void BtnAboutDownload_Click(object sender, RoutedEventArgs e)
     {
-        string url = _aboutRelease?.AssetUrl ?? "";
+        var info = _aboutRelease;
+        string url = info?.AssetUrl ?? "";
         if (string.IsNullOrWhiteSpace(url))
         {
             OpenUrl(UpdateChecker.ReleasePageUrl, "打开 Gitee 发布页");
             return;
         }
-        OpenUrl(url, "下载最新版");
+        if (_aboutDownloading) return;
+        await StartAboutDownloadAsync(info!);
+    }
+
+    private async Task StartAboutDownloadAsync(UpdateChecker.ReleaseInfo info)
+    {
+        _aboutDownloading = true;
+        var cts = new CancellationTokenSource();
+        _aboutDownloadCts = cts;
+
+        if (BtnAboutDownload != null) BtnAboutDownload.IsEnabled = false;
+        if (BtnAboutCheck != null) BtnAboutCheck.IsEnabled = false;
+        if (BtnAboutCancelDownload != null) { BtnAboutCancelDownload.IsEnabled = true; BtnAboutCancelDownload.Visibility = Visibility.Visible; }
+        if (BtnAboutOpenFolder != null) BtnAboutOpenFolder.Visibility = Visibility.Collapsed;
+        if (PanelAboutProgress != null) PanelAboutProgress.Visibility = Visibility.Visible;
+        if (BarAboutDownload != null) BarAboutDownload.Value = 0;
+        if (TxtAboutPercent != null) TxtAboutPercent.Text = "0%";
+        if (TxtAboutProgressLabel != null) TxtAboutProgressLabel.Text = "正在连接 Gitee…";
+        if (TxtAboutUpdStatus != null) TxtAboutUpdStatus.Text = "正在下载 " + info.AssetName + "，请勿关闭程序…";
+        TxtStatus.Text = "正在下载新版本安装包…";
+
+        // Progress<T> 在 UI 线程创建，回调自动回到 UI 线程，可直接改控件。
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (BarAboutDownload != null) BarAboutDownload.Value = p.Percent;
+            if (TxtAboutPercent != null) TxtAboutPercent.Text = p.Percent.ToString("0") + "%";
+            if (TxtAboutProgressLabel != null)
+                TxtAboutProgressLabel.Text = p.TotalBytes.HasValue
+                    ? "已下载 " + UpdateDownloader.FormatSize(p.BytesRead) + " / " + UpdateDownloader.FormatSize(p.TotalBytes.Value)
+                    : "已下载 " + UpdateDownloader.FormatSize(p.BytesRead);
+        });
+
+        UpdateDownloadResult result;
+        try
+        {
+            // 哈希计算是同步 CPU 活；整个下载放到线程池，避免占住 UI 线程。
+            result = await Task.Run(() => UpdateDownloader.DownloadAsync(
+                info.AssetUrl, info.AssetName, info.Tag, progress, cts.Token));
+        }
+        catch (Exception ex)
+        {
+            result = new UpdateDownloadResult { Message = "下载失败：" + ex.Message };
+        }
+        finally
+        {
+            _aboutDownloading = false;
+            _aboutDownloadCts = null;
+            cts.Dispose();
+            if (BtnAboutCheck != null) BtnAboutCheck.IsEnabled = true;
+            if (BtnAboutDownload != null) { BtnAboutDownload.IsEnabled = true; BtnAboutDownload.Content = "重新下载"; }
+            if (BtnAboutCancelDownload != null) { BtnAboutCancelDownload.IsEnabled = true; BtnAboutCancelDownload.Visibility = Visibility.Collapsed; }
+        }
+
+        if (PanelAboutProgress != null) PanelAboutProgress.Visibility = Visibility.Collapsed;
+        if (TxtAboutUpdStatus != null) TxtAboutUpdStatus.Text = result.Message;
+        TxtStatus.Text = result.Cancelled ? "已取消下载。" : result.Ok ? "安装包已下载完成。" : "下载失败。";
+
+        if (result.Ok)
+        {
+            _aboutDownloadedPath = result.FilePath;
+            if (BtnAboutOpenFolder != null) BtnAboutOpenFolder.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void BtnAboutCancelDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_aboutDownloading) return;
+        try
+        {
+            _aboutDownloadCts?.Cancel();
+            if (BtnAboutCancelDownload != null) BtnAboutCancelDownload.IsEnabled = false;
+            if (TxtAboutUpdStatus != null) TxtAboutUpdStatus.Text = "正在取消，正在删除未完成的文件…";
+        }
+        catch { }
+    }
+
+    /// <summary>在资源管理器里选中下载好的安装包（一期到此为止，不替用户运行）。</summary>
+    private void BtnAboutOpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_aboutDownloadedPath)) return;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("explorer.exe")
+            {
+                UseShellExecute = true,
+                Arguments = "/select,\"" + _aboutDownloadedPath + "\""
+            };
+            System.Diagnostics.Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "打不开下载文件夹：" + ex.Message;
+        }
     }
 
     private void BtnAboutCopy_Click(object sender, RoutedEventArgs e)
