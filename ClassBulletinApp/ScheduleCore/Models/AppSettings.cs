@@ -271,6 +271,18 @@ public class AppSettings
     public string UpgradeNoticeShownFor { get; set; } = "";
 
     /// <summary>
+    /// 上次联网检查「程序自身新版本」的时间（yyyy-MM-dd HH:mm）。空 = 从未检查过。
+    /// 启动后 20 秒静默检查，24 小时内不重复联网；与「课表自动更新」的 LastUpdateCheckInfo 无关。
+    /// </summary>
+    public string LastAppUpdateCheckAt { get; set; } = "";
+
+    /// <summary>
+    /// 已经弹过「发现新版本」提示的 Release tag（如 v1.0.28）。同版本不再打扰；
+    /// 用户点「稍后再说」不写这里，点「不再提醒此版本」才写。
+    /// </summary>
+    public string AppUpdateNoticeShownFor { get; set; } = "";
+
+    /// <summary>
     /// 旧调课记录被自动归入"各自所在周"的时间（yyyy-MM-dd HH:mm）。空 = 从未发生迁移。
     /// 用于升级提示里说明"你原来的调课记录已经被限定到具体某几天"。
     /// </summary>

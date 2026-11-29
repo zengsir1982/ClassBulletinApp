@@ -679,7 +679,11 @@ public partial class MainWindow : Window
         catch { }
 
         // 升级后一次性说明：等窗口真正显示出来再弹，否则 Owner 还没就位
-        Loaded += (_, _) => ShowUpgradeNoticeOnce();
+        Loaded += (_, _) =>
+        {
+            ShowUpgradeNoticeOnce();
+            ScheduleAppUpdateCheck();   // 软件自身新版本：20 秒后静默检查，24 小时一次
+        };
 
         // 空闲预热：把"第一次调课为什么要等几秒"摊到启动后的空闲时间上。
         // 首次拖动要现读全校课表 / 覆盖表 + 现 JIT 建表与刷新路径，冷启动那一下能明显卡住；
@@ -3878,6 +3882,102 @@ public partial class MainWindow : Window
         => OpenUrl(UpdateChecker.ReleasePageUrl, "打开 Gitee 发布页");
 
     /// <summary>下载最新版：程序内下载 + 进度条 + SHA256 校验，完成后给「打开所在文件夹」。</summary>
+    // ---------------------------------------------------------------------
+    // 软件自身更新（与「数据管理 → 课表自动更新」完全无关）
+    // ---------------------------------------------------------------------
+
+    /// <summary>启动后 20 秒静默检查一次程序自身的新版本；诊断模式完全跳过。</summary>
+    private async void ScheduleAppUpdateCheck()
+    {
+        if (App.IsDiagnostic) return;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(20));
+            await AutoCheckAppUpdateAsync();
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "自动检查软件更新失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// 自动检查 + 按角色分流：教室机只提示不弹窗，教师机弹「发现新版本」窗并可一键升级。
+    /// <para>网络失败、已是最新、24 小时内查过 —— 一律静默返回，不打扰教学。</para>
+    /// </summary>
+    private async Task AutoCheckAppUpdateAsync()
+    {
+        var st = Store.LoadSettings();
+
+        // 24 小时节流：先写时间再联网，失败时也不会每次启动都重试
+        if (!string.IsNullOrWhiteSpace(st.LastAppUpdateCheckAt)
+            && DateTime.TryParse(st.LastAppUpdateCheckAt, out var last)
+            && (DateTime.Now - last) < TimeSpan.FromHours(24))
+            return;
+
+        st.LastAppUpdateCheckAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        Store.SaveSettings(st);
+
+        var (ok, _, info) = await UpdateChecker.CheckAsync();
+        if (!ok || info == null || !info.IsNewer) return;
+
+        if (BoardSyncService.IsClassroomMachine)
+        {
+            // 用户拍板：教室机大屏不自动弹窗、不自动安装，只在界面上留一条提示，
+            // 由管理员到在场时手动处理。教学时段黑屏是事故，不能拿它换便利。
+            string tip = $"发现新版本 {info.Tag}（教室机不自动升级，请管理员在场时手动处理）";
+            TxtStatus.Text = tip;
+            if (TxtAboutUpdStatus != null) TxtAboutUpdStatus.Text = tip;
+            _aboutRelease = info;
+            if (BtnAboutDownload != null)
+            {
+                BtnAboutDownload.Visibility = Visibility.Visible;
+                BtnAboutDownload.Content = "下载 " + Shorten(info.AssetName, 26);
+            }
+            return;
+        }
+
+        if (!UserSession.CanManageUpdate) return;
+        if (string.Equals(st.AppUpdateNoticeShownFor, info.Tag, StringComparison.OrdinalIgnoreCase)) return;
+        if (_exiting || !IsVisible) return;   // 缩在托盘时不弹模态框
+
+        var prompt = new UpdatePromptWindow(info) { Owner = this };
+        prompt.ShowDialog();
+        if (prompt.Result == AppUpdateChoice.NeverForThisVersion)
+        {
+            var st2 = Store.LoadSettings();
+            st2.AppUpdateNoticeShownFor = info.Tag;
+            Store.SaveSettings(st2);
+            return;
+        }
+        if (prompt.Result != AppUpdateChoice.Upgrade) return;
+
+        await StartAboutDownloadAsync(info, autoInstall: true);
+    }
+
+    /// <summary>下载校验通过后，生成接棒脚本、正常退出本进程，让脚本完成静默安装与重启。</summary>
+    private async Task TryInstallUpdateAsync(string setupPath, string tag)
+    {
+        var confirm = MessageBox.Show(
+            "安装包已下载并校验通过。\n\n"
+            + "将自动安装新版本，期间程序会退出，安装完成后自动重新打开。\n"
+            + "请勿关机；如安全软件弹出提示，请选择允许。\n\n确认现在安装吗？",
+            "准备升级", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK)
+        {
+            TxtStatus.Text = "已取消升级，安装包已保留在下载目录。";
+            return;
+        }
+
+        bool started = UpdateInstaller.BeginInstall(setupPath, tag, out string message);
+        TxtStatus.Text = message;
+        if (!started) return;
+
+        // 给脚本一点时间进入等待循环，本进程再正常退出（走 OnClosing 释放托盘等）
+        await Task.Delay(500);
+        ExitApp();
+    }
+
     private async void BtnAboutDownload_Click(object sender, RoutedEventArgs e)
     {
         var info = _aboutRelease;
@@ -3891,7 +3991,7 @@ public partial class MainWindow : Window
         await StartAboutDownloadAsync(info!);
     }
 
-    private async Task StartAboutDownloadAsync(UpdateChecker.ReleaseInfo info)
+    private async Task StartAboutDownloadAsync(UpdateChecker.ReleaseInfo info, bool autoInstall = false)
     {
         _aboutDownloading = true;
         var cts = new CancellationTokenSource();
@@ -3947,6 +4047,14 @@ public partial class MainWindow : Window
         if (result.Ok)
         {
             _aboutDownloadedPath = result.FilePath;
+
+            // 自动升级路径：只有 SHA256 校验通过才允许静默安装；拿不到清单时宁可不装。
+            if (autoInstall && result.Verified)
+            {
+                await TryInstallUpdateAsync(result.FilePath, info.Tag);
+                return;
+            }
+
             if (BtnAboutOpenFolder != null) BtnAboutOpenFolder.Visibility = Visibility.Visible;
         }
     }

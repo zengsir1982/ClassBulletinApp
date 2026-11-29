@@ -445,6 +445,7 @@ public partial class App : System.Windows.Application
                     "dragcard" => DiagManualWindow(),
                     "mainuser" => new MainWindow { InitialTabIndex = 7 },
                     "mainabout" => new MainWindow { InitialTabIndex = 8 },
+                    "appupdate" => DiagUpdatePrompt(),
                     "login" => new LoginWindow(),
                     "layout0" => new LayoutWindow { InitialTabIndex = 0 },
                     "layout1" => new LayoutWindow { InitialTabIndex = 1 },
@@ -7105,6 +7106,46 @@ public partial class App : System.Windows.Application
                 return w;
             });
 
+            // 二期自更新：接棒脚本必须"等本进程退出 → 静默安装 → 拉起程序 → 自删"。
+            // 脚本里不能写中文路径（cmd 代码页会乱码），安装目录运行时从注册表读。
+            Check("r172 静默安装接棒脚本与安装版判定（离线）", () =>
+            {
+                string script = UpdateInstaller.BuildUpgradeScript(
+                    @"cbapp-update\v1.0.28\ClassBulletinApp-1.0.28-setup-win-x64.exe", "v1.0.28");
+                if (!script.Contains("/SILENT")) throw new Exception("不是静默安装");
+                if (!script.Contains("/SUPPRESSMSGBOXES")) throw new Exception("没抑制消息框，无人值守会卡死");
+                if (!script.Contains("/NORESTART")) throw new Exception("没禁止重启计算机");
+                if (!script.Contains("/DIR=\"%APPDIR%\"")) throw new Exception("没指定安装目录，可能装成两份");
+                if (!script.Contains("tasklist /fi \"imagename eq ClassBulletinApp.exe\""))
+                    throw new Exception("没等本进程退出，会撞上强杀与文件占用");
+                if (!script.Contains("start \"\" \"%APPDIR%\\ClassBulletinApp.exe\""))
+                    throw new Exception("装完没拉起程序，大屏会一直黑着");
+                if (!script.Contains("del \"%~f0\"")) throw new Exception("脚本没自删，留垃圾");
+                if (script.Contains("班级公布栏")) throw new Exception("脚本里写了中文，cmd 会乱码");
+                if (!script.Contains("HKCU\\" + UpdateInstaller.UninstallSubKey))
+                    throw new Exception("没从注册表读安装目录");
+
+                string tmp = Path.Combine(Path.GetTempPath(), "cb-diag-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tmp);
+                try
+                {
+                    if (UpdateInstaller.IsInstalledEdition(tmp)) throw new Exception("空目录被判成安装版");
+                    File.WriteAllText(Path.Combine(tmp, "unins000.exe"), "x");
+                    if (!UpdateInstaller.IsInstalledEdition(tmp)) throw new Exception("有卸载器却判成免安装版");
+                }
+                finally { try { Directory.Delete(tmp, true); } catch { } }
+
+                var info = new UpdateChecker.ReleaseInfo { Tag = "v1.0.28", AssetName = "setup.exe" };
+                var prompt = new UpdatePromptWindow(info);
+                if (prompt.Result != AppUpdateChoice.Later) throw new Exception("直接关窗应按「稍后再说」处理");
+                prompt.Close();
+
+                var st = new ScheduleCore.Models.AppSettings();
+                if (!string.IsNullOrEmpty(st.LastAppUpdateCheckAt) || !string.IsNullOrEmpty(st.AppUpdateNoticeShownFor))
+                    throw new Exception("新增的两个更新节流字段默认必须为空");
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
@@ -9027,6 +9068,20 @@ public partial class App : System.Windows.Application
     /// --shot teacheraccountgroup：在「按科目」下拉里选中第一组后截图。
     /// 要核对的是三件事：下拉里能看出各科人数、列表真的只剩这一组、整批都选中了。
     /// </summary>
+    /// <summary>截图用：一张内容适中、不会把窗口撑太高的更新提示窗。</summary>
+    private static Window DiagUpdatePrompt()
+    {
+        var info = new UpdateChecker.ReleaseInfo
+        {
+            Tag = "v1.0.28",
+            Name = "班级公布栏 v1.0.28",
+            AssetName = "ClassBulletinApp-1.0.28-setup-win-x64.exe",
+            PublishedAt = "2026-12-01 09:00",
+            Body = "- 发现新版本时自动提示，一键升级\n- 下载带真进度条与 SHA256 校验\n- 静默安装后自动重新打开\n\n请确认无人使用大屏后再升级。"
+        };
+        return new UpdatePromptWindow(info);
+    }
+
     private static Window DiagTeacherAccountGroup()
     {
         var w = new TeacherAccountWindow(Store.LoadUsers());
