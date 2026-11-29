@@ -112,28 +112,12 @@ public static class UpdateDownloader
             total = resp.Content.Headers.ContentLength;
 
             using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using var dst = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
 
-            var buf = new byte[81920];
-            long read = 0;
-            DateTime last = DateTime.UtcNow;
-
-            while (true)
-            {
-                int n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false);
-                if (n == 0) break;
-                await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
-                read += n;
-
-                DateTime now = DateTime.UtcNow;
-                if ((now - last).TotalMilliseconds >= 250)
-                {
-                    progress.Report(new UpdateDownloadProgress { BytesRead = read, TotalBytes = total });
-                    last = now;
-                }
-            }
-            await dst.FlushAsync(ct).ConfigureAwait(false);
-            progress.Report(new UpdateDownloadProgress { BytesRead = read, TotalBytes = total });
+            // ★ 写入流必须在 File.Move 之前释放：FileShare.None 独占打开的文件在
+            // Windows 上无法被 Move（会抛 "文件被另一个进程占用"）。WritePartAsync
+            // 内部用显式 using 块，返回时流已释放，之后 .part 才可安全提升为 target。
+            // 过去用 using var（方法末才释放），导致进度条走完后 File.Move 必失败。
+            long read = await WritePartAsync(src, part, progress, total, ct).ConfigureAwait(false);
 
             // 目录列表里的大小与实际响应可能不一致（附件被换过），以实际响应为准；
             // 但只要声明了长度，就必须一致，否则视为截断。
@@ -191,6 +175,42 @@ public static class UpdateDownloader
             string why = ex is TaskCanceledException ? "连接超时或下载过慢" : ex.Message;
             return new UpdateDownloadResult { Message = "下载失败：" + why + "。可点「打开发布页」用浏览器下载。" };
         }
+    }
+
+    /// <summary>
+    /// 把响应流写入 .part 文件，返回实际写入字节数。
+    /// <para>★ 关键契约（诊断 r180 离线断言）：方法返回时文件流<b>必须已释放</b>。
+    /// 用显式 using 块而非 using var —— 后者要到所在方法结束才释放，调用方的
+    /// <c>File.Move(part, target)</c> 会因文件仍被独占而报"文件被另一个进程占用"，
+    /// 表现就是进度条走完却提示下载失败。改这里时务必保持"返回前释放"的语义。</para>
+    /// </summary>
+    internal static async Task<long> WritePartAsync(
+        Stream src, string part, IProgress<UpdateDownloadProgress> progress,
+        long? total, CancellationToken ct)
+    {
+        long read = 0;
+        using (var dst = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+        {
+            var buf = new byte[81920];
+            DateTime last = DateTime.UtcNow;
+            while (true)
+            {
+                int n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false);
+                if (n == 0) break;
+                await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
+                read += n;
+
+                DateTime now = DateTime.UtcNow;
+                if ((now - last).TotalMilliseconds >= 250)
+                {
+                    progress.Report(new UpdateDownloadProgress { BytesRead = read, TotalBytes = total });
+                    last = now;
+                }
+            }
+            await dst.FlushAsync(ct).ConfigureAwait(false);
+        } // dst 在此释放，.part 不再被占用
+        progress.Report(new UpdateDownloadProgress { BytesRead = read, TotalBytes = total });
+        return read;
     }
 
     /// <summary>取校验清单里对应文件名的哈希。找不到 / 网络失败时 found=false。</summary>

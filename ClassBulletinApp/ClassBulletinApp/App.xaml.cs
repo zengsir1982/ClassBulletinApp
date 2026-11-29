@@ -7146,6 +7146,33 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r180：下载收尾契约 —— WritePartAsync 返回时文件流必须已释放，
+            // 否则调用方 File.Move(.part -> 目标) 会因文件被独占而失败（进度走完却报下载失败）。
+            Check("r180 下载写入流返回前释放，.part 可安全 Move（离线）", () =>
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "cb-diag-write-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tmp);
+                string part = Path.Combine(tmp, "setup.part");
+                string target = Path.Combine(tmp, "setup.exe");
+                var noop = new Progress<UpdateDownloadProgress>();
+                try
+                {
+                    byte[] payload = new byte[200000];
+                    new Random(7).NextBytes(payload);
+                    using var src = new MemoryStream(payload);
+                    long written = UpdateDownloader.WritePartAsync(src, part, noop, payload.Length, CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                    if (written != payload.Length)
+                        throw new Exception("WritePartAsync 写入字节数不对：" + written);
+                    // 若流未释放，这一步会抛"文件被另一个进程占用"——正是本次 bug 的根因。
+                    File.Move(part, target, true);
+                    if (!File.ReadAllBytes(target).SequenceEqual(payload))
+                        throw new Exception("Move 后内容与原数据不一致");
+                }
+                finally { try { Directory.Delete(tmp, true); } catch { } }
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
