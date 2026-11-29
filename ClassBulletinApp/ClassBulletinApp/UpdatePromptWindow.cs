@@ -12,17 +12,14 @@ using WpfApplication = System.Windows.Application;
 
 namespace ClassBulletinApp;
 
-/// <summary>更新提示窗的三种选择。</summary>
+/// <summary>更新提示窗的两种选择（只在用户主动检查时出现）。</summary>
 public enum AppUpdateChoice
 {
-    /// <summary>稍后再说：本次不升级，下次检查到仍会提示。</summary>
+    /// <summary>稍后再说：本次不升级，下次手动检查到仍会提示。</summary>
     Later,
 
     /// <summary>立即升级：下载、校验、静默安装、自动重启。</summary>
-    Upgrade,
-
-    /// <summary>不再提醒此版本：写入设置，同一个 tag 不再弹窗。</summary>
-    NeverForThisVersion
+    Upgrade
 }
 
 /// <summary>
@@ -111,7 +108,7 @@ public class UpdatePromptWindow : Window
 
         root.Children.Add(new TextBlock
         {
-            Text = "升级流程：下载 → 校验 → 程序自动退出 → 静默安装 → 自动重新打开。"
+            Text = "这是你主动检查发现的新版本。升级流程：下载 → 校验 → 程序自动退出 → 静默安装 → 自动重新打开。"
                  + "\n期间请勿关机。若 360 等安全软件弹出「有程序试图修改系统运行的重要文件」，"
                  + "默认按钮是「阻止」，请点按钮右侧下拉箭头选「允许」，并勾选「不再提醒」以免每次升级都拦。"
                  + "\n安装过程中屏幕会短暂空白，请确认此刻无人正在使用大屏。",
@@ -127,8 +124,7 @@ public class UpdatePromptWindow : Window
             HorizontalAlignment = HAlign.Right,
             Margin = new Thickness(0, 18, 0, 0)
         };
-        buttons.Children.Add(MakeButton("不再提醒此版本", false, 0, () => Choose(AppUpdateChoice.NeverForThisVersion)));
-        buttons.Children.Add(MakeButton("稍后再说", false, 8, () => Choose(AppUpdateChoice.Later)));
+        buttons.Children.Add(MakeButton("稍后再说", false, 0, () => Choose(AppUpdateChoice.Later)));
         buttons.Children.Add(MakeButton("立即升级", true, 8, () => Choose(AppUpdateChoice.Upgrade)));
         root.Children.Add(buttons);
 

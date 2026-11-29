@@ -7142,7 +7142,7 @@ public partial class App : System.Windows.Application
 
                 var st = new ScheduleCore.Models.AppSettings();
                 if (!string.IsNullOrEmpty(st.LastAppUpdateCheckAt) || !string.IsNullOrEmpty(st.AppUpdateNoticeShownFor))
-                    throw new Exception("新增的两个更新节流字段默认必须为空");
+                    throw new Exception("已停用的两个更新节流兼容字段默认必须为空");
                 return null;
             });
 
@@ -9077,7 +9077,7 @@ public partial class App : System.Windows.Application
             Name = "班级公布栏 v1.0.28",
             AssetName = "ClassBulletinApp-1.0.28-setup-win-x64.exe",
             PublishedAt = "2026-12-01 09:00",
-            Body = "- 发现新版本时自动提示，一键升级\n- 下载带真进度条与 SHA256 校验\n- 静默安装后自动重新打开\n\n请确认无人使用大屏后再升级。"
+            Body = "- 手动检查到新版本后可一键升级\n- 下载带真进度条与 SHA256 校验\n- 静默安装后自动重新打开\n\n请确认无人使用大屏后再升级。"
         };
         return new UpdatePromptWindow(info);
     }

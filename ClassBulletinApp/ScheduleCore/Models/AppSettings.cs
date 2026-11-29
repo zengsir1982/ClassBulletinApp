@@ -271,14 +271,14 @@ public class AppSettings
     public string UpgradeNoticeShownFor { get; set; } = "";
 
     /// <summary>
-    /// 上次联网检查「程序自身新版本」的时间（yyyy-MM-dd HH:mm）。空 = 从未检查过。
-    /// 启动后 20 秒静默检查，24 小时内不重复联网；与「课表自动更新」的 LastUpdateCheckInfo 无关。
+    /// 【已停用，保留仅为兼容旧设置文件】上次自动检查「程序自身新版本」的时间。
+    /// 自动检查已取消，改为纯手动「关于 → 检查更新」；新版本不再写这个字段。
     /// </summary>
     public string LastAppUpdateCheckAt { get; set; } = "";
 
     /// <summary>
-    /// 已经弹过「发现新版本」提示的 Release tag（如 v1.0.28）。同版本不再打扰；
-    /// 用户点「稍后再说」不写这里，点「不再提醒此版本」才写。
+    /// 【已停用，保留仅为兼容旧设置文件】旧版「不再提醒此版本」记录的 Release tag。
+    /// 提示窗已取消该按钮，且只由手动检查触发，新版本不再写这个字段。
     /// </summary>
     public string AppUpdateNoticeShownFor { get; set; } = "";
 

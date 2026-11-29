@@ -682,7 +682,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             ShowUpgradeNoticeOnce();
-            ScheduleAppUpdateCheck();   // 软件自身新版本：20 秒后静默检查，24 小时一次
+            // 软件自身更新已改为纯手动：只有「关于 → 检查更新」才联网，不再启动后自动弹窗。
         };
 
         // 空闲预热：把"第一次调课为什么要等几秒"摊到启动后的空闲时间上。
@@ -3863,6 +3863,18 @@ public partial class MainWindow : Window
                 PanelAboutNotes.Visibility = showNotes ? Visibility.Visible : Visibility.Collapsed;
                 if (showNotes) TxtAboutReleaseNotes.Text = info.Body.Trim();
             }
+
+            // 纯手动：只有用户主动点「检查更新」才弹升级窗，启动后不再自动打扰。
+            // 升级必须由人当场确认 —— 360 的「允许/阻止」弹窗也只有在场才能放行。
+            if (info.IsNewer && !App.IsDiagnostic && !_exiting && IsVisible
+                && UserSession.CanManageUpdate
+                && !string.IsNullOrWhiteSpace(info.AssetUrl))
+            {
+                var prompt = new UpdatePromptWindow(info) { Owner = this };
+                prompt.ShowDialog();
+                if (prompt.Result == AppUpdateChoice.Upgrade)
+                    await StartAboutDownloadAsync(info, autoInstall: true);
+            }
         }
         catch (Exception ex)
         {
@@ -3885,75 +3897,6 @@ public partial class MainWindow : Window
     // ---------------------------------------------------------------------
     // 软件自身更新（与「数据管理 → 课表自动更新」完全无关）
     // ---------------------------------------------------------------------
-
-    /// <summary>启动后 20 秒静默检查一次程序自身的新版本；诊断模式完全跳过。</summary>
-    private async void ScheduleAppUpdateCheck()
-    {
-        if (App.IsDiagnostic) return;
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(20));
-            await AutoCheckAppUpdateAsync();
-        }
-        catch (Exception ex)
-        {
-            TxtStatus.Text = "自动检查软件更新失败：" + ex.Message;
-        }
-    }
-
-    /// <summary>
-    /// 自动检查 + 按角色分流：教室机只提示不弹窗，教师机弹「发现新版本」窗并可一键升级。
-    /// <para>网络失败、已是最新、24 小时内查过 —— 一律静默返回，不打扰教学。</para>
-    /// </summary>
-    private async Task AutoCheckAppUpdateAsync()
-    {
-        var st = Store.LoadSettings();
-
-        // 24 小时节流：先写时间再联网，失败时也不会每次启动都重试
-        if (!string.IsNullOrWhiteSpace(st.LastAppUpdateCheckAt)
-            && DateTime.TryParse(st.LastAppUpdateCheckAt, out var last)
-            && (DateTime.Now - last) < TimeSpan.FromHours(24))
-            return;
-
-        st.LastAppUpdateCheckAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-        Store.SaveSettings(st);
-
-        var (ok, _, info) = await UpdateChecker.CheckAsync();
-        if (!ok || info == null || !info.IsNewer) return;
-
-        if (BoardSyncService.IsClassroomMachine)
-        {
-            // 用户拍板：教室机大屏不自动弹窗、不自动安装，只在界面上留一条提示，
-            // 由管理员到在场时手动处理。教学时段黑屏是事故，不能拿它换便利。
-            string tip = $"发现新版本 {info.Tag}（教室机不自动升级，请管理员在场时手动处理）";
-            TxtStatus.Text = tip;
-            if (TxtAboutUpdStatus != null) TxtAboutUpdStatus.Text = tip;
-            _aboutRelease = info;
-            if (BtnAboutDownload != null)
-            {
-                BtnAboutDownload.Visibility = Visibility.Visible;
-                BtnAboutDownload.Content = "下载 " + Shorten(info.AssetName, 26);
-            }
-            return;
-        }
-
-        if (!UserSession.CanManageUpdate) return;
-        if (string.Equals(st.AppUpdateNoticeShownFor, info.Tag, StringComparison.OrdinalIgnoreCase)) return;
-        if (_exiting || !IsVisible) return;   // 缩在托盘时不弹模态框
-
-        var prompt = new UpdatePromptWindow(info) { Owner = this };
-        prompt.ShowDialog();
-        if (prompt.Result == AppUpdateChoice.NeverForThisVersion)
-        {
-            var st2 = Store.LoadSettings();
-            st2.AppUpdateNoticeShownFor = info.Tag;
-            Store.SaveSettings(st2);
-            return;
-        }
-        if (prompt.Result != AppUpdateChoice.Upgrade) return;
-
-        await StartAboutDownloadAsync(info, autoInstall: true);
-    }
 
     /// <summary>下载校验通过后，生成接棒脚本、正常退出本进程，让脚本完成静默安装与重启。</summary>
     private async Task TryInstallUpdateAsync(string setupPath, string tag)
