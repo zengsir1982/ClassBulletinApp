@@ -580,7 +580,15 @@ public class BoardSyncWindow : Window
             _snapshotBar.Foreground = new SolidColorBrush(snap == null ? Amber : Blue);
             _status.Text = msg;
             if (snap == null) return;
-            new BoardSnapshotViewWindow(snap) { Owner = this }.ShowDialog();
+            var dlg = new BoardSnapshotViewWindow(snap) { Owner = this };
+            dlg.ShowDialog();
+            // 弹窗里点了「发布信息」：把它关了之后才发，避免两层模态叠在一起
+            if (dlg.PublishRequested)
+            {
+                var send = new BoardSendWindow(new[] { dlg.ClassKey }, null) { Owner = this };
+                send.ShowDialog();
+                ClassBoardProbe.Clear();
+            }
         }
         catch (Exception ex)
         {
@@ -1226,11 +1234,21 @@ public class LedgerPurgeWindow : Window
     }
 }
 
-/// <summary>教室机内容快照只读预览：让教师机先看清「那边现在有什么」。</summary>
+/// <summary>教室机内容快照只读预览：让教师机先看清「那边现在有什么」，看完可以直接发一条。</summary>
 public class BoardSnapshotViewWindow : Window
 {
+    /// <summary>快照对应的班级（「发布信息」用它当目标）。</summary>
+    public string ClassKey { get; }
+
+    /// <summary>
+    /// 用户点了「发布信息」。★ 由调用方在 ShowDialog 之后打开发布窗：
+    /// 弹窗自己再套一层模态窗，关一个还有一层，老师容易不知道该关哪个。
+    /// </summary>
+    public bool PublishRequested { get; private set; }
+
     public BoardSnapshotViewWindow(BoardSnapshot snap)
     {
+        ClassKey = (snap?.ClassKey ?? "").Trim();
         Title = "👀 教室机当前内容";
         Width = 620;
         Height = 460;
@@ -1265,14 +1283,33 @@ public class BoardSnapshotViewWindow : Window
             FontSize = 13, Padding = new Thickness(8), Height = 320
         };
         root.Children.Add(box);
-        var close = new Wpf.Button
+
+        var bar = new Wpf.StackPanel
         {
-            Content = "关闭", Padding = new Thickness(14, 6, 14, 6),
+            Orientation = Wpf.Orientation.Horizontal,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
             Margin = new Thickness(0, 10, 0, 0)
         };
+        // 看完就想发：这里不点，还得关窗→找入口→重选班级，三步变一步
+        var publish = new Wpf.Button
+        {
+            Content = "发布信息", Padding = new Thickness(14, 6, 14, 6),
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        bool canPublish = UserSession.CanPublishInfo && ClassKey.Length > 0;
+        publish.IsEnabled = canPublish;
+        publish.ToolTip = canPublish ? "以这个班为目标打开发布窗"
+            : ClassKey.Length == 0 ? "这份快照没有班级信息，发不了" : UserSession.DenyPublishInfo;
+        publish.Click += (_, _) => { PublishRequested = true; Close(); };
+
+        var close = new Wpf.Button
+        {
+            Content = "关闭", Padding = new Thickness(14, 6, 14, 6)
+        };
         close.Click += (_, _) => Close();
-        root.Children.Add(close);
+        bar.Children.Add(publish);
+        bar.Children.Add(close);
+        root.Children.Add(bar);
         Content = root;
         GlassChrome.Prepare(this);   // 同 LedgerCleanWindow：不走分层窗就会被 DWM 路径合成成黑窗
     }

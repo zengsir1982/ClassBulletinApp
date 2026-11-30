@@ -1,0 +1,38 @@
+<Window x:Class="ClassBulletinApp.ResourceFolderDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="移动到目录" Height="440" Width="480"
+        MinWidth="400" MinHeight="360" WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip" Background="{DynamicResource BarSurfaceBrush}">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="目标目录：学科|年级|学期|单元（单元可省略）。下面点一条可直接填进来。"
+                   FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+        <TextBox x:Name="TxtFolder" Grid.Row="1" FontSize="14" Padding="7" Height="32"
+                 TextChanged="TxtFolder_TextChanged"
+                 ToolTip="例如：数学|九年级|上学期|第一单元"/>
+
+        <ListBox x:Name="FolderList" Grid.Row="2" Margin="0,10,0,0"
+                 BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource CardBrush}"
+                 MouseDoubleClick="FolderList_MouseDoubleClick"
+                 SelectionChanged="FolderList_SelectionChanged"/>
+
+        <TextBlock x:Name="TxtHint" Grid.Row="3" Text="" FontSize="12" TextWrapping="Wrap"
+                   Foreground="{DynamicResource WarningBrush}" Margin="0,8,0,0"/>
+
+        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="False">
+            <Button Content="取消" Click="BtnCancel_Click" Padding="16,6" FontSize="13"
+                    DockPanel.Dock="Right" Margin="8,0,0,0"/>
+            <Button x:Name="BtnOk" Content="移动到这里" Click="BtnOk_Click" Padding="16,6" FontSize="13"
+                    DockPanel.Dock="Right"/>
+        </DockPanel>
+    </Grid>
+</Window>

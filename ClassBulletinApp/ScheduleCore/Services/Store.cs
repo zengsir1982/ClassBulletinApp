@@ -108,6 +108,10 @@ public static class Store
     static string MissingPath => Path.Combine(AppDir, "missing.json");
     static string CountdownPath => Path.Combine(AppDir, "countdown.json");
     static string DutyPath => Path.Combine(AppDir, "duty.json");
+    /// <summary>教师个人日程（分类表 + 事项表）。纯本机，绝不进数据包与共享目录。</summary>
+    static string PersonalAgendaPath => Path.Combine(AppDir, "personal_agenda.json");
+    /// <summary>本机资料索引（物理副本在 resources\ 下）。纯本机，绝不进数据包。</summary>
+    static string ResourceIndexPath => Path.Combine(AppDir, "resource_library.json");
 
     static JsonSerializerOptions Opt => new()
     {
@@ -457,6 +461,18 @@ public static class Store
         return board;
     }
 
+    /// <summary>
+    /// 只读「缺交名单」：不迁移、不建文件。
+    /// <para>★ 工作台摘要用它而不是 <see cref="LoadMissingBoard"/> —— 后者在没有文件时会顺手写一份，
+    /// 挂在「今日」页的刷新链上就成了每次切页都写盘。</para>
+    /// </summary>
+    public static MissingBoard PeekMissingBoard()
+    {
+        var board = ReadJsonOrNull<MissingBoard>(MissingPath) ?? new MissingBoard();
+        EnsureIdsInMemory(board);
+        return board;
+    }
+
     public static void SaveNotifications(List<Notification> list)
     {
         if (!EnablePersistence) { LastWriteError = "游客模式：改动没有保存"; return; }
@@ -476,6 +492,31 @@ public static class Store
     /// <summary>全量读取，<b>含墓碑</b>。只给写回方与诊断用。</summary>
     public static List<Notification> LoadNotificationsAll()
         => ReadJsonOrNull<List<Notification>>(NotificationsPath) ?? new();
+
+    /// <summary>
+    /// 保存教师个人日程。与作业 / 值日同一套：原子写（tmp→Move→回读）并在失败时写 LastWriteError，
+    /// 不能让界面弹「已保存」而磁盘没写进去。
+    /// </summary>
+    public static void SavePersonalAgenda(PersonalAgendaBoard board)
+    {
+        if (!EnablePersistence) { LastWriteError = "游客模式：改动没有保存"; return; }
+        WriteJsonAtomic(PersonalAgendaPath, board);
+    }
+
+    /// <summary>读取个人日程。文件缺失 / 被清空 / 反序列化失败都回空白板，绝不让工作台白屏。</summary>
+    public static PersonalAgendaBoard LoadPersonalAgenda()
+        => ReadJsonOrNull<PersonalAgendaBoard>(PersonalAgendaPath) ?? new PersonalAgendaBoard();
+
+    /// <summary>保存本机资料索引。物理文件由 ResourceLibraryService 复制到 resources\ 下。</summary>
+    public static void SaveResourceLibrary(ResourceLibrary lib)
+    {
+        if (!EnablePersistence) { LastWriteError = "游客模式：改动没有保存"; return; }
+        WriteJsonAtomic(ResourceIndexPath, lib);
+    }
+
+    /// <summary>读取资料索引；坏文件回空索引，界面显示「还没有导入资料」。</summary>
+    public static ResourceLibrary LoadResourceLibrary()
+        => ReadJsonOrNull<ResourceLibrary>(ResourceIndexPath) ?? new ResourceLibrary();
 
     public static void SaveSettings(AppSettings s)
     {
@@ -1173,7 +1214,8 @@ public static class Store
             {
                 SchedulePath, TeacherSchedulePath, OverridesPath,
                 NotificationsPath, SettingsPath, HomeworkPath, MissingPath,
-                CountdownPath, DutyPath, UsersPath
+                CountdownPath, DutyPath, UsersPath,
+                PersonalAgendaPath, ResourceIndexPath
             }.Where(File.Exists).ToList();
 
             if (files.Count == 0) return "";

@@ -1482,7 +1482,13 @@
                             <TextBlock Text="今日" Style="{StaticResource TextPageTitle}"/>
                             <TextBlock x:Name="TxtTodaySubtitle" Text="" Style="{StaticResource TextHint}" Margin="0,4,0,18"/>
 
-                            <Grid>
+                            <!-- 教师机工作台：教室机 / 管理员永不加载这套布局（由 RefreshTodayPage 切 Visibility） -->
+                            <local:WorkbenchView x:Name="WorkbenchRoot" Visibility="Collapsed"
+                                               ActionRequested="WorkbenchRoot_ActionRequested"
+                                               SplitRatioChanged="WorkbenchRoot_SplitRatioChanged"
+                                               CardLayoutChanged="WorkbenchRoot_CardLayoutChanged"/>
+
+                            <Grid x:Name="LegacyTodayCards">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
@@ -1643,7 +1649,8 @@
                                 </Border>
                             </Grid>
 
-                            <TextBlock Text="四张卡只汇总状态，不在这里改数据；点卡片里的按钮会回到原来的页面处理。"
+                            <TextBlock x:Name="TxtTodayFooterHint"
+                                       Text="四张卡只汇总状态，不在这里改数据；点卡片里的按钮会回到原来的页面处理。"
                                        Style="{StaticResource TextHint}" Margin="0,16,0,0"/>
                         </StackPanel>
                     </ScrollViewer>

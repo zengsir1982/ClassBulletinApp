@@ -3060,6 +3060,14 @@ public partial class MainWindow : Window
             var st = Store.LoadSettings();
             var today = DateTime.Today;
 
+            // r182：教师机「今日」页切个人工作台；教室机 / 管理员 / 学生仍走原四卡，一行不改。
+            // ★ 判据只看 IsClassroomMachine + 教师角色，不新增任何“工作台开关”给教室机。
+            bool workbench = ShouldShowWorkbench(st);
+            if (WorkbenchRoot != null) WorkbenchRoot.Visibility = workbench ? Visibility.Visible : Visibility.Collapsed;
+            if (LegacyTodayCards != null) LegacyTodayCards.Visibility = workbench ? Visibility.Collapsed : Visibility.Visible;
+            if (TxtTodayFooterHint != null) TxtTodayFooterHint.Visibility = workbench ? Visibility.Collapsed : Visibility.Visible;
+            if (workbench) { RefreshWorkbench(st, today); return; }
+
             // r157：今日页跟随顶栏的「显示对象」—— 教师模式看自己的课表，不再永远拿某个班的课。
             bool teacherMode = string.Equals(st.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
             string who = teacherMode ? (st.SelectedTeacher ?? "") : CurrentDisplayClass();
@@ -3101,6 +3109,469 @@ public partial class MainWindow : Window
         {
             TxtTodaySubtitle.Text = "今日概览暂时不可用：" + ex.Message;
         }
+    }
+
+    /// <summary>
+    /// r182 / r204：工作台判据。★ 教室机只看 IsClassroomMachine，不看角色。
+    /// <para>★ r204：管理员<b>兼课</b>时也进工作台 —— 这类账号的主业是教师，管理员只是多出来的权限。
+    /// 认人的办法与登录时切自己课表完全一致（<see cref="ResolveOwnTeacherName"/>），
+    /// 纯管理岗对不上教师表里的任何人，仍旧看全校四卡。</para>
+    /// <para>游客 / 学生一律原四卡。</para>
+    /// </summary>
+    private static bool ShouldShowWorkbench(AppSettings st)
+    {
+        if (st == null) return false;
+        bool adminIsTeacher = false;
+        if (string.Equals(UserSession.Role, UserRole.Admin, StringComparison.OrdinalIgnoreCase))
+            adminIsTeacher = !string.IsNullOrWhiteSpace(ResolveOwnTeacherName(
+                UserSession.Current, Store.LoadTeacherSchedule(), BoardSyncService.IsClassroomMachine));
+        return WorkspacePolicy.ShouldShowWorkbench(BoardSyncService.IsClassroomMachine, UserSession.Role, adminIsTeacher);
+    }
+
+    /// <summary>
+    /// 教师工作台首屏。★ 只做聚合呈现：课表仍走 BuildTeacherOverrides + BoardBuilder，
+    /// 待办仍走 PendingTodoService，绝不在这里另算口径或写班级数据。
+    /// </summary>
+    private void RefreshWorkbench(AppSettings st, DateTime today)
+    {
+        bool teacherMode = string.Equals(st.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
+        string who = teacherMode ? (st.SelectedTeacher ?? "") : CurrentDisplayClass();
+        var schedule = teacherMode ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
+        if (teacherMode && (schedule == null || !schedule.Classes.Any(c => c.ClassName == who)))
+        {
+            teacherMode = false;
+            schedule = Store.LoadSchedule();
+            who = CurrentDisplayClass();
+        }
+        List<LessonOverride>? viewOverrides = null;
+        if (teacherMode && schedule != null)
+            viewOverrides = TeacherOverrideApplier.BuildTeacherOverrides(schedule, who, Store.LoadOverrides());
+        var board = BoardBuilder.Build(who, st.SemesterStartMonday, schedule, today, viewOverrides, false);
+
+        string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
+        string week = board.Plan?.SourceWeekLabel ?? WeekHelper.WeekLabel(today, st.SemesterStartMonday);
+        string subtitle = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}"
+            + (string.IsNullOrWhiteSpace(who) ? "" : teacherMode ? " · 我的课表 · " + who : " · " + who)
+            + (string.IsNullOrWhiteSpace(week) ? "" : " · " + week)
+            + (board.IsMakeup ? " · " + board.DayTag : board.IsOff ? " · 今日放假" : "");
+
+        var timeline = new List<AgendaEntry>();
+        int changedCount = 0;
+        foreach (var r in board.Rows.Where(x => !x.IsFixed && x.Period > 0 && x.Lessons.Count > 0)
+                                    .OrderBy(x => x.Period))
+        {
+            var lesson = r.Lessons.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l.DisplaySubject)) ?? r.Lessons[0];
+            bool changed = lesson.IsOverridden || lesson.OverrideType == "代";
+            if (changed) changedCount++;
+            timeline.Add(new AgendaEntry
+            {
+                Time = string.IsNullOrWhiteSpace(r.TimeRange) ? r.PeriodText : r.TimeRange.Replace("-", "–"),
+                Title = lesson.DisplaySubject,
+                Detail = (changed ? lesson.OverrideType + "课 · " : "")
+                         + (string.IsNullOrWhiteSpace(lesson.Teacher) ? "" : "任课 " + lesson.Teacher),
+                Kind = changed ? "course-change" : "course",
+                KindName = changed ? "调代" : "课程",
+                Color = changed ? "#F59E0B" : "#3B82F6",
+                Source = "课表",
+                SortKey = r.Period * 100
+            });
+        }
+
+        var todo = PendingTodoService.Compute();
+        string todoValue = todo.Todo > 0 ? todo.Todo + " 条待办" : "没有待办";
+        string todoDetail = todo.Todo > 0
+            ? $"待裁决 {todo.NeedDecision} · 待核对 {todo.NeedVerify}"
+              + (todo.Conflict > 0 ? " · 冲突 " + todo.Conflict : "")
+            : "收发信息都已办结，托盘角标也会自动清空。";
+
+        var agendaBoard = Store.LoadPersonalAgenda();
+        var agenda = PersonalAgendaService.CustomEntriesForDate(agendaBoard, today);
+
+        var lib = Store.LoadResourceLibrary();
+        var recent = ResourceLibraryService.Search(lib, "", null).Take(3).Select(x => x.Name).ToList();
+        var modules = WorkspaceModuleKeys.Normalize(st.WorkspaceModules, st.WorkspacePreset);
+        int lessonCount = board.Rows.Count(r => !r.IsFixed && r.Period > 0 && r.Lessons.Count > 0);
+
+        var model = new WorkbenchModel
+        {
+            LessonMeta = lessonCount + " 节 · 调代 " + changedCount + " 处",
+            Timeline = timeline,
+            LessonCount = lessonCount,
+            ChangedCount = changedCount,
+            TodoValue = todoValue,
+            TodoDetail = todoDetail,
+            TodoUrgent = todo.Todo > 0,
+            Agenda = agenda,
+            RecentResources = recent,
+            ResourceCount = lib.Items?.Count ?? 0,
+            Modules = modules,
+            CardOrder = st.WorkspaceCardOrder,
+            Columns = new WorkbenchColumns { A = st.WorkspaceColARatio, C = st.WorkspaceColCRatio }
+        };
+
+        // ① 我的任教班：一行一个班，行内带今天的节次 + 作业 / 缺交 ——
+        //    ★ 作业公示与缺交名单并进这张卡：两件事都是任教班级的事项，
+        //    老师看完这个班板上有啥，右上角「教室机当前内容」就能接着发一条。
+        var periods = ClassPeriodMap(board);
+        var classKeys = TeachingClasses().Select(BriefClassKey).Where(k => k.Length > 0).ToList();
+        int ownClassCount = classKeys.Count;
+        // 今天要去的代课班通常不在账号任教班里，也要列出来 —— 否则「今天没课」会和课表打架
+        foreach (var k in periods.Keys)
+            if (!classKeys.Contains(k, StringComparer.Ordinal)) classKeys.Add(k);
+        var sentByClass = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var r in BoardSyncService.LoadState().Records)
+            {
+                if (r?.Order == null) continue;
+                if (r.Direction != BoardSyncConsts.DirOut) continue;
+                if (r.Order.IsRevoke) continue;
+                if (r.Order.CreatedAt.Date != today.Date) continue;
+                if (!PendingTodoService.IsMine(r.Order)) continue;
+                string ck = BriefClassKey(r.Order.ClassKey);
+                if (ck.Length == 0) continue;
+                string ent = (r.Order.Entity ?? "").Trim().ToLowerInvariant();
+                if (ent.Length == 0) ent = BoardSyncConsts.EntityHomework;
+                if (!sentByClass.TryGetValue(ck, out var m))
+                    sentByClass[ck] = m = new Dictionary<string, int>(StringComparer.Ordinal);
+                m[ent] = (m.TryGetValue(ent, out int n) ? n : 0) + 1;
+            }
+        }
+        catch { /* 台账读不了不影响其它卡片 */ }
+
+        // 要读现场的班 = 任教班 + 今天要去的代课班
+        var boardClasses = TeachingClasses();
+        foreach (var k in classKeys)
+        {
+            if (boardClasses.Any(c => WorkspaceCards.Brief(c) == k)) continue;
+            string? real = ClassNames.FirstOrDefault(c => WorkspaceCards.Brief(c) == k);
+            if (!string.IsNullOrWhiteSpace(real)) boardClasses.Add(real);
+        }
+
+        // ② 现场一律按<b>任教班</b>读教室机上报的快照，不读本机的 homework.json / duty.json ——
+        //    那是「本机当前配置班级」的一份文件，拿它当任教班现场等于把别班内容显示成你的。
+        //    ★ 共享盘 I/O 不能上 UI 线程：这里只取缓存（Peek），没有就写「正在读」，后台读完再回填。
+        var viewDigests = boardClasses
+            .Select(c => ClassBoardProbe.Peek(c) ?? new ClassBoardDigest
+            {
+                ClassKey = c,
+                Problem = "正在读这间教室的现场…"
+            })
+            .ToList();
+        int snapOk = viewDigests.Count(x => x.HasSnapshot);
+
+        // ②-2 「只看我教的科目」（r205）：科目从<b>教师课表</b>里按班算出来 ——
+        //      同一个老师在不同班教的科目可能不一样（一班数学、二班物理），
+        //      所以是「班 → 科目集合」，不是账号上一个全局科目。
+        //      教师表里查不到这个人时退回账号上填的任课科目；两处都没有就不过滤，并在卡上说明。
+        Dictionary<string, HashSet<string>>? ownSubjects = null;
+        string ownSubjectText = "";
+        if (st.WorkspaceOnlyOwnSubjects)
+        {
+            var teachers = Store.LoadTeacherSchedule();
+            string me = ResolveOwnTeacherName(UserSession.Current, teachers, BoardSyncService.IsClassroomMachine) ?? "";
+            if (me.Length == 0 && teacherMode) me = who;
+            ownSubjects = WorkspaceCards.OwnSubjects(teachers, me);
+            if (ownSubjects.Count == 0)
+                ownSubjects = WorkspaceCards.SameSubject(classKeys, UserSession.Current?.Subject);
+            ownSubjectText = string.Join("、", ownSubjects.Values.SelectMany(x => x)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(x => x, StringComparer.CurrentCulture)
+                .Take(4));
+            if (ownSubjects.Count == 0) ownSubjects = null;
+        }
+        string filterNote = !st.WorkspaceOnlyOwnSubjects ? ""
+            : ownSubjects == null ? " · 没查到你的任课科目，这次没有过滤"
+            : " · 只看我的科目（" + ownSubjectText + "）";
+
+        model.ClassWorkRows = WorkspaceCards.ClassWorkLines(viewDigests, periods, sentByClass, 8, ownSubjects);
+        model.ClassesMeta = classKeys.Count + " 个班"
+            + (classKeys.Count > ownClassCount ? " · 含今日代课" : "");
+        model.ClassesNote = (boardClasses.Count == 0
+            ? "还没有任教班级，去「信息管理 → 任教班级」里加。"
+            : snapOk == 0 ? "正在读各班现场…"
+            : snapOk < boardClasses.Count ? "正在读其余班级…"
+            : "作业与缺交取自教室机现场；选中某个班可看「教室机当前内容」。") + filterNote;
+
+        // ③ 今日值日：班主任每天要盯的事，单独一张卡（只列今天真排了值日的班）
+        model.DutyRows = WorkspaceCards.DutyLines(viewDigests, 8);
+        model.DutyMeta = snapOk == 0 ? "" : model.DutyRows.Count + " 个班有值日";
+
+        // ④ 管理员专属卡：只有管理员账号会算出行；开关没打开就不算，省一次读盘
+        if (modules.TryGetValue(WorkspaceModuleKeys.Admin, out bool adminOn) && adminOn && UserSession.IsAdmin)
+        {
+            try
+            {
+                var sch = Store.LoadSchedule();
+                var teachers = Store.LoadTeacherSchedule();
+                var users = Store.LoadUsers();
+                int clsCount = sch?.Classes?.Count ?? 0;
+                int tchCount = teachers?.Classes?.Count ?? 0;
+                int userAll = users?.Users?.Count ?? 0;
+                int userOn = users?.Users?.Count(u => u.Enabled) ?? 0;
+                model.AdminRows = new List<string>
+                {
+                    "全校课表：" + clsCount + " 个班 · " + tchCount + " 位教师",
+                    "账号：" + userAll + " 个（启用 " + userOn + " 个）"
+                };
+                model.AdminMeta = "仅管理员可见";
+            }
+            catch { model.AdminRows = new List<string> { "管理信息暂时读不到。" }; }
+        }
+
+        // ⑤ 倒计时横幅：本机倒计时便签里最近一个还没过期的事件
+        try { model.Countdown = WorkspaceCards.CountdownBanner(Store.LoadCountdown(), today); }
+        catch { model.Countdown = null; }
+
+        // ⑥ 通知：只取还在有效期的（已撤下 / 已过期的通知不该占工作台的位置）
+        try
+        {
+            var notices = Store.LoadNotifications();
+            model.NoticeRows = WorkspaceCards.NoticeRows(notices, 3);
+            model.NoticeMeta = notices.Count + " 条";
+        }
+        catch { model.NoticeRows = new List<string>(); }
+
+        // ⑦ 消息台账
+        try { model.LedgerText = WorkspaceCards.LedgerToday(BoardSyncService.LoadState(), today).Text; }
+        catch { model.LedgerText = "台账暂时读不到。"; }
+
+        WorkbenchRoot.Render(model);
+        // 顶栏副标题保持与四卡一致，切回原视图时不会出现旧文案
+        TxtTodaySubtitle.Text = subtitle;
+
+        // ⑧ 后台补读各班现场（缓存过期 / 第一次打开才真的读盘）
+        KickClassBoardProbe(boardClasses, periods, sentByClass, ownSubjects);
+
+        // ★ 隐藏的四卡仍照常刷新：一是诊断 r157 要验教师视图口径，
+        //   二是换账号 / 关工作台后切回原四卡时不能看到过期数据。只多算几张卡，不碰数据源。
+        RefreshTodayTodoCard();
+        RefreshTodayLessonCard(board, who, schedule == null, teacherMode);
+        RefreshTodayUpdateCard(st);
+        if (teacherMode) RefreshTodayClassesCard(board, who); else RefreshTodayStatusCard(st);
+    }
+
+    /// <summary>工作台按钮：日程 / 资料 / 设置开独立窗，其余复用原导航动作，不新写发布逻辑。</summary>
+    private void WorkbenchRoot_ActionRequested(object sender, string action)
+    {
+        try
+        {
+            if (action == "agenda")
+            {
+                var dlg = new AgendaManagerWindow { Owner = this };
+                dlg.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
+            if (action == "resources")
+            {
+                var dlg = new ResourceManagerWindow { Owner = this };
+                dlg.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
+            if (action == "settings")
+            {
+                var dlg = new WorkbenchSettingsWindow { Owner = this };
+                dlg.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
+            // 任教班卡右上「教室机当前内容」：目标是当前选中的那个班
+            if (action == "snapshot")
+            {
+                ShowClassroomSnapshot(WorkbenchRoot.SelectedClassKey);
+                return;
+            }
+            // 今日值日卡「安排值日」：不是跳到便签管理，而是直接开发布值日安排的窗口 ——
+            // 老师在卡上看到今天谁扫地，接着要做的就是改这一条，多跳一页只是多一次点击。
+            if (action == "duty")
+            {
+                PublishDutyFromWorkbench();
+                return;
+            }
+            // 卡片上的「信息管理 / 便签管理 / 通知公告 / 数据管理 / 用户中心」都是主标签页：
+            // 走导航组，顺带点亮二级条
+            if (action is "1" or "4" or "5" or "6" or "7")
+            {
+                int idx = int.Parse(action);
+                // 一级导航分组：0 今日 / 1 周课表 / 2 内容 / 3 消息 / 4 设置
+                int group = idx switch { 4 or 5 => 2, 6 => 3, 1 or 7 => 4, _ => 3 };
+                ApplyNavGroup(group, false);
+                if (MainTabs != null) MainTabs.SelectedIndex = idx;
+                ApplySubNavHighlight(group);
+                return;
+            }
+            var btn = FindWorkbenchButton(WorkbenchRoot, action);
+            if (btn != null) RunNavAction(btn);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("操作失败：" + ex.Message, "工作台", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>拖动工作台分隔条结束 → 把三列比例记在本机设置里（不下发教室机）。</summary>
+    private void WorkbenchRoot_SplitRatioChanged(object sender, WorkbenchColumns cols)
+    {
+        try
+        {
+            var s = Store.LoadSettings();
+            s.WorkspaceColARatio = cols.A;
+            s.WorkspaceColCRatio = cols.C;
+            Store.SaveSettings(s);
+        }
+        catch { /* 记不住比例不影响使用，下次回默认 1:2:1 */ }
+    }
+
+    /// <summary>拖动卡片换位置 → 把新的摆放记在本机设置里（每位老师自己的摆法，不下发教室机）。</summary>
+    private void WorkbenchRoot_CardLayoutChanged(object sender, string layout)
+    {
+        try
+        {
+            var s = Store.LoadSettings();
+            if (string.Equals(s.WorkspaceCardOrder, layout, StringComparison.Ordinal)) return;
+            s.WorkspaceCardOrder = layout;
+            Store.SaveSettings(s);
+        }
+        catch { /* 记不住摆放不影响使用，下次回默认布局 */ }
+    }
+
+    /// <summary>
+    /// 「教室机当前内容」：读指定班级的教室机快照并弹只读预览。
+    /// <para>★ 读共享盘 / FTP 一律后台跑；快照窗里有关闭旁的「发布信息」，看完能直接发。</para>
+    /// </summary>
+    private async void ShowClassroomSnapshot(string? classKey)
+    {
+        string ck = (classKey ?? "").Trim();
+        if (ck.Length == 0)
+        {
+            TxtStatus.Text = "先在「我的任教班」里选一个班，再看它的教室机内容。";
+            return;
+        }
+        try
+        {
+            TxtStatus.Text = "正在读取 " + ck + " 的教室机内容…";
+            var (snap, msg) = await Task.Run(() => BoardSyncService.LoadRemoteSnapshot(ck));
+            TxtStatus.Text = msg;
+            if (snap == null) return;
+
+            var dlg = new BoardSnapshotViewWindow(snap) { Owner = this };
+            dlg.ShowDialog();
+            if (dlg.PublishRequested)
+            {
+                // 看完马上发：班级已经带好，不用回去重选
+                var send = new BoardSendWindow(new[] { dlg.ClassKey }, null) { Owner = this };
+                send.ShowDialog();
+                // 发过东西现场就变了：缓存作废，回来重新读一遍（否则还显示发布前的内容）
+                ClassBoardProbe.Clear();
+                RefreshTodayPage();
+            }
+        }
+        catch (Exception ex) { TxtStatus.Text = "读取教室机内容失败：" + ex.Message; }
+    }
+
+    private int _classBoardGen;
+    private bool _classBoardBusy;
+
+    /// <summary>
+    /// 工作台「今日值日 → 安排值日」：直接弹发布值日安排的窗口。
+    /// <para>★ 目标班级 = 值日卡上选中的那个班（没选就班主任班，其次第一个任教班），
+    /// 不让老师在发布窗里再挑一次；发完清掉现场缓存并刷新，卡片立刻显示新排班。</para>
+    /// </summary>
+    private async void PublishDutyFromWorkbench()
+    {
+        try
+        {
+            if (!UserSession.CanPublishInfo) { TxtStatus.Text = UserSession.DenyPublishInfo; return; }
+            if (!Store.LoadSettings().BoardSyncEnabled)
+            {
+                TxtStatus.Text = "同步还没启用：到「信息管理 → 同步设置」勾选「启用同步」并保存后再发布。";
+                return;
+            }
+
+            string cls = WorkbenchRoot.SelectedDutyClassKey;
+            if (cls.Length == 0)
+                cls = UserSession.Current?.HeadClassNames?.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c)) ?? "";
+            if (cls.Length == 0) cls = TeachingClasses().FirstOrDefault() ?? "";
+
+            var picked = cls.Length > 0 ? new List<string> { cls } : TeachingClasses();
+            if (picked.Count == 0)
+            {
+                TxtStatus.Text = "还没有任教班级：先在「信息管理 → 任教班级」里加一个班。";
+                return;
+            }
+
+            bool ok = await PublishForAsync(picked, BoardSyncConsts.EntityDuty, TodayDutyDayName());
+            if (!ok) return;
+            // 发过值日，教室机现场就变了：缓存作废，重新读一遍（否则卡片还显示发布前的排班）
+            ClassBoardProbe.Clear();
+            RefreshTodayPage();
+        }
+        catch (Exception ex) { TxtStatus.Text = "打开值日发布窗失败：" + ex.Message; }
+    }
+
+    /// <summary>今天对应的值日星期名（DutyItem.DayNames 的写法：周一…周日）。</summary>
+    internal static string TodayDutyDayName()
+    {
+        int dw = (int)DateTime.Today.DayOfWeek;
+        return DutyItem.DayNames[dw == 0 ? 7 : dw];   // DayOfWeek 里周日 = 0，表里排在第 7 位
+    }
+
+    /// <summary>
+    /// 后台读各班现场（教室机上报的内容快照）。
+    /// <para>★ 三条：① 共享盘 / FTP 一律 <c>Task.Run</c>，UI 线程只接结果；
+    /// ② 代次守卫：切标签会连触发几次，旧结果晚回来就丢弃，绝不覆盖新界面；
+    /// ③ 同一时刻只跑一趟，免得快速切标签排出一串读盘。</para>
+    /// </summary>
+    private void KickClassBoardProbe(List<string> classes, IReadOnlyDictionary<string, List<int>> periods,
+        IReadOnlyDictionary<string, Dictionary<string, int>>? sentByClass = null,
+        IReadOnlyDictionary<string, HashSet<string>>? ownSubjects = null)
+    {
+        if (classes == null || classes.Count == 0) return;
+        if (_classBoardBusy) return;
+        _classBoardBusy = true;
+        int gen = ++_classBoardGen;
+        var keys = classes.ToList();
+
+        Task.Run(() =>
+        {
+            var digests = new List<ClassBoardDigest>();
+            try
+            {
+                foreach (var k in keys) digests.Add(ClassBoardProbe.Get(k));
+            }
+            catch { /* 读失败的原因已经在每份 digest.Problem 里 */ }
+
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _classBoardBusy = false;
+                if (gen != _classBoardGen) return;
+                try
+                {
+                    if (!IsLoaded) return;
+                    if (!ShouldShowWorkbench(Store.LoadSettings())) return;
+                    // 任教班卡与今日值日卡吃的是同一份现场：一次读完两处一起换，不各读一遍
+                    WorkbenchRoot.SetClassWork(WorkspaceCards.ClassWorkLines(digests, periods, sentByClass, 8, ownSubjects));
+                    var dutyRows = WorkspaceCards.DutyLines(digests, 8);
+                    WorkbenchRoot.SetDuty(dutyRows, dutyRows.Count + " 个班有值日");
+                }
+                catch { }
+            }));
+        });
+    }
+
+    private static Button? FindWorkbenchButton(DependencyObject root, string tag)
+    {
+        int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is Button b && string.Equals(b.Tag?.ToString(), tag, StringComparison.Ordinal)) return b;
+            var found = FindWorkbenchButton(child, tag);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     /// <summary>今日卡的「需要你处理」自动刷新去抖：台账连变几次只算一次。</summary>
@@ -3417,8 +3888,7 @@ public partial class MainWindow : Window
     /// </summary>
     /// <summary>r163：班级名比较键。全半角括号 / 空格统一 —— 账号里填的班名和课表里的
     /// 只要括号样式不同就会查不到，老师明明有课却被写成「今天没课」。</summary>
-    internal static string BriefClassKey(string? raw)
-        => (raw ?? "").Trim().Replace("（", "(").Replace("）", ")").Replace(" ", "").Replace("　", "");
+    internal static string BriefClassKey(string? raw) => WorkspaceCards.Brief(raw);
 
     /// <summary>r163：教师今日课表 → 每个班今天第几节。纯函数，诊断可直接断言班级 / 节次映射。</summary>
     internal static Dictionary<string, List<int>> ClassPeriodMap(TodayResult board)
@@ -3786,6 +4256,8 @@ public partial class MainWindow : Window
     string HelpTopicForCurrentTab()
     {
         int i = MainTabs?.SelectedIndex ?? 9;
+        // 教师机的「今日」是工作台，F1 该落到工作台那篇；教室机 / 管理员仍是四张卡，走「第一次用」
+        if (i == 9 && ShouldShowWorkbench(Store.LoadSettings())) return "workbench";
         return i switch
         {
             0 => "schedule",     // 周课程表
@@ -7219,15 +7691,22 @@ public partial class MainWindow : Window
     /// <para>信息管理页与悬浮课表「📤 发布」快捷按钮共用这一条链，避免两处发送逻辑各写一遍。</para>
     /// </summary>
     private async void PublishFor(List<string> picked, string? entity)
+        => await PublishForAsync(picked, entity);
+
+    /// <summary>
+    /// 发布链本体。返回「是否至少成功发出一条」——
+    /// 工作台发完值日要据此决定要不要清现场缓存、立刻刷新卡片。
+    /// </summary>
+    private async Task<bool> PublishForAsync(List<string> picked, string? entity, string? presetDay = null)
     {
         try
         {
-            var w = new BoardSendWindow(picked, entity);
+            var w = new BoardSendWindow(picked, entity, presetDay);
             // 主窗口最小化到托盘时不要挂 Owner：CenterOwner 会把弹窗排到屏幕外 / 被别的窗口盖住
             if (IsVisible) w.Owner = this;
             else w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
-            if (w.ShowDialog() != true || w.Results.Count == 0) return;
+            if (w.ShowDialog() != true || w.Results.Count == 0) return false;
 
             // ★ 写共享盘放后台（r154）：盘断了只会让"发布"这一步慢，控制面板照旧能点
             TxtStatus.Text = "正在发布…（界面不卡，写完自动更新）";
@@ -7253,11 +7732,13 @@ public partial class MainWindow : Window
             // 教师机定时轮询可能被下发关掉：发布成功当场补拉一次回执，
             // 否则「已发布」之后状态一直不动，老师会以为消息丢了。
             if (ok > 0) BoardSyncNotifier.CheckNow();
+            return ok > 0;
         }
         catch (Exception ex)
         {
             TxtStatus.Text = "发布失败：" + ex.Message;
             if (TxtInfoStatus != null) TxtInfoStatus.Text = "发布失败：" + ex.Message;
+            return false;
         }
     }
 

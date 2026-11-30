@@ -1,0 +1,80 @@
+<Window x:Class="ClassBulletinApp.AgendaManagerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="个人日程 · 管理" Height="620" Width="860"
+        MinWidth="700" MinHeight="480" WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip" Background="{DynamicResource BarSurfaceBrush}">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="False">
+            <TextBlock Text="个人日程" FontSize="18" FontWeight="SemiBold"
+                       Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+            <TextBlock Text="只存本机，不随包同步；课表、待办仍由各自页面维护。"
+                       FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                       VerticalAlignment="Center" Margin="12,0,0,0"/>
+            <ComboBox x:Name="CbRange" Width="130" FontSize="13" DockPanel.Dock="Right"
+                      VerticalAlignment="Center">
+                <ComboBoxItem Content="全部" Tag="all"/>
+                <ComboBoxItem Content="今天" Tag="today"/>
+                <ComboBoxItem Content="未来 7 天" Tag="week"/>
+            </ComboBox>
+            <TextBlock Text="显示" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                       DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="4">
+            <Grid>
+                <ListBox x:Name="AgendaList" BorderThickness="0" Background="Transparent"
+                         MouseDoubleClick="AgendaList_MouseDoubleClick"
+                         KeyDown="AgendaList_KeyDown">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel Margin="10,8" LastChildFill="True">
+                                <StackPanel DockPanel.Dock="Left" Width="92">
+                                    <TextBlock Text="{Binding DateText}" FontSize="13"
+                                               Foreground="{DynamicResource InkBrush}"/>
+                                    <TextBlock Text="{Binding TimeText}" FontSize="12"
+                                               Foreground="{DynamicResource MutedBrush}" Margin="0,3,0,0"/>
+                                </StackPanel>
+                                <Border DockPanel.Dock="Right" CornerRadius="9" Padding="9,3"
+                                        VerticalAlignment="Top" Background="{Binding KindColor}">
+                                    <TextBlock Text="{Binding KindName}" FontSize="11" Foreground="White"/>
+                                </Border>
+                                <StackPanel Margin="8,0,12,0">
+                                    <TextBlock Text="{Binding Title}" FontSize="14"
+                                               Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Detail}" FontSize="11"
+                                               Foreground="{DynamicResource MutedBrush}"
+                                               TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="TxtEmpty" Text="还没有自定义日程，点下面的「新增」加一条。"
+                           FontSize="13" Foreground="{DynamicResource MutedBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Visibility="Collapsed"/>
+            </Grid>
+        </Border>
+
+        <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="False">
+            <TextBlock x:Name="TxtCount" Text="共 0 条" FontSize="12"
+                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+            <TextBlock Text="双击一行可编辑；Delete 键可删除。" FontSize="12"
+                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="＋ 新增" Click="BtnAdd_Click" Padding="14,6" FontSize="13"/>
+                <Button Content="编辑" Click="BtnEdit_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
+                <Button Content="删除" Click="BtnDelete_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
+                <Button Content="关闭" Click="BtnClose_Click" Padding="16,6" FontSize="13" Margin="16,0,0,0"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

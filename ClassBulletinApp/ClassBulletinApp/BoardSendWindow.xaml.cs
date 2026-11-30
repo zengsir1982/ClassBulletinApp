@@ -199,6 +199,9 @@ public class BoardSendWindow : Window
     readonly List<string> _classes = new();
     readonly string? _presetEntity;
 
+    /// <summary>值日专用：从工作台「安排值日」进来时预选今天是星期几（其余入口保持默认周一）。</summary>
+    readonly string? _presetDay;
+
     /// <summary>
     /// 确定后的变更单：一个班一条（多班批量发布时每个班各一条，Id / MsgId 各自独立）。
     /// 交给 BoardSyncWindow / 信息管理页统一逐条 Send()。
@@ -254,8 +257,9 @@ public class BoardSendWindow : Window
     /// <summary>
     /// classes = 信息管理页里勾选的任教班级（可单选 / 多选）；为空时回退到本机显示班级。
     /// entity = 从三张内容卡片点进来时预选的内容类型。
+    /// presetDay = 值日时预选的星期（「安排值日」带今天；空 = 默认周一）。
     /// </summary>
-    public BoardSendWindow(IEnumerable<string>? classes = null, string? entity = null)
+    public BoardSendWindow(IEnumerable<string>? classes = null, string? entity = null, string? presetDay = null)
     {
         Title = "发布信息 · 新建班级内容变更单";
         // r169：宽度 700 → 760。设计图是「标签列 + 满宽控件」两列布局，
@@ -287,6 +291,7 @@ public class BoardSendWindow : Window
             if (own.Length > 0) _classes.Add(own);
         }
         _presetEntity = entity;
+        _presetDay = presetDay;
 
         BuildUi();
         // r166：窗内所有 TextBox 在加载后统一成圆角输入框（各控件本地设过的 Height 仍然优先）
@@ -867,6 +872,8 @@ public class BoardSendWindow : Window
         foreach (var d in DutyItem.DayNames)
             _day.Items.Add(new Wpf.ComboBoxItem { Content = d, Tag = d });
         _day.SelectedIndex = 1;           // 默认「周一」（DayNames[0] 是「每天」）
+        // 从工作台「今日值日 → 安排值日」进来：预选今天，老师不用再把周一改成周三
+        if (!string.IsNullOrWhiteSpace(_presetDay)) SelectDay(_presetDay);
         _dayRow.Orientation = Wpf.Orientation.Horizontal;
         _dayRow.Margin = new Thickness(0, 0, 0, 10);
         _dayRow.Children.Add(Lab("星期"));

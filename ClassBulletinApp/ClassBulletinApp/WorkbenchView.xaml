@@ -1,0 +1,363 @@
+<UserControl x:Class="ClassBulletinApp.WorkbenchView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="Transparent">
+    <UserControl.Resources>
+        <Style x:Key="WorkbenchCardTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <!-- 卡头标题就是拖动卡片的手柄：按住它换位置（顶部有同样一句提示） -->
+            <Setter Property="Cursor" Value="SizeAll"/>
+            <Setter Property="ToolTip" Value="按住拖动可换卡片位置"/>
+        </Style>
+        <Style x:Key="WorkbenchMeta" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <!-- 卡头右侧的文字链：省掉一整行按钮，卡片叠起来能少滚一屏 -->
+        <Style x:Key="WorkbenchLink" TargetType="Button" BasedOn="{StaticResource AppLinkButton}">
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <!-- 一行摘要：通知 / 值日 / 资料 / 管理员工具 共用，省得每个卡各写一份模板 -->
+        <DataTemplate x:Key="WorkbenchRowTemplate">
+            <TextBlock Text="{Binding}" FontSize="12.5" Foreground="{DynamicResource BodyBrush}"
+                       Margin="0,0,0,5" TextTrimming="CharacterEllipsis"/>
+        </DataTemplate>
+        <!-- 班级行：摘要一行，详情靠悬停（作业哪几科、缺交是谁，一行放不下） -->
+        <DataTemplate x:Key="ClassBoardRowTemplate">
+            <TextBlock Text="{Binding Text}" FontSize="12.5" Foreground="{DynamicResource BodyBrush}"
+                       TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350"/>
+        </DataTemplate>
+        <!-- 可点选的行（任教班）：选中态用主色浅底，不用系统蓝；行距压紧，6 个班也放得下 -->
+        <Style x:Key="WorkbenchRowItem" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="5,3" Margin="0,0,0,1">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimarySoftBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="WorkbenchList" TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource WorkbenchRowItem}"/>
+            <!-- 外层已经是 ScrollViewer，内部再滚一次会把整页滚轮吃掉 -->
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="0,0,0,10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 快捷动作放最上面：卡片多了一屏放不下，主操作不能跟着滚到看不见 -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+            <!-- 右端一句提示：卡片能拖是这一版才有的，不写一句没人会想到去试 -->
+            <TextBlock DockPanel.Dock="Right" Text="按住卡片标题可拖动换位置" FontSize="11.5"
+                       Foreground="{DynamicResource HintBrush}" VerticalAlignment="Center"
+                       Margin="12,0,2,0"/>
+            <WrapPanel Orientation="Horizontal">
+                <Button Content="发布内容" Tag="publish" Style="{StaticResource AppGhostButton}" Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button Content="消息台账" Tag="ledger" Style="{StaticResource AppGhostButton}" Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button Content="周课程表" Tag="week" Style="{StaticResource AppGhostButton}" Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button Content="设置模块" Tag="settings" Style="{StaticResource AppGhostButton}" Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button Content="检查更新" Tag="checkupdate" Style="{StaticResource AppGhostButton}" Click="ActionButton_Click"/>
+            </WrapPanel>
+        </DockPanel>
+
+        <!-- 三列：① 要处理的 / ② 任教班与自己的事 / ③ 时间性的。
+             默认宽度 1 : 2 : 1（第一、三列各占四分之一），两条分隔线都能拖，比例记在本机设置里 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="ColA" Width="1*" MinWidth="200"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition x:Name="ColB" Width="2*" MinWidth="280"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition x:Name="ColC" Width="1*" MinWidth="220"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- ================= 第一列：需要你处理 / 通知公告 / 消息台账 /（管理员工具） ================= -->
+            <!-- ★ 三列都用 Transparent 背景：卡片要能拖到列里的空白处（透明背景才可命中） -->
+            <StackPanel x:Name="ColAPanel" Grid.Column="0" Margin="0,0,4,0" Background="Transparent">
+                <Border x:Name="CardTodo" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel>
+                            <TextBlock Text="需要你处理" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <!-- DockPanel 最后一个子元素总是填满剩余空间：不写 Right 的话「正常」会紧贴标题，
+                                 看上去像「需要你处理正常」一句话 -->
+                            <TextBlock x:Name="TxtTodoPill" Text="正常" FontSize="12" Foreground="{DynamicResource SuccessBrush}"
+                                       DockPanel.Dock="Right" HorizontalAlignment="Right"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtTodoValue" Grid.Row="1" Text="没有待办" FontSize="20"
+                                   Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0"/>
+                        <TextBlock x:Name="TxtTodoDetail" Grid.Row="2" Text="" FontSize="12"
+                                   Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="CardNotice" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button Content="通知公告 ›" Tag="4" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"/>
+                            <TextBlock Text="通知公告" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtNoticeMeta" Text="" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="NoticeItems" Margin="0,8,0,0"
+                                      ItemTemplate="{StaticResource WorkbenchRowTemplate}"/>
+                        <TextBlock x:Name="TxtNoticeEmpty" Text="近期没有通知。"
+                                   FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="CardLedger" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button Content="打开台账 ›" Tag="ledger" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"/>
+                            <TextBlock Text="消息台账" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtLedgerValue" Text="今天还没有收发记录" FontSize="13"
+                                   Foreground="{DynamicResource BodyBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 管理员专属卡：只有管理员账号能在「设置模块」里勾出来，默认关着 -->
+                <Border x:Name="CardAdmin" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10"
+                        Visibility="Collapsed">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="管理员工具" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtAdminMeta" Text="" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0" HorizontalAlignment="Right"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="AdminItems" Margin="0,8,0,0"
+                                      ItemTemplate="{StaticResource WorkbenchRowTemplate}"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <Button Content="数据管理 ›" Tag="1" Style="{StaticResource WorkbenchLink}"
+                                    Margin="0,0,12,0" Click="ActionButton_Click"/>
+                            <Button Content="用户中心 ›" Tag="7" Style="{StaticResource WorkbenchLink}"
+                                    Click="ActionButton_Click"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <GridSplitter x:Name="SplitterA" Grid.Column="1" Width="8" HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch" Background="Transparent" ShowsPreview="True"
+                          ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
+                          Cursor="SizeWE" DragCompleted="SplitterA_DragCompleted"
+                          ToolTip="左右拖动可调整第一列宽度"/>
+
+            <!-- ================= 第二列：我的任教班（作业 / 缺交） / 今日值日 / 个人日程 / 资料管理 ================= -->
+            <StackPanel x:Name="ColBPanel" Grid.Column="2" Margin="4,0,4,0" Background="Transparent">
+                <!-- 任教班：一行一个班，作业公示与缺交名单都在这里 —— 看着现场就能顺手发一条 -->
+                <Border x:Name="CardClasses" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                                <Button Content="教室机当前内容" Tag="snapshot" Style="{StaticResource WorkbenchLink}"
+                                        Margin="0,0,10,0" Click="ActionButton_Click"
+                                        ToolTip="看选中的这个班教室里现在显示什么；看完可以直接发布"/>
+                                <Button Content="信息管理 ›" Tag="6" Style="{StaticResource WorkbenchLink}"
+                                        Click="ActionButton_Click"/>
+                            </StackPanel>
+                            <TextBlock Text="我的任教班" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtClassesMeta" Text="0 个班" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0"
+                                       ToolTip="账号上的任教班 + 今天要去的代课班"/>
+                        </DockPanel>
+                        <ListBox x:Name="ClassWorkList" Margin="0,8,0,0" Style="{StaticResource WorkbenchList}"
+                                 SelectionChanged="ClassWorkList_SelectionChanged"
+                                 MouseDoubleClick="ClassWorkList_MouseDoubleClick"
+                                 ItemTemplate="{StaticResource ClassBoardRowTemplate}"/>
+                        <TextBlock x:Name="TxtClassesEmpty" Text="还没有任教班级，在「信息管理 → 任教班级」里加。"
+                                   FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock x:Name="TxtClassesNote" Text="" FontSize="11.5"
+                                   Foreground="{DynamicResource HintBrush}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 今日值日：班主任每天要盯的事，独立一张，不和作业混在一起。
+                     行可选中：`安排值日` 发的是选中那个班（没选就发班主任班），不用在发布窗里再挑一次 -->
+                <Border x:Name="CardDuty" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button Content="安排值日 ›" Tag="duty" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"
+                                    ToolTip="直接打开发布值日安排的窗口，发给上面选中的班（没选就发班主任班）"/>
+                            <TextBlock Text="今日值日" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtDutyMeta" Text="" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                        <ListBox x:Name="DutyItems" Margin="0,8,0,0" Style="{StaticResource WorkbenchList}"
+                                 SelectionChanged="DutyItems_SelectionChanged"
+                                 ItemTemplate="{StaticResource ClassBoardRowTemplate}"/>
+                        <TextBlock x:Name="TxtDutyEmpty" Text="今天还没有值日安排。"
+                                   FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="CardAgenda" Style="{StaticResource AppCard}" Padding="14,11" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button Content="管理日程 ›" Tag="agenda" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"/>
+                            <TextBlock Text="个人日程" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtAgendaMeta" Text="今天 0 项" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="AgendaItems" Margin="0,8,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,0,0,5">
+                                        <Rectangle Width="8" Height="8" RadiusX="4" RadiusY="4" Fill="{Binding Color}"
+                                                   DockPanel.Dock="Left" Margin="0,4,8,0" VerticalAlignment="Top"/>
+                                        <TextBlock Text="{Binding Time}" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   DockPanel.Dock="Left" Margin="0,0,10,0"/>
+                                        <!-- 鼠标移到标题上出备注：卡片只放得下一行字，具体情况靠提示看 -->
+                                        <TextBlock Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource InkBrush}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding NoteTip}" ToolTipService.InitialShowDelay="350"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="TxtAgendaEmpty" Text="还没有自定义事项，点右上「管理日程」加一条。"
+                                   FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="CardResources" Style="{StaticResource AppCard}" Padding="14,11">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button Content="资料管理 ›" Tag="resources" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"/>
+                            <TextBlock Text="资料管理" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtResourceMeta" Text="本机 0 份" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0"/>
+                        </DockPanel>
+                        <TextBlock x:Name="TxtResourceEmpty" Text="课件、试卷存本机副本，不随包同步。"
+                                   FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
+                        <ItemsControl x:Name="ResourceItems" Margin="0,8,0,0"
+                                      ItemTemplate="{StaticResource WorkbenchRowTemplate}"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <GridSplitter x:Name="SplitterC" Grid.Column="3" Width="8" HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch" Background="Transparent" ShowsPreview="True"
+                          ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
+                          Cursor="SizeWE" DragCompleted="SplitterC_DragCompleted"
+                          ToolTip="左右拖动可调整第三列宽度"/>
+
+            <!-- ================= 第三列：倒计时 / 今日我的课 ================= -->
+            <StackPanel x:Name="ColCPanel" Grid.Column="4" Margin="4,0,0,0" Background="Transparent">
+                <!-- 倒计时：单独的琥珀横幅，右上角只有大号天数，其它信息压到左上角一行 -->
+                <Border x:Name="CardCountdown" Background="{DynamicResource WarnSoftBrush}"
+                        BorderBrush="{DynamicResource WarnBorderBrush}" BorderThickness="1"
+                        CornerRadius="10" Padding="14,11" Margin="0,0,0,10"
+                        Cursor="Hand" MouseLeftButtonUp="Countdown_Click">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <!-- 左上角：距离 12月20日 星期日 -->
+                        <TextBlock x:Name="TxtCdWhen" Grid.Row="0" Grid.Column="0" Text="距离"
+                                   FontSize="11.5" Foreground="{DynamicResource WarnSubTextBrush}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <!-- 左中下：事件 -->
+                        <TextBlock x:Name="TxtCdName" Grid.Row="1" Grid.Column="0" Text="" FontSize="17"
+                                   FontWeight="SemiBold" Foreground="{DynamicResource WarnTextBrush}"
+                                   TextTrimming="CharacterEllipsis" Margin="0,3,0,0" VerticalAlignment="Center"/>
+                        <!-- 右上：还有几个 -->
+                        <TextBlock x:Name="TxtCdMore" Grid.Row="0" Grid.Column="1" Text="" FontSize="11"
+                                   Foreground="{DynamicResource WarnSubTextBrush}"
+                                   Margin="8,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <!-- 右边：显眼的天数 -->
+                        <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                    Margin="10,0,0,0">
+                            <TextBlock x:Name="TxtCdNumber" Text="" FontSize="38" FontWeight="Bold"
+                                       Foreground="{DynamicResource DangerBrush}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtCdUnit" Text="" FontSize="13" VerticalAlignment="Bottom"
+                                       Foreground="{DynamicResource WarnSubTextBrush}" Margin="3,0,0,7"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="CardSchedule" Style="{StaticResource AppCard}" Padding="14,12" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="今日我的课" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtLessonMeta" Text="" Style="{StaticResource WorkbenchMeta}"
+                                       DockPanel.Dock="Right"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="TimelineItems" Margin="0,10,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+                                            BorderThickness="1" CornerRadius="8" Padding="9,8" Margin="0,0,0,7">
+                                        <DockPanel>
+                                            <Rectangle Width="9" Height="9" RadiusX="4" RadiusY="4" Fill="{Binding Color}"
+                                                       DockPanel.Dock="Left" Margin="0,5,10,0" VerticalAlignment="Top"/>
+                                            <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" Margin="10,0,0,0">
+                                                <Border Background="{DynamicResource PrimarySoftBrush}" CornerRadius="8" Padding="7,2">
+                                                    <TextBlock Text="{Binding KindName}" FontSize="11" Foreground="{DynamicResource PrimaryBrush}"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Time}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+                                                <TextBlock Text="{Binding Title}" FontSize="14" Foreground="{DynamicResource InkBrush}" Margin="0,3,0,0"/>
+                                                <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="{DynamicResource MutedBrush}"
+                                                           TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="TxtLessonEmpty" Text="今天没有课。" FontSize="12"
+                                   Foreground="{DynamicResource MutedBrush}" Margin="0,10,0,0"/>
+                        <TextBlock x:Name="TxtLessonFoot" Text="" FontSize="12"
+                                   Foreground="{DynamicResource HintBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

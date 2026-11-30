@@ -934,6 +934,26 @@
     </Style>
 
     <!--
+        r195：右键菜单口径。WPF 默认 ContextMenu 是系统灰底，放进卡片界面里像另一套软件；
+        这里统一白底 / 细描边 / 13px 主文字。只在引用处生效，不影响系统其它菜单。
+    -->
+    <Style x:Key="AppContextMenuStyle" TargetType="ContextMenu">
+        <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="4"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+        <Setter Property="HasDropShadow" Value="True"/>
+    </Style>
+
+    <Style x:Key="AppMenuItemStyle" TargetType="MenuItem">
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+    </Style>
+
+    <!--
         对比度（白底）：#1B2836 = 15.2:1，#475467 = 8.1:1，#667085 = 5.4:1，#98A2B3 = 2.9:1（仅提示文字，不承载正文），均满足 WCAG AA。
         状态一律配文字标签，不靠颜色单独传达。
         触控热区最小 44px，视觉尺寸可小于热区但 Padding 要补足。

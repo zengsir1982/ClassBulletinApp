@@ -805,6 +805,149 @@ public class AppSettings
     /// 一旦用户在「任务栏菜单…」里保存过，就以这里的顺序为准。</para>
     /// </summary>
     public System.Collections.Generic.List<TrayMenuItem> TrayMenuItems { get; set; } = new();
+
+    /// <summary>
+    /// 教师工作台的模块开关。键定义见 <see cref="WorkspaceModuleKeys"/>。
+    /// <para>★ 核心三件（我的课 / 待办 / 任教班）由 Service 在代码里强制为真，
+    /// 配置里即使被人手改成 false 也不生效 —— 这三件漏看会直接造成教学事故。</para>
+    /// <para>★ 本字段不进 SchedulePackage 设置白名单：工作台是教师机的呈现方式，不下发到教室机。</para>
+    /// </summary>
+    public System.Collections.Generic.Dictionary<string, bool> WorkspaceModules { get; set; } = new();
+
+    /// <summary>工作台预设档位。坏值一律回退 standard，见 <see cref="WorkspaceModuleKeys.NormalizePreset"/>。</summary>
+    public string WorkspacePreset { get; set; } = WorkspaceModuleKeys.PresetStandard;
+
+    /// <summary>
+    /// 工作台第一列（需要你处理 / 通知 / 台账）占的宽度比例，默认 1/4；拖左侧分隔条时写入。
+    /// <para>★ 只记比例不记像素：同一台教师机换分辨率 / 缩放后仍然合理。坏值由界面夹到默认值。</para>
+    /// <para>★ 第二列 = 1 − A − C，所以只存两侧：存三个独立值迟早出现「加起来不等于 1」的脏数据。</para>
+    /// </summary>
+    public double WorkspaceColARatio { get; set; } = 0.25;
+
+    /// <summary>工作台第三列（倒计时 / 今日我的课）占的宽度比例，默认 1/4；拖右侧分隔条时写入。</summary>
+    public double WorkspaceColCRatio { get; set; } = 0.25;
+
+    /// <summary>
+    /// 卡片摆放顺序：三列之间用 <c>|</c> 分隔，列内用 <c>,</c> 分隔模块键（见 <see cref="WorkspaceModuleKeys"/>）。
+    /// <para>★ 空串 = 默认布局。拖动卡片换位置时写入本机；坏键 / 未知键由界面忽略，
+    /// 升级新增的卡片会回落到它默认那一列的末尾，不会因为老配置而消失。</para>
+    /// <para>★ 同样不进数据包：这是每位老师自己的摆法，不是全校口径。</para>
+    /// </summary>
+    public string WorkspaceCardOrder { get; set; } = "";
+
+    /// <summary>
+    /// 「我的任教班」卡里的作业 / 缺交是否只显示<b>自己教的科目</b>。
+    /// <para>★ 默认关：一眼看全班各科是多数任课老师的习惯；兼多个班、或班里别的科目与自己无关时
+    /// 才需要把噪声关掉。科目来源是教师课表里本人任教的科目（按班各算），
+    /// 教师课表查不到本人时退回账号上填的「任课科目」。</para>
+    /// </summary>
+    public bool WorkspaceOnlyOwnSubjects { get; set; }
+
+    /// <summary>
+    /// 资料副本根目录。空串 = 默认位置（数据目录下的 resources）；
+    /// 老师可改到自己的教学资料文件夹，**不进数据包、不下发教室机**。
+    /// </summary>
+    public string ResourceRootPath { get; set; } = "";
+}
+
+/// <summary>工作台模块键与预设。核心三件锁死，其余可关。</summary>
+public static class WorkspaceModuleKeys
+{
+    public const string Schedule = "schedule";
+    public const string Todo = "todo";
+    public const string Classes = "classes";
+
+    /// <summary>顶部倒计时横幅（独立于值日，只管「距离某某还有几天」）。</summary>
+    public const string Countdown = "countdown";
+
+    /// <summary>
+    /// 今日值日：按任教班读教室机上报的今日值日安排（岗位 + 姓名）。
+    /// <para>★ 从「班级现场」里拆出来的：值日是<b>班主任</b>每天要看的东西，
+    /// 作业公示 / 缺交名单是<b>任课老师</b>要发的东西，两类人关心的事不该挤在一张卡里。</para>
+    /// </summary>
+    public const string Duty = "duty";
+
+    public const string Notice = "notice";
+    public const string Ledger = "ledger";
+    public const string Agenda = "agenda";
+    public const string Resources = "resources";
+
+    /// <summary>
+    /// 管理员专属卡片：全校课表 / 账号 / 数据入口。
+    /// <para>★ 只有管理员账号能看到这个开关；管理员兼课时主业是教师，工作台照教师那套走，
+    /// 但「顺手管一下全校」的入口可以自己决定要不要摆在首页。</para>
+    /// </summary>
+    public const string Admin = "admin";
+
+    /// <summary>
+    /// 旧键：v1.0.31 的「作业与缺交」。作业 / 缺交已经并进「我的任教班」卡片，
+    /// 没有独立开关了 —— 保留常量只为让老配置能被识别（不迁移到任何地方）。
+    /// </summary>
+    public const string LegacyHomework = "homework";
+
+    /// <summary>旧键：未发布版本的「班级现场」（作业 / 缺交 / 值日三合一）。值日部分迁到 <see cref="Duty"/>。</summary>
+    public const string LegacyClassBoard = "classboard";
+
+    public const string PresetCompact = "compact";
+    public const string PresetStandard = "standard";
+    public const string PresetFull = "full";
+
+    public static readonly string[] Core = { Schedule, Todo, Classes };
+    public static readonly string[] Optional = { Countdown, Duty, Notice, Ledger, Agenda, Resources, Admin };
+    public static readonly string[] All =
+        { Schedule, Todo, Classes, Countdown, Duty, Notice, Ledger, Agenda, Resources, Admin };
+
+    public static string NormalizePreset(string? preset)
+        => string.Equals(preset, PresetCompact, StringComparison.OrdinalIgnoreCase) ? PresetCompact
+         : string.Equals(preset, PresetFull, StringComparison.OrdinalIgnoreCase) ? PresetFull
+         : PresetStandard;
+
+    public static bool IsCore(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        foreach (var k in Core)
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>档位默认值。compact 只留核心 + 倒计时 + 日程；full 全开；管理员卡始终要手动勾。</summary>
+    public static System.Collections.Generic.Dictionary<string, bool> Preset(string? preset)
+    {
+        string p = NormalizePreset(preset);
+        var d = new System.Collections.Generic.Dictionary<string, bool>();
+        foreach (var k in All) d[k] = true;
+        if (p == PresetCompact)
+        {
+            d[Duty] = false; d[Notice] = false; d[Ledger] = false; d[Resources] = false;
+        }
+        // ★ 管理员卡不进任何预设：全校入口摆不摆在首页，只有管理员本人能决定
+        d[Admin] = false;
+        foreach (var k in Core) d[k] = true;
+        return d;
+    }
+
+    /// <summary>
+    /// 把用户配置归一：缺失的键按档位补，核心三件强制为真，未知键忽略。
+    /// <para>★ 旧键迁移：<c>homework</c>（作业与缺交）已经并进「我的任教班」，无处可迁；
+    /// <c>classboard</c>（班级现场三合一）拆成「今日值日」，开过就继续开。
+    /// 配置里已经有 <c>duty</c> 就以后者为准（老师在新界面调过）。</para>
+    /// </summary>
+    public static System.Collections.Generic.Dictionary<string, bool> Normalize(
+        System.Collections.Generic.Dictionary<string, bool>? custom, string? preset)
+    {
+        var d = Preset(preset);
+        if (custom != null)
+        {
+            foreach (var k in Optional)
+                if (custom.TryGetValue(k, out bool v)) d[k] = v;
+
+            if (!custom.ContainsKey(Duty)
+                && custom.TryGetValue(LegacyClassBoard, out bool legCb) && legCb)
+                d[Duty] = true;
+        }
+        foreach (var k in Core) d[k] = true;
+        return d;
+    }
 }
 
 /// <summary>任务栏右键菜单里的一项。</summary>

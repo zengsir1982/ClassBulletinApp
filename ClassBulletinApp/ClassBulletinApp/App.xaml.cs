@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
 using ScheduleCore.Models;
@@ -409,6 +410,19 @@ public partial class App : System.Windows.Application
                     // r157：教师视图实景（今日页 / 提醒设置页）—— 截图前先把设置切到「我的课表」
                     "maintodayteacher" => DiagTeacherView(9),
                     "mainremindteacher" => DiagTeacherView(3),
+                    // r190：教师工作台实景（只写 CB_DATA_DIR 数据副本，先看 PrepareWorkbenchShotData）
+                    "workbench" => DiagWorkbenchView(),
+                    "workbenchadmin" => DiagWorkbenchAdminView(),
+                    "workbenchonlymine" => DiagWorkbenchOnlyMineView(),
+                    // r206：拖动过的摆放（今日我的课挪到第一列、通知公告挪到第三列）
+                    "workbenchreorder" => DiagWorkbenchReorderView(),
+                    "agendaedit" => DiagAgendaEditWindow(),
+                    "agendamanager" => DiagAgendaManagerWindow(),
+                    "agendacategory" => DiagAgendaCategoryWindow(),
+                    "agendacategoryadd" => DiagAgendaCategoryAddWindow(),
+                    "resourcemanager" => DiagResourceManagerWindow(),
+                    "workbenchsettings" => DiagWorkbenchSettingsWindow(),
+                    "workbenchsettingsadmin" => DiagWorkbenchSettingsWindow(admin: true),
                     "maininfoteacher" => DiagTeacherInfoView(),
                     "maindata" => new MainWindow { InitialTabIndex = 1 },
                     "maindisplay" => new MainWindow { InitialTabIndex = 2 },
@@ -421,6 +435,9 @@ public partial class App : System.Windows.Application
                     "maininfoopen" => new MainWindow { InitialTabIndex = 6, InfoSettingsExpanded = true },
                     "boardsend" => new BoardSendWindow(new[] { "八年级(1)班" }, null),
                     "boardsendduty" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityDuty),
+                    // r207：工作台「安排值日」进来的样子 —— 星期预选今天，不用自己把周一改成周三
+                    "dutyfromcard" => new BoardSendWindow(new[] { "八年级(1)班" },
+                        BoardSyncConsts.EntityDuty, TodayDutyNameForShot()),
                     // r161：缺交名单形态（帮助配图用；duty 那张是值日，别混用）
                     "boardsendmissing" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityMissing),
                     "boardsendweek" => DiagBoardSendWeekly(),
@@ -428,6 +445,8 @@ public partial class App : System.Windows.Application
                     // r167：长通知形态 —— 验播报框随内容长高 + 播报词不带字段标签
                     "boardsendlong" => DiagBoardSendLongNotice(),
                     "boardsync" => new BoardSyncWindow(),
+                    // r204：教室机当前内容弹窗（关闭旁多了「发布信息」）
+                    "snapshotview" => DiagSnapshotView(),
                     // r158：教师机形态的台账（教室机上「只看我发的」按设计隐藏，截不到）
                     "boardsyncteacher" => DiagLedgerTeacher(),
                     // r125：手动录入（课程设置自动调出 + 方案下拉 + 拖动提示）与单格编辑器
@@ -522,6 +541,8 @@ public partial class App : System.Windows.Application
                     // r161：帮助中心（卡片首页 / 单篇正文）与「用户中心」页（帮助配图用）
                     "help" => new HelpWindow(),
                     "helptopic" => new HelpWindow("publish"),
+                    // 新增的「教师工作台」篇章：配图多、段落长，单独留一个截图场景便于复核排版
+                    "helpworkbench" => new HelpWindow("workbench"),
                     // r161：导入预览（新增 / 更新 / 停用 / 跳过四种行都要能看到样子）
                     "importpreview161" => DiagImportPreview161(),
                     "useredit" => new UserEditWindow(null, new ScheduleCore.Models.UserBook(), new[] { "八(22)班", "八(23)班" }),
@@ -7245,6 +7266,690 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r182–r189：教师工作台一期（个人日程 + 资料管理 + 模块开关）离线断言。
+            // ★ 全部用内存对象，不碰真实数据目录：诊断绝不能因为跑一遍就改了老师的日程。
+            Check("r182 工作台判据：教室机硬隔离且管理员/学生不走工作台（离线）", () =>
+            {
+                if (WorkspacePolicy.ShouldShowWorkbench(true, UserRole.Teacher)) throw new Exception("教室机竟进入工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(true, UserRole.SubjectTeacher)) throw new Exception("教室机科任竟进入工作台");
+                if (!WorkspacePolicy.ShouldShowWorkbench(false, UserRole.Teacher)) throw new Exception("班主任教师机没进工作台");
+                if (!WorkspacePolicy.ShouldShowWorkbench(false, UserRole.SubjectTeacher)) throw new Exception("科任教师机没进工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(false, UserRole.Admin)) throw new Exception("管理员误入工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(false, UserRole.Student)) throw new Exception("学生角色误入工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(false, "")) throw new Exception("游客误入工作台");
+                return null;
+            });
+
+            Check("r183 日程自定义分类可增删且删除时事项迁到「其他」（离线）", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                if (!PersonalAgendaService.EnsureBuiltIns(b) || b.Categories.Count != 4)
+                    throw new Exception("内置四类没补齐");
+                var c = PersonalAgendaService.AddCategory(b, "校公开课", "#EF4444");
+                if (c == null || c.BuiltIn) throw new Exception("自定义分类没建出来");
+                if (PersonalAgendaService.AddCategory(b, "校公开课", "#EF4444") != null)
+                    throw new Exception("重名分类没被拒绝");
+                var it = new AgendaItem { Id = "diag-cat", Title = "公开课", Date = "2026-12-01", Start = "09:00", Kind = c.Key };
+                b.Items.Add(it);
+                int moved = PersonalAgendaService.RemoveCategory(b, c.Key, out string err);
+                if (moved != 1 || err.Length != 0) throw new Exception("删除分类没报告迁移条数");
+                if (it.Kind != AgendaKind.Other || b.Items.Count != 1) throw new Exception("事项没迁到「其他」或被误删");
+                return null;
+            });
+
+            Check("r184 日程内置四类不可删除（离线）", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b);
+                foreach (var key in AgendaKind.BuiltInKeys)
+                    if (PersonalAgendaService.RemoveCategory(b, key, out _) >= 0)
+                        throw new Exception("内置分类被删掉：" + key);
+                if (b.Categories.Count != 4) throw new Exception("内置分类数量不对");
+                return null;
+            });
+
+            Check("r185 个人日程按时间排序且只取当天（离线）", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b);
+                b.Items.Add(new AgendaItem { Title = "下午", Date = "2026-12-02", Start = "15:00", Kind = AgendaKind.Exam });
+                b.Items.Add(new AgendaItem { Title = "早上", Date = "2026-12-02", Start = "08:30", Kind = AgendaKind.Exam });
+                var list = PersonalAgendaService.CustomEntriesForDate(b, new DateTime(2026, 12, 2));
+                if (list.Count != 2 || list[0].Title != "早上") throw new Exception("日程没按时间排序");
+                if (PersonalAgendaService.CustomEntriesForDate(b, new DateTime(2026, 12, 3)).Count != 0)
+                    throw new Exception("把别的日期混进来了");
+                return null;
+            });
+
+            Check("r186 模块开关核心三件强制开、坏档位回标准（离线）", () =>
+            {
+                var d = WorkspaceModuleKeys.Normalize(
+                    new Dictionary<string, bool> { [WorkspaceModuleKeys.Schedule] = false, [WorkspaceModuleKeys.Agenda] = false },
+                    "bogus-preset");
+                if (!d[WorkspaceModuleKeys.Schedule] || !d[WorkspaceModuleKeys.Todo] || !d[WorkspaceModuleKeys.Classes])
+                    throw new Exception("核心三件被配置关掉了");
+                if (d[WorkspaceModuleKeys.Agenda]) throw new Exception("可选项的关闭没生效");
+                if (WorkspaceModuleKeys.NormalizePreset(null) != WorkspaceModuleKeys.PresetStandard)
+                    throw new Exception("坏档位没回标准");
+                var compact = WorkspaceModuleKeys.Preset(WorkspaceModuleKeys.PresetCompact);
+                if (!compact[WorkspaceModuleKeys.Agenda] || compact[WorkspaceModuleKeys.Resources])
+                    throw new Exception("精简档位内容不对");
+                return null;
+            });
+
+            Check("r187 资料目录键与相对路径防穿越（离线）", () =>
+            {
+                if (!ResourceLibraryService.TryFolderSegments("数学|九年级|上学期|第一单元", out var seg) || seg.Length != 4)
+                    throw new Exception("正常目录键没解析出来");
+                if (ResourceLibraryService.TryFolderSegments("数学|..\\..|上学期", out _))
+                    throw new Exception("含 .. 的目录键没被拒绝");
+                if (ResourceLibraryService.IsSafeRelative("../secret.txt"))
+                    throw new Exception("相对路径穿越没被拒绝");
+                if (!ResourceLibraryService.IsSafeRelative("数学/九年级/a.pdf"))
+                    throw new Exception("正常相对路径被误判");
+                return null;
+            });
+
+            Check("r188 资料索引搜索与移出索引不删文件（离线）", () =>
+            {
+                var lib = new ResourceLibrary();
+                lib.Items.Add(new ResourceItem
+                {
+                    Id = "diag-res", Name = "一元二次方程.pptx", FolderKey = "数学|九年级|上学期",
+                    Note = "月考复习", Tags = new List<string> { "月考" }
+                });
+                if (ResourceLibraryService.Search(lib, "月考").Count != 1) throw new Exception("备注/标签搜索没命中");
+                if (ResourceLibraryService.Search(lib, "", "物理|九年级").Count != 0) throw new Exception("目录筛选没生效");
+                if (!ResourceLibraryService.RemoveIndex(lib, "diag-res") || lib.Items.Count != 0)
+                    throw new Exception("移出索引失败");
+                return null;
+            });
+
+            Check("r189 日程空集合兜底不崩（离线）", () =>
+            {
+                var b = new PersonalAgendaBoard { Categories = null!, Items = null! };
+                PersonalAgendaService.EnsureBuiltIns(b);
+                if (b.Categories == null || b.Categories.Count != 4 || b.Items == null || b.Items.Count != 0)
+                    throw new Exception("空集合没兜住");
+                if (PersonalAgendaService.NameOf(b, "unknown-kind") != "unknown-kind")
+                    throw new Exception("未知分类被静默吞掉");
+                return null;
+            });
+
+            Check("r190 日程管理可删除事项且删不存在的不报成功（离线）", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b);
+                var it = PersonalAgendaService.Upsert(b, new AgendaItem
+                {
+                    Title = "待删日程", Date = "2026-12-02", Start = "10:00", Kind = AgendaKind.Other
+                });
+                if (string.IsNullOrWhiteSpace(it.Id)) throw new Exception("事项没有生成 Id");
+                if (!PersonalAgendaService.RemoveItem(b, it.Id) || b.Items.Count != 0)
+                    throw new Exception("事项没删掉");
+                if (PersonalAgendaService.RemoveItem(b, "missing-id"))
+                    throw new Exception("删除不存在的事项却报成功");
+                return null;
+            });
+
+            Check("r191 关联班级包含账号任教班与代课班（离线）", () =>
+            {
+                var user = new AppUser
+                {
+                    Username = "张三",
+                    ClassNames = new List<string> { "七年级(1)班" }
+                };
+                var teachers = new ScheduleFile();
+                teachers.Classes.Add(new ClassSchedule { ClassName = "张三" });
+                var ovs = new List<LessonOverride>
+                {
+                    new() { Teacher = "张三", ClassName = "九年级(9)班" },
+                    new() { Teacher = "李四", ClassName = "九年级(10)班" }
+                };
+                var opts = PersonalAgendaService.ClassOptions(user, teachers, ovs);
+                if (!opts.Contains("七年级(1)班")) throw new Exception("账号任教班没进来");
+                if (!opts.Contains("九年级(9)班")) throw new Exception("代课班没进来");
+                if (opts.Contains("九年级(10)班")) throw new Exception("别人的班混进来了");
+                return null;
+            });
+
+            Check("r192 已导入过的文件再次导入会被跳过（离线）", () =>
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "cbdup_" + Guid.NewGuid().ToString("N") + ".txt");
+                try
+                {
+                    File.WriteAllText(tmp, "same-content");
+                    var lib = new ResourceLibrary();
+                    lib.Items.Add(new ResourceItem
+                    {
+                        Id = "old", Name = "old.txt", Sha256 = ResourceLibraryService.ComputeSha256(tmp),
+                        SizeBytes = new FileInfo(tmp).Length
+                    });
+                    int added = ResourceLibraryService.Import(lib, new[] { tmp }, "数学|九年级|上学期",
+                        null, "", out var errs, out var skipped);
+                    if (added != 0 || errs.Count != 0) throw new Exception("重复文件仍被导入或报错");
+                    if (skipped.Count != 1) throw new Exception("重复文件没有被提示跳过");
+                }
+                finally { try { File.Delete(tmp); } catch { } }
+                return null;
+            });
+
+            Check("r193 删除副本会删文件并移出索引（离线）", () =>
+            {
+                string folder = Path.Combine(ResourceLibraryService.Root, "诊断临时" + Guid.NewGuid().ToString("N"));
+                string rel = Path.GetFileName(folder) + "/del.txt";
+                string full = Path.Combine(folder, "del.txt");
+                try
+                {
+                    Directory.CreateDirectory(folder);
+                    File.WriteAllText(full, "x");
+                    var lib = new ResourceLibrary();
+                    lib.Items.Add(new ResourceItem { Id = "del", Name = "del.txt", RelativePath = rel });
+                    if (!ResourceLibraryService.DeleteCopy(lib, "del", out string err))
+                        throw new Exception("删除副本失败：" + err);
+                    if (lib.Items.Count != 0 || File.Exists(full)) throw new Exception("副本或索引没删干净");
+                }
+                finally { try { Directory.Delete(folder, true); } catch { } }
+                return null;
+            });
+
+            Check("r194 资料保存位置拒绝软件安装目录（离线）", () =>
+            {
+                if (ResourceLibraryService.TryNormalizeRoot(AppContext.BaseDirectory, out _, out _))
+                    throw new Exception("安装目录没有被拒绝");
+                string temp = Path.Combine(Path.GetTempPath(), "cbroot_" + Guid.NewGuid().ToString("N"));
+                if (!ResourceLibraryService.TryNormalizeRoot(temp, out string root, out _))
+                    throw new Exception("正常文件夹被误拒");
+                if (!string.Equals(root.TrimEnd(Path.DirectorySeparatorChar),
+                        Path.GetFullPath(temp).TrimEnd(Path.DirectorySeparatorChar),
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("路径规范化结果不对");
+                return null;
+            });
+
+            Check("r195 资料列表可按类型/时间筛选、按名称与大小排序（离线）", () =>
+            {
+                var now = DateTime.Now;
+                var lib = new ResourceLibrary();
+                lib.Items.Add(new ResourceItem
+                { Id = "b", Name = "b.pptx", Ext = "pptx", FolderKey = "数学|九年级|上学期|第一单元", SizeBytes = 300, ImportedAt = now.AddDays(-40) });
+                lib.Items.Add(new ResourceItem
+                { Id = "a", Name = "a.docx", Ext = "docx", FolderKey = "数学|九年级|上学期", SizeBytes = 100, ImportedAt = now.AddDays(-1) });
+                lib.Items.Add(new ResourceItem
+                { Id = "c", Name = "c.pdf", Ext = "pdf", FolderKey = "语文|八年级|上学期", SizeBytes = 200, ImportedAt = now });
+
+                var slides = ResourceLibraryService.Query(lib, null, null, ResourceLibraryService.TypeKeys.Slide, null);
+                if (slides.Count != 1 || slides[0].Id != "b") throw new Exception("类型筛选不对");
+
+                var recent = ResourceLibraryService.Query(lib, null, null, null, null, 7);
+                if (recent.Count != 2) throw new Exception("最近 7 天筛选不对，拿到 " + recent.Count);
+
+                var byName = ResourceLibraryService.Query(lib, null, null, null, ResourceLibraryService.SortKeys.Name);
+                if (byName.Count != 3 || byName[0].Id != "a" || byName[2].Id != "c")
+                    throw new Exception("名称升序不对");
+
+                var bySize = ResourceLibraryService.Query(lib, null, null, null, ResourceLibraryService.SortKeys.Size);
+                if (bySize[0].Id != "b" || bySize[2].Id != "a") throw new Exception("大小降序不对");
+
+                var math = ResourceLibraryService.Query(lib, null, "数学", null, null);
+                if (math.Count != 2) throw new Exception("目录前缀筛选不对");
+                return null;
+            });
+
+            Check("r196 资料类型识别带点/大写扩展名，坏排序键回退最近导入（离线）", () =>
+            {
+                if (ResourceLibraryService.TypeKeys.Of(new ResourceItem { Ext = ".DOCX" }) != ResourceLibraryService.TypeKeys.Doc)
+                    throw new Exception("大写带点扩展名没识别成文档");
+                if (ResourceLibraryService.TypeKeys.Of(new ResourceItem { Ext = "" }) != ResourceLibraryService.TypeKeys.Other)
+                    throw new Exception("空扩展名没进「其他」");
+                if (ResourceLibraryService.SortKeys.Normalize("乱写") != ResourceLibraryService.SortKeys.Newest)
+                    throw new Exception("坏排序键没回退最近导入");
+                return null;
+            });
+
+            Check("r197 设置里每个模块开关都有对应卡片（离线）", () =>
+            {
+                var missing = WorkspaceModuleKeys.Optional
+                    .Where(k => !WorkbenchView.Supported.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
+                if (missing.Count > 0)
+                    throw new Exception("这些开关勾了也没卡片：" + string.Join(",", missing));
+                foreach (var k in WorkspaceModuleKeys.Core)
+                    if (!WorkbenchView.Supported.Contains(k, StringComparer.OrdinalIgnoreCase))
+                        throw new Exception("核心模块没有卡片：" + k);
+                // r204 起「今日值日」独立成卡、管理员卡可勾：三张都必须真有卡
+                if (!WorkbenchView.Supported.Contains(WorkspaceModuleKeys.Duty, StringComparer.OrdinalIgnoreCase))
+                    throw new Exception("「今日值日」仍然没有卡片");
+                if (!WorkbenchView.Supported.Contains(WorkspaceModuleKeys.Countdown, StringComparer.OrdinalIgnoreCase))
+                    throw new Exception("「倒计时横幅」仍然没有卡片");
+                if (!WorkbenchView.Supported.Contains(WorkspaceModuleKeys.Admin, StringComparer.OrdinalIgnoreCase))
+                    throw new Exception("「管理员工具」没有卡片");
+                return null;
+            });
+
+            Check("r198 日程时间支持手敲与 ↑↓ 微调（离线）", () =>
+            {
+                (string Input, string Want)[] cases =
+                {
+                    ("9:30", "09:30"), ("09:30", "09:30"), ("930", "09:30"), ("0930", "09:30"),
+                    ("9点30", "09:30"), ("9", "09:00"), ("9：30", "09:30"),
+                    ("下午3:20", "15:20"), ("晚上8:05", "20:05")
+                };
+                foreach (var (input, want) in cases)
+                    if (!AgendaTime.TryParse(input, false, out string got) || got != want)
+                        throw new Exception("「" + input + "」应解析成 " + want + "，实际「" + got + "」");
+
+                if (AgendaTime.TryParse("25:00", false, out _)) throw new Exception("25:00 竟然通过了");
+                if (AgendaTime.TryParse("abc", false, out _)) throw new Exception("abc 竟然通过了");
+                if (!AgendaTime.TryParse("", true, out string empty) || empty != "")
+                    throw new Exception("空结束时间没被当成「不设结束」");
+                if (AgendaTime.TryParse("", false, out _)) throw new Exception("空开始时间竟然通过了");
+                if (AgendaTime.TryParse(AgendaTime.NoEnd, true, out _) == false)
+                    throw new Exception("「不设结束」没被认成空");
+                if (AgendaTime.Step("23:58", 5) != "00:03") throw new Exception("微调跨零点不对");
+                if (AgendaTime.Step("09:00", -5) != "08:55") throw new Exception("减 5 分钟不对");
+                if (AgendaTime.Minutes("9:30") != 570) throw new Exception("分钟数换算不对");
+                return null;
+            });
+
+            Check("r199 资料可批量移动目录，同名自动改名（离线）", () =>
+            {
+                string baseDir = Path.Combine(ResourceLibraryService.Root,
+                    "诊断移动" + Guid.NewGuid().ToString("N").Substring(0, 6));
+                string subA = Path.Combine(baseDir, "A");
+                string subB = Path.Combine(baseDir, "B");
+                string targetKey = "诊断目标|七年级|上学期";
+                string targetTop = Path.Combine(ResourceLibraryService.Root, "诊断目标");
+                try
+                {
+                    Directory.CreateDirectory(subA);
+                    Directory.CreateDirectory(subB);
+                    File.WriteAllText(Path.Combine(subA, "dup.txt"), "1");
+                    File.WriteAllText(Path.Combine(subB, "dup.txt"), "2");
+                    string prefix = Path.GetFileName(baseDir);
+                    var lib = new ResourceLibrary();
+                    lib.Items.Add(new ResourceItem
+                    { Id = "a", Name = "dup.txt", RelativePath = prefix + "/A/dup.txt", FolderKey = "诊断源|七年级|上学期" });
+                    lib.Items.Add(new ResourceItem
+                    { Id = "b", Name = "dup.txt", RelativePath = prefix + "/B/dup.txt", FolderKey = "诊断源|七年级|上学期" });
+
+                    int moved = ResourceLibraryService.MoveToFolder(lib, new[] { "a", "b" }, targetKey, out var errs);
+                    if (moved != 2 || errs.Count != 0)
+                        throw new Exception("批量移动失败：moved=" + moved + " errs=" + string.Join("/", errs));
+
+                    string p1 = ResourceLibraryService.FullPath(lib.Items[0]);
+                    string p2 = ResourceLibraryService.FullPath(lib.Items[1]);
+                    if (!File.Exists(p1) || !File.Exists(p2)) throw new Exception("移动后文件不见了");
+                    if (string.Equals(p1, p2, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("同名文件被覆盖成一份");
+                    if (lib.Items[0].FolderKey != targetKey) throw new Exception("目录键没更新");
+
+                    if (ResourceLibraryService.MoveToFolder(lib, new[] { "a" }, "只有一段", out var bad) != 0
+                        || bad.Count == 0)
+                        throw new Exception("坏目录没被拒绝");
+                }
+                finally
+                {
+                    try { Directory.Delete(baseDir, true); } catch { }
+                    try { Directory.Delete(targetTop, true); } catch { }
+                }
+                return null;
+            });
+
+            Check("r200 资料可批量改标签、批量移出索引（离线）", () =>
+            {
+                var lib = new ResourceLibrary();
+                lib.Items.Add(new ResourceItem { Id = "x", Name = "x.txt" });
+                lib.Items.Add(new ResourceItem { Id = "y", Name = "y.txt" });
+                int n = ResourceLibraryService.SetTags(lib, new[] { "x", "y" },
+                    new[] { " 月考 ", "月考", "", "复习" });
+                if (n != 2) throw new Exception("批量改标签数量不对：" + n);
+                if (lib.Items[0].Tags.Count != 2 || !lib.Items[0].Tags.Contains("月考")
+                    || !lib.Items[0].Tags.Contains("复习"))
+                    throw new Exception("标签去空格 / 去重不对");
+
+                int removed = ResourceLibraryService.RemoveIndexMany(lib, new[] { "x", "y", "不存在" }, false,
+                    out var errs);
+                if (removed != 2 || lib.Items.Count != 0) throw new Exception("批量移出索引数量不对");
+                if (errs.Count != 0) throw new Exception("不存在的 Id 不该报错");
+                return null;
+            });
+
+            Check("r201 值日只取今天、倒计时横幅取最近未过期（离线）", () =>
+            {
+                string[] names = { "日", "一", "二", "三", "四", "五", "六" };
+                string today = "周" + names[(int)DateTime.Today.DayOfWeek];
+                string other = today == "周一" ? "周二" : "周一";
+                if (!WorkspaceCards.IsTodayDuty("每天", DateTime.Today)) throw new Exception("「每天」没算成今天");
+                if (!WorkspaceCards.IsTodayDuty("", DateTime.Today)) throw new Exception("空星期没算成今天");
+                if (!WorkspaceCards.IsTodayDuty(today, DateTime.Today)) throw new Exception("今天那一行没算成今天");
+                if (WorkspaceCards.IsTodayDuty(other, DateTime.Today)) throw new Exception("把别的星期算成今天了");
+
+                var cd = new CountdownBoard();
+                cd.Items.Add(new CountdownItem { Name = "期末考", TargetDate = DateTime.Today.AddDays(20).ToString("yyyy-MM-dd") });
+                cd.Items.Add(new CountdownItem { Name = "运动会", TargetDate = DateTime.Today.AddDays(3).ToString("yyyy-MM-dd") });
+                cd.Items.Add(new CountdownItem { Name = "开学典礼", TargetDate = DateTime.Today.AddDays(-5).ToString("yyyy-MM-dd") });
+                var banner = WorkspaceCards.CountdownBanner(cd, DateTime.Today);
+                if (banner == null) throw new Exception("有未过期事件却没出横幅");
+                if (banner.Name != "运动会") throw new Exception("横幅没取最近的一条：" + banner.Name);
+                if (banner.Number != "3" || banner.Unit != "天") throw new Exception("天数不对：" + banner.Number + banner.Unit);
+                if (banner.MoreCount != 1) throw new Exception("「还有 N 个」算错了：" + banner.MoreCount);
+                // r204：左上角只写「距离 12月20日 星期日」——天数已经在右边大号字里，
+                // 再写一句「还有 3 天」就是同一句话说两遍
+                if (!banner.WhenText.StartsWith("距离 ")) throw new Exception("倒计时左上角没有「距离」：" + banner.WhenText);
+                if (!banner.WhenText.Contains("星期")) throw new Exception("倒计时左上角没有星期几：" + banner.WhenText);
+                if (banner.WhenText.Contains("还有"))
+                    throw new Exception("倒计时里还写着「还有 N 天」：" + banner.WhenText);
+
+                var todayOnly = new CountdownBoard();
+                todayOnly.Items.Add(new CountdownItem { Name = "今天开会", TargetDate = DateTime.Today.ToString("yyyy-MM-dd") });
+                var b2 = WorkspaceCards.CountdownBanner(todayOnly, DateTime.Today);
+                if (b2 == null || !b2.IsToday || b2.Number != "今天" || b2.Unit != "")
+                    throw new Exception("「就是今天」没特殊显示");
+
+                var expired = new CountdownBoard();
+                expired.Items.Add(new CountdownItem { Name = "过期事", TargetDate = DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd") });
+                if (WorkspaceCards.CountdownBanner(expired, DateTime.Today) != null)
+                    throw new Exception("过期事件还占着横幅");
+
+                if (!WorkspaceCards.LedgerToday(new BoardSyncState(), DateTime.Today).Text.Contains("还没有"))
+                    throw new Exception("空台账文案不对");
+                return null;
+            });
+
+            Check("r202 班级现场读教室机快照，不读本机便签（离线）", () =>
+            {
+                string[] names = { "日", "一", "二", "三", "四", "五", "六" };
+                string today = "周" + names[(int)DateTime.Today.DayOfWeek];
+                string other = today == "周一" ? "周二" : "周一";
+                var snap = new BoardSnapshot { ClassKey = "七年级(3)班", DeviceName = "教室机A", CreatedAt = DateTime.Today.AddHours(8) };
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityHomework,
+                    Id = "h1",
+                    Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "数学", Content = "第三章习题" })
+                });
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityHomework,
+                    Id = "h2",
+                    Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "语文", Content = "背诵第二课" })
+                });
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityMissing,
+                    Id = "m1",
+                    Fields = BoardSyncService.FieldsOf(new MissingHomeworkItem { Subject = "数学", Students = "张三、李四" })
+                });
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityDuty,
+                    Id = "d1",
+                    Fields = BoardSyncService.FieldsOf(new DutyItem { Day = today, Duty = "扫地", Names = "王五" })
+                });
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityDuty,
+                    Id = "d2",
+                    Fields = BoardSyncService.FieldsOf(new DutyItem { Day = other, Duty = "擦窗", Names = "赵六" })
+                });
+
+                var d = ClassBoardProbe.Parse(snap, "七年级(3)班", DateTime.Today);
+                if (!d.HasSnapshot || d.Problem.Length > 0) throw new Exception("快照没解析成功：" + d.Problem);
+                if (d.Homework.Count != 2) throw new Exception("作业条数不对：" + d.Homework.Count);
+                if (d.Missing.Count != 1) throw new Exception("缺交条数不对：" + d.Missing.Count);
+                if (d.Duty.Count != 1 || !d.Duty[0].Contains("王五")) throw new Exception("值日没按今天过滤");
+
+                // 任教班卡：作业与缺交在同一行（r204 起值日从这里拆走，单独一张卡）
+                var periods = new Dictionary<string, List<int>>(StringComparer.Ordinal)
+                { [WorkspaceCards.Brief("七年级(3)班")] = new List<int> { 3, 4 } };
+                var rows = WorkspaceCards.ClassWorkLines(new[] { d }, periods, null, 8);
+                if (rows.Count != 1) throw new Exception("班级行数不对");
+                if (!rows[0].Text.Contains("作业 2 科")) throw new Exception("作业科数没按科目去重：" + rows[0].Text);
+                if (!rows[0].Text.Contains("缺交 1 条")) throw new Exception("缺交条数没写进摘要");
+                if (!rows[0].Text.Contains("第3·4节")) throw new Exception("今天第几节没写进摘要：" + rows[0].Text);
+                if (rows[0].Text.Contains("扫地")) throw new Exception("值日不该再挤进任教班卡：" + rows[0].Text);
+                if (rows[0].TipOrNull == null || !rows[0].TipOrNull!.Contains("第三章习题"))
+                    throw new Exception("悬停详情没带作业内容");
+
+                // 今日值日卡：只列今天有值日的班，岗位与姓名都要带上
+                var dutyRows = WorkspaceCards.DutyLines(new[] { d }, 8);
+                if (dutyRows.Count != 1) throw new Exception("今日值日行数不对：" + dutyRows.Count);
+                if (!dutyRows[0].Text.Contains("扫地") || !dutyRows[0].Text.Contains("王五"))
+                    throw new Exception("值日行没带岗位 / 姓名：" + dutyRows[0].Text);
+                if (dutyRows[0].Text.Contains("擦窗")) throw new Exception("值日卡把别的星期也算进来了");
+
+                var empty = ClassBoardProbe.Parse(null, "八年级(1)班", DateTime.Today);
+                var bad = WorkspaceCards.ClassWorkLines(new[] { empty }, null, null, 8);
+                if (!bad[0].Text.Contains("还没")) throw new Exception("没快照时的文案不对：" + bad[0].Text);
+                if (bad[0].TipOrNull == null) throw new Exception("没快照时悬停没有原因说明");
+                if (WorkspaceCards.DutyLines(new[] { empty }, 8).Count != 0)
+                    throw new Exception("没快照的班不该出现在值日卡里");
+                return null;
+            });
+
+            Check("r203 旧模块开关迁移到「今日值日」，预设口径不变（离线）", () =>
+            {
+                // 未发布版本存过 classboard（作业/缺交/值日三合一）：拆开后值日要跟着开
+                var old = new Dictionary<string, bool>
+                {
+                    [WorkspaceModuleKeys.LegacyClassBoard] = true,
+                    [WorkspaceModuleKeys.LegacyHomework] = true
+                };
+                var d1 = WorkspaceModuleKeys.Normalize(old, WorkspaceModuleKeys.PresetStandard);
+                if (!d1[WorkspaceModuleKeys.Duty]) throw new Exception("旧键「班级现场」开着，今日值日没跟着开");
+
+                // v1.0.31 的 duty 键名没变，直接沿用老师的勾选
+                var legacy = new Dictionary<string, bool> { [WorkspaceModuleKeys.Duty] = false };
+                var d2 = WorkspaceModuleKeys.Normalize(legacy, WorkspaceModuleKeys.PresetStandard);
+                if (d2[WorkspaceModuleKeys.Duty]) throw new Exception("老师关掉的值日又被打开了");
+
+                var fresh = WorkspaceModuleKeys.Normalize(null, WorkspaceModuleKeys.PresetStandard);
+                if (!fresh[WorkspaceModuleKeys.Duty] || !fresh[WorkspaceModuleKeys.Countdown])
+                    throw new Exception("标准预设没把值日 / 倒计时打开");
+                if (fresh[WorkspaceModuleKeys.Admin]) throw new Exception("管理员卡不该默认打开");
+
+                var compact = WorkspaceModuleKeys.Normalize(null, WorkspaceModuleKeys.PresetCompact);
+                if (compact[WorkspaceModuleKeys.Duty]) throw new Exception("精简预设不该带值日");
+                if (!compact[WorkspaceModuleKeys.Countdown]) throw new Exception("精简预设应该保留倒计时");
+                if (!compact[WorkspaceModuleKeys.Agenda]) throw new Exception("精简预设应该保留个人日程");
+                return null;
+            });
+
+            Check("r204 管理员兼课进工作台、三列默认 1:2:1（离线）", () =>
+            {
+                // 纯管理岗：仍看全校四卡
+                if (WorkspacePolicy.ShouldShowWorkbench(false, UserRole.Admin, false))
+                    throw new Exception("纯管理员误入工作台");
+                // 管理员兼课：主业是教师，进工作台
+                if (!WorkspacePolicy.ShouldShowWorkbench(false, UserRole.Admin, true))
+                    throw new Exception("管理员兼课没进工作台");
+                // 教室机永远硬隔离：哪怕管理员兼课、哪怕手动切过
+                if (WorkspacePolicy.ShouldShowWorkbench(true, UserRole.Admin, true))
+                    throw new Exception("教室机管理员竟进了工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(true, UserRole.Teacher, true))
+                    throw new Exception("教室机教师竟进了工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(false, UserRole.Student, true))
+                    throw new Exception("电教管理员误入工作台");
+                if (WorkspacePolicy.ShouldShowWorkbench(false, "", true))
+                    throw new Exception("游客误入工作台");
+
+                // 三列默认各占 1/4、1/2、1/4（只存两侧，中间靠 1−A−C 算出来）
+                var st = new AppSettings();
+                if (Math.Abs(st.WorkspaceColARatio - 0.25) > 0.001 || Math.Abs(st.WorkspaceColCRatio - 0.25) > 0.001)
+                    throw new Exception("三列默认宽度不是 1:2:1：" + st.WorkspaceColARatio + "/" + st.WorkspaceColCRatio);
+                return null;
+            });
+
+            Check("r205 「只看我教的科目」按班过滤作业与缺交（离线）", () =>
+            {
+                // 教师课表：ClassName = 教师，Lesson.Teacher = 所教班级（TeacherExtractor 的写法）
+                var teachers = new ScheduleFile();
+                var me = new ClassSchedule { ClassName = "李老师" };
+                me.Data[0] = new Dictionary<int, List<Lesson>>
+                {
+                    [1] = new List<Lesson> { new() { Period = 1, Subject = "数学", Teacher = "七年级(3)班" } },
+                    [2] = new List<Lesson> { new() { Period = 2, Subject = "物理", Teacher = "七年级(4)班" } }
+                };
+                me.Data[1] = new Dictionary<int, List<Lesson>>
+                {
+                    [1] = new List<Lesson> { new() { Period = 1, Subject = "数学 ", Teacher = "七年级(3)班" } }
+                };
+                teachers.Classes.Add(me);
+                teachers.Classes.Add(new ClassSchedule { ClassName = "王老师" });
+
+                var own = WorkspaceCards.OwnSubjects(teachers, "李老师");
+                string k3 = WorkspaceCards.Brief("七年级(3)班");
+                string k4 = WorkspaceCards.Brief("七年级(4)班");
+                if (!own.TryGetValue(k3, out var s3) || s3.Count != 1 || !s3.Contains("数学"))
+                    throw new Exception("七年级(3)班应只教数学，实际：" + string.Join("/", s3 ?? new HashSet<string>()));
+                if (!own.TryGetValue(k4, out var s4) || !s4.Contains("物理"))
+                    throw new Exception("七年级(4)班没算出物理");
+                if (WorkspaceCards.OwnSubjects(teachers, "查无此人").Count != 0)
+                    throw new Exception("查不到的人竟然算出了科目");
+                if (WorkspaceCards.OwnSubjects(null, "李老师").Count != 0)
+                    throw new Exception("没有教师表时不该算出科目");
+
+                var snap = new BoardSnapshot { ClassKey = "七年级(3)班", CreatedAt = DateTime.Today.AddHours(8) };
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityHomework, Id = "h1",
+                    Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "数学", Content = "练习册 P24" })
+                });
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityHomework, Id = "h2",
+                    Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "语文", Content = "抄写生字" })
+                });
+                snap.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityMissing, Id = "m1",
+                    Fields = BoardSyncService.FieldsOf(new MissingHomeworkItem { Subject = "语文", Students = "张三" })
+                });
+                var d = ClassBoardProbe.Parse(snap, "七年级(3)班", DateTime.Today);
+
+                var all = WorkspaceCards.ClassWorkLines(new[] { d }, null, null, 8);
+                if (!all[0].Text.Contains("作业 2 科")) throw new Exception("不过滤时作业科数不对：" + all[0].Text);
+                if (!all[0].Text.Contains("缺交 1 条")) throw new Exception("不过滤时缺交条数不对：" + all[0].Text);
+
+                var mine = WorkspaceCards.ClassWorkLines(new[] { d }, null, null, 8, own);
+                if (!mine[0].Text.Contains("作业 1 科")) throw new Exception("只算我的科目后作业科数不对：" + mine[0].Text);
+                if (!mine[0].Text.Contains("无我的缺交"))
+                    throw new Exception("语文缺交不该算进数学老师这里：" + mine[0].Text);
+                if (mine[0].TipOrNull == null || !mine[0].TipOrNull!.Contains("只看我的科目"))
+                    throw new Exception("悬停说明没写清「只看我的科目」");
+                if (mine[0].TipOrNull!.Contains("抄写生字"))
+                    throw new Exception("悬停里还剩别人的科目");
+
+                // 只发了别人的科目：不能写成「作业未发」（那会让人以为教室机坏了）
+                var onlyOther = new BoardSnapshot { ClassKey = "七年级(3)班", CreatedAt = DateTime.Today.AddHours(8) };
+                onlyOther.Items.Add(new BoardSnapshotItem
+                {
+                    Entity = BoardSyncConsts.EntityHomework, Id = "h9",
+                    Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "语文", Content = "抄写生字" })
+                });
+                var od = ClassBoardProbe.Parse(onlyOther, "七年级(3)班", DateTime.Today);
+                var odRow = WorkspaceCards.ClassWorkLines(new[] { od }, null, null, 8, own);
+                if (!odRow[0].Text.Contains("无我的作业"))
+                    throw new Exception("只有别人的作业时文案不对：" + odRow[0].Text);
+
+                // 账号科目兜底：教师表查不到人时用账号上填的那一科
+                var fallback = WorkspaceCards.SameSubject(new[] { "七年级(3)班", "七年级(4)班" }, "数学");
+                if (fallback.Count != 2) throw new Exception("账号科目兜底没覆盖到两个班");
+
+                var st = new AppSettings();
+                if (st.WorkspaceOnlyOwnSubjects) throw new Exception("「只看我的科目」不该默认打开");
+                return null;
+            });
+
+            Check("r206 卡片摆放可存档重排，坏配置不丢卡（离线）", () =>
+            {
+                // 默认布局：三列各就各位
+                var d0 = WorkbenchView.NormalizeLayout(null);
+                if (d0.Length != 3) throw new Exception("默认布局不是三列");
+                if (!d0[0].Contains(WorkspaceModuleKeys.Todo) || !d0[1].Contains(WorkspaceModuleKeys.Classes)
+                    || !d0[2].Contains(WorkspaceModuleKeys.Schedule))
+                    throw new Exception("默认布局顺序不对：" + string.Join(" | ", d0));
+
+                // 用户把「今日我的课」拖到第一列、把「资料管理」拖到第三列
+                var moved = WorkbenchView.NormalizeLayout(
+                    "schedule,todo,notice,ledger,admin|classes,duty,agenda|countdown,resources");
+                if (!moved[0].StartsWith(WorkspaceModuleKeys.Schedule, StringComparison.Ordinal))
+                    throw new Exception("拖动后的顺序没保留：" + moved[0]);
+                if (!moved[2].Contains(WorkspaceModuleKeys.Resources))
+                    throw new Exception("拖到第三列的资料管理没留下：" + moved[2]);
+
+                // 无论什么样的坏配置，10 张卡都得正好出现一次（少一张就是「勾了开关但没卡」）
+                foreach (var bad in new[]
+                         {
+                             "", "乱写|乱写|乱写", "todo,todo,todo", "notice|ledger",
+                             "|", "schedule|classes|countdown|extra", "  ,  ,  "
+                         })
+                {
+                    var got = WorkbenchView.NormalizeLayout(bad);
+                    var keys = got.SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries)).ToList();
+                    if (keys.Count != WorkbenchView.Supported.Length)
+                        throw new Exception("坏配置「" + bad + "」丢了卡片：共 " + keys.Count + " 张");
+                    foreach (var k in WorkspaceModuleKeys.All)
+                        if (!keys.Contains(k, StringComparer.Ordinal))
+                            throw new Exception("坏配置「" + bad + "」里缺卡片：" + k);
+                }
+
+                if (new AppSettings().WorkspaceCardOrder.Length != 0)
+                    throw new Exception("卡片摆放默认应是空串（= 默认布局）");
+                return null;
+            });
+
+            Check("r207 「安排值日」预选今天、值与便签同一天（离线）", () =>
+            {
+                string[] names = { "日", "一", "二", "三", "四", "五", "六" };
+                string want = "周" + names[(int)DateTime.Today.DayOfWeek];
+                // ★ 这里不能直接写 MainWindow：App 里的 MainWindow 是 Application 上的那个属性（Window 类型）
+                string got = global::ClassBulletinApp.MainWindow.TodayDutyDayName();
+                if (got != want)
+                    throw new Exception("今天的星期名算错：" + got + "（应为 " + want + "）");
+                if (!DutyItem.DayNames.Contains(want))
+                    throw new Exception("星期名不在值日表里：" + want);
+
+                // 值日卡按钮走的是「开发布窗」而不是跳页：动作字面量别写回旧标签
+                var f = typeof(WorkbenchView).GetField("CardFormat",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                if (f?.GetRawConstantValue() as string != "ClassBulletin.WorkbenchCard")
+                    throw new Exception("拖放数据格式被改了，拖卡片会失效");
+                return null;
+            });
+
+            Check("r208 卡片能跨列换位、间距归一、顺序能存能还原（离线）", () =>
+            {
+                var v = new WorkbenchView();
+                v.DiagApplyOrder(WorkbenchView.DefaultLayout);
+                string first = v.DiagLayout;
+                if (!first.StartsWith(WorkspaceModuleKeys.Todo + ",", StringComparison.Ordinal))
+                    throw new Exception("默认摆放没落到第一列开头：" + first);
+
+                // 把「今日我的课」拖到第一列最前面（跨列 + 插到第一位）
+                v.DiagMoveCard(WorkspaceModuleKeys.Schedule, 0, 0);
+                var cols = v.DiagLayout.Split('|');
+                if (!cols[0].StartsWith(WorkspaceModuleKeys.Schedule, StringComparison.Ordinal))
+                    throw new Exception("拖到第一列开头没生效：" + cols[0]);
+                if (cols[2].Contains(WorkspaceModuleKeys.Schedule)) throw new Exception("原位置还留着一张");
+
+                // 卡片一张都不能丢，也不能重复
+                var keys = cols.SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries)).ToList();
+                if (keys.Count != WorkbenchView.Supported.Length || keys.Distinct().Count() != keys.Count)
+                    throw new Exception("换位后卡片数量/唯一性不对：" + string.Join(",", keys));
+
+                // 存档 → 重开：摆回来要一模一样（老师重启程序看到的还是自己摆的样子）
+                string saved = v.DiagLayout;
+                var v2 = new WorkbenchView();
+                v2.DiagApplyOrder(saved);
+                if (v2.DiagLayout != saved)
+                    throw new Exception("按存档还原后顺序变了：\n" + v2.DiagLayout + "\n vs \n" + saved);
+
+                // 三列都有可见卡片 → 两条分隔条都该在（拖完不能把列宽按默认硬编码）
+                if (v2.DiagVisibleColumns != 3) throw new Exception("三列没全算成「有卡」");
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
@@ -7712,6 +8417,28 @@ public partial class App : System.Windows.Application
                 s0.DoodleBoards ??= new System.Collections.Generic.List<DoodleBoardConfig>();
                 s0.DoodleBoards.Clear();
                 Store.SaveSettings(s0);
+
+                // ★ 自动便签是「按本机有没有作业 / 通知」生成的：数据副本里是空的就没有第一张自动便签，
+                //   后面「自动换行 / 便签配色」这类断言会假失败。这里补一条作业，让断言测的是渲染本身。
+                try
+                {
+                    bool sup = Store.SuppressWrites, en = Store.EnablePersistence;
+                    Store.SuppressWrites = false;
+                    Store.EnablePersistence = true;
+                    var hwSeed = Store.LoadHomework() ?? new HomeworkBoard();
+                    if (!hwSeed.Items.Any(x => !x.Deleted))
+                    {
+                        hwSeed.Items.Add(new HomeworkItem
+                        {
+                            Id = "diag_hw", Subject = "语文",
+                            Content = "诊断用作业内容，故意写长一点，用来检查自动换行与两行截断"
+                        });
+                        Store.SaveHomework(hwSeed);
+                    }
+                    Store.SuppressWrites = sup;
+                    Store.EnablePersistence = en;
+                }
+                catch { }
 
                 Check("初始状态 0 块板", (Store.LoadSettings().DoodleBoards?.Count ?? -1) == 0);
 
@@ -9577,6 +10304,395 @@ public partial class App : System.Windows.Application
         }
         catch { }
         return new MainWindow { InitialTabIndex = tab };
+    }
+
+    /// <summary>
+    /// r190 截图用：在数据副本里造一位教师 + 样例日程 / 资料，再打开工作台。
+    /// ★ 必须有 CB_DATA_DIR 才造景，绝不污染真实 AppData；只写本机 JSON，不碰共享目录。
+    /// </summary>
+    private static void PrepareWorkbenchShotData(bool admin = false, bool onlyMine = false,
+        string? cardOrder = null)
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR"))) return;
+        try
+        {
+            Store.EnablePersistence = true;
+            // --shot 启动时全局 SuppressWrites=true；这里只放开这一次造景写盘，
+            // 且只在 CB_DATA_DIR 副本上，写完立刻恢复，避免影响后续诊断语义。
+            bool oldSuppress = Store.SuppressWrites;
+            Store.SuppressWrites = false;
+            var s = Store.LoadSettings();
+            s.BoardSyncIsClassroom = false;
+            s.ScheduleKind = "Teacher";
+            string name = Store.LoadTeacherSchedule()?.Classes
+                .FirstOrDefault(c => c.Data.Count > 0)?.ClassName ?? "曾胜康";
+            s.SelectedTeacher = name;
+            if (admin)
+            {
+                // 管理员兼课：卡片照教师那套，外加自己勾出「管理员工具」
+                var m = WorkspaceModuleKeys.Normalize(s.WorkspaceModules, s.WorkspacePreset);
+                m[WorkspaceModuleKeys.Admin] = true;
+                s.WorkspaceModules = m;
+            }
+            // 只看我教的科目：截图 / 帮助配图要能看出「作业 1 科 · 无我的缺交」这一态
+            s.WorkspaceOnlyOwnSubjects = onlyMine;
+            if (cardOrder != null) s.WorkspaceCardOrder = cardOrder;
+            Store.SaveSettings(s);
+
+            var classes = Store.LoadSchedule()?.Classes.Take(4).Select(c => c.ClassName).ToList()
+                          ?? new System.Collections.Generic.List<string>();
+            var acc = new AppUser
+            {
+                Username = name,
+                DisplayName = "李老师",
+                Role = admin ? UserRole.Admin : UserRole.Teacher,
+                HeadClassNames = new System.Collections.Generic.List<string> { name },
+                ClassNames = classes
+            };
+            UserSession.SignIn(acc, Store.LoadUsers());
+
+            // 造一条「代课班」记录，让关联班级里能看出账号任教班之外的班
+            try
+            {
+                var ovs = Store.LoadOverrides();
+                if (!ovs.Any(o => o.Teacher == name && o.ClassName == "八年级(1)班"))
+                {
+                    ovs.Add(new LessonOverride
+                    {
+                        ClassName = "八年级(1)班", Teacher = name, DayIdx = 0, Period = 8,
+                        Subject = "临时代课", Type = "代", Source = "manual"
+                    });
+                    Store.SaveOverrides(ovs);
+                }
+            }
+            catch { }
+
+            var board = Store.LoadPersonalAgenda();
+            PersonalAgendaService.EnsureBuiltIns(board);
+            var custom = board.Categories.FirstOrDefault(c => c.Name == "备课组")
+                         ?? PersonalAgendaService.AddCategory(board, "备课组", "#14B8A6");
+            string today = DateTime.Today.ToString("yyyy-MM-dd");
+            void Add(string title, string start, string end, string kind)
+            {
+                if (board.Items.Any(x => x.Title == title && x.Date == today)) return;
+                board.Items.Add(new AgendaItem
+                {
+                    Id = "shot_" + title, Title = title, Date = today,
+                    Start = start, End = end, Kind = kind,
+                    Classes = new System.Collections.Generic.List<string> { classes.FirstOrDefault() ?? "" },
+                    Note = "截图示例", RemindMinutes = 15
+                });
+            }
+            Add("七年级数学月考", "09:30", "10:30", AgendaKind.Exam);
+            Add("教研组会议", "14:00", "15:00", AgendaKind.Teaching);
+            Add("上交本月教学小结", "16:10", "", AgendaKind.Material);
+            if (custom != null) Add("备课组集体备课", "15:20", "16:00", custom.Key);
+            Store.SavePersonalAgenda(board);
+
+            // 值日 / 倒计时 / 作业 / 缺交 / 通知：让工作台每张卡都有真东西可看（只写数据副本）
+            try
+            {
+                var duty = Store.LoadDuty();
+                if (!duty.Items.Any(x => !x.Deleted))
+                {
+                    int dw = (int)DateTime.Today.DayOfWeek;
+                    duty.Items.Add(new DutyItem
+                    { Id = "shot_duty1", Day = "每天", Duty = "扫地、拖地", Names = "张小明、李小红" });
+                    duty.Items.Add(new DutyItem
+                    {
+                        Id = "shot_duty2", Day = DutyItem.DayNames[dw == 0 ? 7 : dw],
+                        Duty = "擦黑板", Names = "王小刚"
+                    });
+                    Store.SaveDuty(duty);
+                }
+
+                var cd = Store.LoadCountdown();
+                if (!(cd.Items?.Count > 0))
+                {
+                    cd.Items.Add(new CountdownItem
+                    { Name = "期末考试", TargetDate = DateTime.Today.AddDays(21).ToString("yyyy-MM-dd") });
+                    cd.Items.Add(new CountdownItem
+                    { Name = "校运动会", TargetDate = DateTime.Today.AddDays(5).ToString("yyyy-MM-dd") });
+                    Store.SaveCountdown(cd);
+                }
+
+                var hw = Store.LoadHomework() ?? new HomeworkBoard();
+                if (!hw.Items.Any(x => !x.Deleted))
+                {
+                    hw.Items.Add(new HomeworkItem { Id = "shot_hw1", Subject = "语文", Content = "抄写第 3 课生字" });
+                    hw.Items.Add(new HomeworkItem { Id = "shot_hw2", Subject = "数学", Content = "练习册 P24–P25" });
+                    Store.SaveHomework(hw);
+                }
+
+                var ms = Store.PeekMissingBoard();
+                if (!ms.Items.Any(x => !x.Deleted))
+                {
+                    ms.Items.Add(new MissingHomeworkItem
+                    { Id = "shot_ms1", Subject = "数学", Students = "王小刚" });
+                    Store.SaveMissingBoard(ms);
+                }
+
+                var notices = Store.LoadNotificationsAll();
+                if (!notices.Any(x => !x.Deleted))
+                {
+                    notices.Add(new Notification
+                    {
+                        Id = "shot_n1", Title = "本周五下午召开家长会", Pinned = true,
+                        CreatedAt = DateTime.Now.AddHours(-3)
+                    });
+                    notices.Add(new Notification
+                    {
+                        Id = "shot_n2", Title = "教学楼消防演练安排", CreatedAt = DateTime.Now.AddDays(-1)
+                    });
+                    Store.SaveNotifications(notices);
+                }
+            }
+            catch { }
+
+            // 班级现场：造一份本机「假共享目录」，给每个任教班写一份教室机上报的快照。
+            // ★ 工作台只认教室机上报的现场（不读本机 homework.json），没有快照截图里就是一片「还没上报」。
+            try
+            {
+                string dataDir = Environment.GetEnvironmentVariable("CB_DATA_DIR") ?? Store.AppDir;
+                string shareRoot = Path.Combine(dataDir, "share");
+                Directory.CreateDirectory(shareRoot);
+
+                string me = "teacher-demo";
+                s = Store.LoadSettings();
+                s.UpdateSourceKind = "folder";
+                s.UpdateFolderPath = shareRoot;
+                s.BoardSyncRoot = shareRoot;
+                s.BoardSyncEnabled = true;
+                s.BoardSyncIsClassroom = false;
+                s.BoardSyncActorId = me;
+                // 把任教班钉死在这 4 个上：截图 / 帮助配图要可复现，不能看当前课表碰巧有几个班
+                s.BoardSyncExtraClasses = string.Join(",", classes);
+                Store.SaveSettings(s);
+
+                void WriteSnap(string className, string device, params BoardSnapshotItem[] items)
+                {
+                    if (string.IsNullOrWhiteSpace(className)) return;
+                    var snap = new BoardSnapshot
+                    {
+                        ClassKey = className,
+                        ClassFolder = BoardSyncIds.ClassFolder(className),
+                        ActorId = "classroom-" + BoardSyncIds.Hash(className)[..8],
+                        DeviceName = device,
+                        IsClassroom = true,
+                        CreatedAt = DateTime.Today.AddHours(8).AddMinutes(items.Length * 7),
+                        Items = items.ToList()
+                    };
+                    string dir = Path.Combine(shareRoot, BoardSyncConsts.Root, snap.ClassFolder, BoardSyncConsts.Snapshots);
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, snap.FileName),
+                        JsonSerializer.Serialize(snap, new JsonSerializerOptions { WriteIndented = true }));
+                }
+
+                BoardSnapshotItem Hw(string id, string subject, string content) => new()
+                {
+                    Entity = BoardSyncConsts.EntityHomework, Id = id,
+                    Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = subject, Content = content })
+                };
+                BoardSnapshotItem Ms(string id, string subject, string students) => new()
+                {
+                    Entity = BoardSyncConsts.EntityMissing, Id = id,
+                    Fields = BoardSyncService.FieldsOf(new MissingHomeworkItem { Subject = subject, Students = students })
+                };
+                BoardSnapshotItem Duty(string id, string day, string what, string names) => new()
+                {
+                    Entity = BoardSyncConsts.EntityDuty, Id = id,
+                    Fields = BoardSyncService.FieldsOf(new DutyItem { Day = day, Duty = what, Names = names })
+                };
+
+                int dw = (int)DateTime.Today.DayOfWeek;
+                string todayName = DutyItem.DayNames[dw == 0 ? 7 : dw];
+                // 每个班都给一份现场：截图 / 帮助配图里不能一排「还没上报」，看着像坏了。
+                // 内容按班的序号轮换，几种状态（作业多的 / 只有值日的 / 有缺交的）都能看到。
+                string[] subjects = { "数学", "语文", "英语", "物理", "化学" };
+                string[] bodies = { "练习册 P30–P31", "预习第 5 课", "背诵 Unit 3 单词", "实验报告一", "课后习题 1–5" };
+                string[] boyNames = { "孙小满", "陈小北", "周小山", "赵小雨", "李小雪", "王大可" };
+                string[] dutyNames = { "擦黑板", "扫地、拖地", "倒垃圾", "整理讲台", "关窗、关灯" };
+                var targets = classes
+                    .Concat(Store.LoadSchedule()?.Classes.Select(c => c.ClassName) ?? Enumerable.Empty<string>())
+                    .Concat(UserSession.SessionClassNames)
+                    .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().Take(120).ToList();
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    string cls = targets[i];
+                    string dev = cls.Replace("(", "").Replace(")", "") + "教室机";
+                    if (i == 0)
+                    {
+                        WriteSnap(cls, dev,
+                            Hw("h1", "数学", "练习册 P24–P25"), Hw("h2", "语文", "抄写第 3 课生字"),
+                            Ms("m1", "数学", "王小刚、李小雪"),
+                            Duty("d1", "每天", "扫地、拖地", "张小明、李小红"),
+                            Duty("d2", todayName, "擦黑板", "王小刚"));
+                        continue;
+                    }
+                    if (i == 1)
+                    {
+                        WriteSnap(cls, dev,
+                            Hw("h1", "英语", "背诵 Unit 2 单词"),
+                            Duty("d1", todayName, "倒垃圾", "赵小雨"));
+                        continue;
+                    }
+                    if (i == 2)
+                    {
+                        // 只在便签里排了值日，作业还没发
+                        WriteSnap(cls, dev, Duty("d1", "每天", "整理讲台", "周小山"));
+                        continue;
+                    }
+                    // 其余班按序号轮换，避免整列复制粘贴的假象
+                    int a = i % subjects.Length, b = (i + 2) % boyNames.Length, c = i % dutyNames.Length;
+                    var items = new List<BoardSnapshotItem>
+                    {
+                        Hw("h1", subjects[a], bodies[a]),
+                        Duty("d1", todayName, dutyNames[c], boyNames[b])
+                    };
+                    if (i % 3 == 0)
+                        items.Add(Ms("m1", subjects[a], boyNames[(b + 1) % boyNames.Length]));
+                    if (i % 4 == 1)
+                        items.Add(Hw("h2", subjects[(a + 1) % subjects.Length], bodies[(a + 1) % bodies.Length]));
+                    WriteSnap(cls, dev, items.ToArray());
+                }
+            }
+            catch { }
+
+            var lib = Store.LoadResourceLibrary();
+            void AddRes(string title, string rel, string folderKey, string tag)
+            {
+                if (lib.Items.Any(x => x.Name == title)) return;
+                lib.Items.Add(new ResourceItem
+                {
+                    Id = "shot_" + title, Name = title, RelativePath = rel,
+                    Ext = Path.GetExtension(rel).TrimStart('.'), SizeBytes = 2 * 1024 * 1024,
+                    FolderKey = folderKey,
+                    Tags = new System.Collections.Generic.List<string> { tag },
+                    Note = "截图示例", ImportedAt = DateTime.Now
+                });
+            }
+            AddRes("第一单元课件.pptx", "数学/七年级/上学期/第一单元/第一单元课件.pptx",
+                "数学|七年级|上学期|第一单元", "课件");
+            AddRes("期中练习题.docx", "数学/七年级/上学期/第二单元/期中练习题.docx",
+                "数学|七年级|上学期|第二单元", "试卷");
+            AddRes("课堂实录.mp4", "数学/七年级/上学期/第一单元/课堂实录.mp4",
+                "数学|七年级|上学期|第一单元", "视频");
+            Store.SaveResourceLibrary(lib);
+            Store.SuppressWrites = oldSuppress;
+        }
+        catch { Store.SuppressWrites = true; }
+    }
+
+    /// <summary>截图用：按真实调用方那样预选今天的星期（列表下标里周日排最后）。</summary>
+    private static string TodayDutyNameForShot()
+        => DutyItem.DayNames[(int)DateTime.Today.DayOfWeek == 0 ? 7 : (int)DateTime.Today.DayOfWeek];
+
+    /// <summary>教室机当前内容弹窗的截图场景：造一份假快照，不碰共享盘。</summary>
+    private static Window DiagSnapshotView()
+    {
+        var snap = new BoardSnapshot
+        {
+            ClassKey = "七年级(2)班",
+            ActorId = "classroom-demo",
+            DeviceName = "七2班教室机",
+            IsClassroom = true,
+            CreatedAt = DateTime.Today.AddHours(8).AddMinutes(15)
+        };
+        snap.Items.Add(new BoardSnapshotItem
+        {
+            Entity = BoardSyncConsts.EntityHomework, Id = "h1",
+            Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "数学", Content = "练习册 P24–P25" })
+        });
+        snap.Items.Add(new BoardSnapshotItem
+        {
+            Entity = BoardSyncConsts.EntityHomework, Id = "h2",
+            Fields = BoardSyncService.FieldsOf(new HomeworkItem { Subject = "语文", Content = "抄写第 3 课生字" })
+        });
+        snap.Items.Add(new BoardSnapshotItem
+        {
+            Entity = BoardSyncConsts.EntityMissing, Id = "m1",
+            Fields = BoardSyncService.FieldsOf(new MissingHomeworkItem { Subject = "数学", Students = "王小刚、李小雪" })
+        });
+        snap.Items.Add(new BoardSnapshotItem
+        {
+            Entity = BoardSyncConsts.EntityDuty, Id = "d1",
+            Fields = BoardSyncService.FieldsOf(new DutyItem { Day = "每天", Duty = "扫地、拖地", Names = "张小明、李小红" })
+        });
+        return new BoardSnapshotViewWindow(snap);
+    }
+
+    private static Window DiagWorkbenchView()
+    {
+        PrepareWorkbenchShotData();
+        // 帮助配图要整屏看得下所有卡片：给一个更高的窗口，别把中间列最后一张卡切成半截。
+        // r206 顶部多了一行「可拖动」提示，高度再抬 30 —— 否则「资料管理」最后一行会被裁一半。
+        return new MainWindow { InitialTabIndex = 9, Height = 1050, Width = 1400 };
+    }
+
+    /// <summary>管理员兼课的工作台：验证「主业是教师，但能勾出管理员工具卡」。</summary>
+    private static Window DiagWorkbenchAdminView()
+    {
+        PrepareWorkbenchShotData(admin: true);
+        return new MainWindow { InitialTabIndex = 9, Height = 1020, Width = 1400 };
+    }
+
+    /// <summary>只看我教科目的工作台：验证「作业 1 科 / 无我的缺交」与卡底说明不挤。</summary>
+    private static Window DiagWorkbenchOnlyMineView()
+    {
+        PrepareWorkbenchShotData(onlyMine: true);
+        return new MainWindow { InitialTabIndex = 9, Height = 1020, Width = 1400 };
+    }
+
+    /// <summary>拖动过的摆放：验证跨列换位真的生效（卡片搬家后列宽、顺序、间距都对）。</summary>
+    private static Window DiagWorkbenchReorderView()
+    {
+        PrepareWorkbenchShotData(cardOrder: string.Join("|",
+            string.Join(",", WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Schedule,
+                              WorkspaceModuleKeys.Ledger, WorkspaceModuleKeys.Admin),
+            string.Join(",", WorkspaceModuleKeys.Classes, WorkspaceModuleKeys.Duty,
+                              WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources),
+            string.Join(",", WorkspaceModuleKeys.Notice, WorkspaceModuleKeys.Countdown)));
+        return new MainWindow { InitialTabIndex = 9, Height = 1020, Width = 1400 };
+    }
+
+    private static Window DiagAgendaEditWindow()
+    {
+        PrepareWorkbenchShotData();
+        return new AgendaEditWindow();
+    }
+
+    private static Window DiagAgendaManagerWindow()
+    {
+        PrepareWorkbenchShotData();
+        return new AgendaManagerWindow();
+    }
+
+    private static Window DiagAgendaCategoryWindow()
+    {
+        PrepareWorkbenchShotData();
+        return new AgendaCategoryWindow();
+    }
+
+    /// <summary>r195 截图用：选中末行「添加自定义分类」，看主按钮是否变成「保存添加」。</summary>
+    private static Window DiagAgendaCategoryAddWindow()
+    {
+        PrepareWorkbenchShotData();
+        var w = new AgendaCategoryWindow();
+        if (w.CategoryList.Items.Count > 0)
+            w.CategoryList.SelectedIndex = w.CategoryList.Items.Count - 1;
+        return w;
+    }
+
+    private static Window DiagResourceManagerWindow()
+    {
+        PrepareWorkbenchShotData();
+        return new ResourceManagerWindow();
+    }
+
+    private static Window DiagWorkbenchSettingsWindow(bool admin = false)
+    {
+        PrepareWorkbenchShotData(admin);
+        return new WorkbenchSettingsWindow();
     }
 
     /// <summary>

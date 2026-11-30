@@ -1,0 +1,387 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using ScheduleCore.Models;
+
+namespace ScheduleCore.Services;
+
+/// <summary>
+/// 工作台卡片的取数与文案。★ 全是纯函数：不读盘、不起界面、不写任何东西。
+/// <para>放在 Service 里的原因有两个：一是诊断能直接断言（不用起窗口），
+/// 二是避免界面里各写一套「这行字怎么拼」，改文案只改一处。</para>
+/// </summary>
+public static class WorkspaceCards
+{
+    /// <summary>
+    /// 这一条值日算不算「今天」：空 / 「每天」/ 今天对应的星期 都算。
+    /// <para>★ 值日便签（本机）和教室机快照里的「星期」字段共用这一个判据，
+    /// 免得两处各写一套，改了一天两处不一致。</para>
+    /// </summary>
+    public static bool IsTodayDuty(string? day, DateTime date)
+    {
+        string d = (day ?? "").Trim();
+        if (d.Length == 0 || d == "每天") return true;
+        string today = "周" + new[] { "日", "一", "二", "三", "四", "五", "六" }[(int)date.DayOfWeek];
+        return string.Equals(d, today, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 班名比较用的规范化键：去空白、全角括号转半角。
+    /// <para>★ 课表里的班名与账号 / 同步里的班名常有一两个空格或全角括号的差别，
+    /// 全项目只认这一个规则（界面里的 <c>MainWindow.BriefClassKey</c> 直接转调这里）。</para>
+    /// </summary>
+    public static string Brief(string? raw)
+        => (raw ?? "").Trim().Replace("（", "(").Replace("）", ")").Replace(" ", "").Replace("　", "");
+
+    /// <summary>工作台行上的一行：一行摘要 + 悬停详情。</summary>
+    public sealed class ClassBoardLine
+    {
+        public string ClassKey { get; init; } = "";
+        public string Text { get; init; } = "";
+        public string Tip { get; init; } = "";
+
+        /// <summary>这一行是不是真的读到了教室机现场（false = 只有原因说明）。</summary>
+        public bool HasSnapshot { get; init; }
+
+        /// <summary>给 ToolTip 用：没有详情时返回 null，WPF 就不会弹空框。</summary>
+        public string? TipOrNull => string.IsNullOrWhiteSpace(Tip) ? null : Tip;
+
+        /// <summary>班名（给「教室机当前内容」按钮当目标用；占位行是空串）。</summary>
+        public bool HasClass => !string.IsNullOrWhiteSpace(ClassKey);
+    }
+
+    /// <summary>
+    /// 「我的任教班」卡上的行：班名 + 今天第几节 + 作业几科 / 缺交几条。
+    /// <para>★ 作业与缺交并进任教班卡（不再单独一张）：两件事都是<b>任教班级</b>的事项，
+    /// 老师要「看这个班现在板上有啥 → 顺手发一条」，在同一张卡里才连得起来。</para>
+    /// <para>★ 数据只认教室机上报的快照（<see cref="ClassBoardDigest"/>）。台账只用来兜一句
+    /// 「今天已发但教室机还没上报」——不能拿它冒充板上内容。</para>
+    /// <para>★ <paramref name="ownSubjects"/> 非空 = 只看自己任教科目的作业 / 缺交
+    /// （按班给科目集合，见 <see cref="OwnSubjects"/>）；null = 各科都看。</para>
+    /// </summary>
+    public static List<ClassBoardLine> ClassWorkLines(IEnumerable<ClassBoardDigest>? digests,
+        IReadOnlyDictionary<string, List<int>>? periods,
+        IReadOnlyDictionary<string, Dictionary<string, int>>? sentByClass = null,
+        int max = 8,
+        IReadOnlyDictionary<string, HashSet<string>>? ownSubjects = null)
+    {
+        var list = (digests ?? Enumerable.Empty<ClassBoardDigest>())
+            .Where(d => d != null && !string.IsNullOrWhiteSpace(d.ClassKey))
+            .ToList();
+
+        // 今天要去的排最前，其次有现场的，最后才是没上报的
+        bool HasLesson(ClassBoardDigest d) => periods != null && periods.ContainsKey(Brief(d.ClassKey));
+        var ordered = list
+            .OrderByDescending(d => HasLesson(d) && d.HasSnapshot)
+            .ThenByDescending(d => d.HasSnapshot)
+            .ThenByDescending(d => HasLesson(d))
+            .ThenBy(d => d.ClassKey, StringComparer.CurrentCulture)
+            .ToList();
+
+        var rows = new List<ClassBoardLine>();
+        foreach (var d in ordered)
+        {
+            string when = LessonText(d.ClassKey, periods);
+            if (!string.IsNullOrWhiteSpace(d.Problem))
+            {
+                rows.Add(new ClassBoardLine
+                {
+                    ClassKey = d.ClassKey,
+                    Text = d.ClassKey + " · " + when + " · " + ShortProblem(d.Problem),
+                    Tip = d.ClassKey + "\n" + d.Problem,
+                    HasSnapshot = false
+                });
+                continue;
+            }
+
+            var mine = SubjectsFor(ownSubjects, d.ClassKey);
+            var homework = mine == null ? d.Homework : KeepMine(d.Homework, mine);
+            var missing = mine == null ? d.Missing : KeepMine(d.Missing, mine);
+
+            // ★ 过滤后为空要分清两种情况：板上压根没发（作业未发），
+            //   和「发了，但不是我教的科目」—— 后者写成「作业未发」会让老师以为教室机坏了。
+            string hw = homework.Count == 0
+                ? (d.Homework.Count == 0 ? "作业未发" : "无我的作业")
+                : "作业 " + SubjectCount(homework) + " 科";
+            string ms = missing.Count == 0
+                ? (d.Missing.Count == 0 ? "无缺交" : "无我的缺交")
+                : "缺交 " + missing.Count + " 条";
+            rows.Add(new ClassBoardLine
+            {
+                ClassKey = d.ClassKey,
+                Text = d.ClassKey + " · " + when + " · " + hw + " · " + ms,
+                Tip = BuildClassWorkTip(d, mine),
+                HasSnapshot = true
+            });
+        }
+
+        if (max > 0 && rows.Count > max)
+        {
+            int cut = rows.Count - max;
+            rows = rows.Take(max).ToList();
+            rows.Add(new ClassBoardLine
+            {
+                ClassKey = "",
+                Text = "…还有 " + cut + " 个班（点「信息管理」看全部）"
+            });
+        }
+        return rows;
+    }
+
+    /// <summary>
+    /// 「今日值日」卡上的行：班名 + 今天的岗位与姓名。
+    /// <para>★ 只看今天：`每天` 和今天对应的星期都算，别的星期不算 ——
+    /// 值日卡是班主任<b>今天</b>要盯的事，把明天的排班混进来等于白看。</para>
+    /// <para>今天没排值日的班不出行（一排「今天没值日」比不显示更占地方）。</para>
+    /// </summary>
+    public static List<ClassBoardLine> DutyLines(IEnumerable<ClassBoardDigest>? digests, int max = 8)
+    {
+        var rows = new List<ClassBoardLine>();
+        foreach (var d in digests ?? Enumerable.Empty<ClassBoardDigest>())
+        {
+            if (d == null || string.IsNullOrWhiteSpace(d.ClassKey)) continue;
+            if (!d.HasSnapshot || d.Duty.Count == 0) continue;
+            rows.Add(new ClassBoardLine
+            {
+                ClassKey = d.ClassKey,
+                Text = d.ClassKey + " · " + string.Join("；", d.Duty.Take(3)),
+                Tip = d.ClassKey + "\n今日值日：" + string.Join("；", d.Duty)
+                      + "\n现场：" + (string.IsNullOrWhiteSpace(d.DeviceName) ? "教室机" : d.DeviceName)
+                      + " " + d.SnapshotAt.ToString("HH:mm") + " 上报",
+                HasSnapshot = true
+            });
+        }
+        if (max > 0 && rows.Count > max) rows = rows.Take(max).ToList();
+        return rows;
+    }
+
+    /// <summary>
+    /// 某位老师在教师课表里「教哪些班的哪些科目」：键 = 规范化班名，值 = 归一后的科目集合。
+    /// <para>★ 只认教师课表（<c>ClassSchedule.ClassName</c> = 教师姓名，
+    /// <c>Lesson.Teacher</c> 存所教班级 —— 见 <see cref="TeacherExtractor"/>）。
+    /// 同一份课表里一个班可能有多门课，所以返回的是集合而不是单个科目。</para>
+    /// <para>★ 纯函数，诊断可以直接喂一份假课表断言；查不到这个人就返回空字典（调用方决定是否回退）。</para>
+    /// </summary>
+    public static Dictionary<string, HashSet<string>> OwnSubjects(ScheduleFile? teacherSchedule, string? teacherName)
+    {
+        var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        string me = Brief(teacherName);
+        if (me.Length == 0 || teacherSchedule?.Classes == null) return map;
+
+        foreach (var cs in teacherSchedule.Classes)
+        {
+            if (cs == null || !string.Equals(Brief(cs.ClassName), me, StringComparison.Ordinal)) continue;
+            foreach (var day in cs.Data?.Values ?? Enumerable.Empty<Dictionary<int, List<Lesson>>>())
+            {
+                foreach (var lessons in day?.Values ?? Enumerable.Empty<List<Lesson>>())
+                {
+                    foreach (var l in lessons ?? new List<Lesson>())
+                    {
+                        string subject = BoardIds.NormalizeSubject(l?.Subject);
+                        string cls = Brief(l?.Teacher);
+                        if (subject.Length == 0 || cls.Length == 0) continue;
+                        if (!map.TryGetValue(cls, out var set))
+                            map[cls] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        set.Add(subject);
+                    }
+                }
+            }
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// 给每个班一份「同一个科目」的映射：账号上只填了一门课的科任老师（教师表里查不到人）用它兜底。
+    /// </summary>
+    public static Dictionary<string, HashSet<string>> SameSubject(
+        IEnumerable<string>? classKeys, string? subject)
+    {
+        var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        string subj = BoardIds.NormalizeSubject(subject);
+        if (subj.Length == 0) return map;
+        foreach (var c in classKeys ?? Enumerable.Empty<string>())
+        {
+            string key = Brief(c);
+            if (key.Length > 0) map[key] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { subj };
+        }
+        return map;
+    }
+
+    /// <summary>取这一行的「我的科目」集合；没配 / 这个班我没课 → null（= 不过滤）。</summary>
+    static HashSet<string>? SubjectsFor(IReadOnlyDictionary<string, HashSet<string>>? own, string? classKey)
+    {
+        if (own == null) return null;
+        string key = Brief(classKey);
+        if (key.Length == 0 || !own.TryGetValue(key, out var set) || set == null || set.Count == 0) return null;
+        return set;
+    }
+
+    /// <summary>只留下我教的那几科。没写科目的条目一律留着：看不出来是谁的，就不能当成别人的藏起来。</summary>
+    static List<string> KeepMine(List<string> items, HashSet<string> mine)
+    {
+        var kept = new List<string>();
+        foreach (var x in items)
+        {
+            string subj = SubjectOf(x);
+            if (subj.Length == 0 || mine.Contains(BoardIds.NormalizeSubject(subj))) kept.Add(x);
+        }
+        return kept;
+    }
+
+    /// <summary>「科目 · 内容」里的科目；没有分隔符就当没有科目。</summary>
+    static string SubjectOf(string? item)
+    {
+        string s = (item ?? "").Trim();
+        int i = s.IndexOf('·');
+        return i <= 0 ? "" : s[..i].Trim();
+    }
+
+    /// <summary>今天第几节；今天没课返回「今天没课」。</summary>
+    static string LessonText(string? classKey, IReadOnlyDictionary<string, List<int>>? periods)
+    {
+        string key = Brief(classKey);
+        if (periods == null || key.Length == 0 || !periods.TryGetValue(key, out var ps) || ps.Count == 0)
+            return "今天没课";
+        return "第" + string.Join("·", ps.Take(4)) + (ps.Count > 4 ? "…" : "") + "节";
+    }
+
+    /// <summary>
+    /// 班里读不到现场时的短说明：卡上一行放不下「请先在教室机启用同步并点一次发布内容」那种长句，
+    /// 只在第一个冒号/句号前截断，完整原因留给悬停提示。
+    /// </summary>
+    static string ShortProblem(string? problem)
+    {
+        string s = (problem ?? "").Trim();
+        int i = s.IndexOfAny(new[] { '：', ':', '。', '；', ';' });
+        if (i > 0) s = s[..i];
+        return s.Length > 18 ? s[..18] + "…" : s;
+    }
+
+    /// <summary>作业「几科」：按科目去重；没有科目字段时退化成条数。</summary>
+    static int SubjectCount(List<string> homework)
+    {
+        var subjects = homework
+            .Select(x => x.Contains('·') ? x[..x.IndexOf('·')].Trim() : "")
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+        return subjects > 0 ? subjects : homework.Count;
+    }
+
+    static string BuildClassWorkTip(ClassBoardDigest d, HashSet<string>? mine)
+    {
+        var homework = mine == null ? d.Homework : KeepMine(d.Homework, mine);
+        var missing = mine == null ? d.Missing : KeepMine(d.Missing, mine);
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(homework.Count > 0
+            ? "作业：" + string.Join("；", homework.Take(8))
+            : d.Homework.Count == 0 ? "作业：还没发布" : "作业：我教的科目还没发");
+        sb.AppendLine(missing.Count > 0
+            ? "缺交：" + string.Join("；", missing.Take(8))
+            : d.Missing.Count == 0 ? "缺交：没有记录" : "缺交：我教的科目没有记录");
+        if (mine != null)
+            sb.Append("只看我的科目：").AppendLine(string.Join("、", mine.OrderBy(x => x, StringComparer.CurrentCulture)));
+        sb.Append("现场：")
+          .Append(string.IsNullOrWhiteSpace(d.DeviceName) ? "教室机" : d.DeviceName)
+          .Append(' ')
+          .Append(d.SnapshotAt.Date == DateTime.Today
+              ? d.SnapshotAt.ToString("HH:mm")
+              : d.SnapshotAt.ToString("MM-dd HH:mm"))
+          .Append(" 上报");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 工作台顶部倒计时横幅：取<b>最近一个还没过期</b>的事件。
+    /// <para>★ 过期的不显示（已过去的天数摆在最显眼的位置只会误导人），
+    /// 全部过期 / 没设日期时返回 null，横幅整块不出现。</para>
+    /// </summary>
+    public static CountdownLead? CountdownBanner(CountdownBoard? board, DateTime today)
+    {
+        var live = (board?.Items ?? new List<CountdownItem>())
+            .Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name) && x.Target() != null)
+            .Where(x => x.DaysLeft() >= 0)
+            .OrderBy(x => x.DaysLeft())
+            .ThenBy(x => x.Name, StringComparer.CurrentCulture)
+            .ToList();
+        if (live.Count == 0) return null;
+
+        var first = live[0];
+        int days = first.DaysLeft();
+        var target = first.Target() ?? today;
+        string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
+        // ★ 只写「距离 12月20日 星期日」：右边已经有一个大号天数，
+        // 再写一句「还有 51 天」就是同一个信息说两遍，卡片反而显乱。
+        // 跨年的目标补上年份，否则明年 3 月的事看着像今年。
+        string dateText = (target.Year == today.Year ? "" : target.Year + "年")
+                          + target.Month + "月" + target.Day + "日 星期" + weeks[(int)target.DayOfWeek];
+        return new CountdownLead
+        {
+            Name = first.Name.Trim(),
+            IsToday = days == 0,
+            Number = days == 0 ? "今天" : days.ToString(),
+            Unit = days == 0 ? "" : "天",
+            WhenText = "距离 " + dateText,
+            Note = (first.Note ?? "").Trim(),
+            MoreCount = live.Count - 1
+        };
+    }
+
+    /// <summary>倒计时横幅的展示数据。</summary>
+    public sealed class CountdownLead
+    {
+        public string Name { get; init; } = "";
+
+        /// <summary>左上角那一句：「距离 12月20日 星期日」。</summary>
+        public string WhenText { get; init; } = "";
+
+        public string Number { get; init; } = "";
+        public string Unit { get; init; } = "";
+        public string Note { get; init; } = "";
+        public int MoreCount { get; init; }
+        public bool IsToday { get; init; }
+
+        /// <summary>给 ToolTip 用：没有备注时返回 null，不弹空框。</summary>
+        public string? NoteTip => string.IsNullOrWhiteSpace(Note) ? null : Note;
+    }
+
+    /// <summary>通知：置顶优先，其次按时间倒序，最多 max 行。</summary>
+    public static List<string> NoticeRows(IEnumerable<Notification>? list, int max = 3)
+    {
+        var rows = (list ?? Enumerable.Empty<Notification>())
+            .Where(x => x != null && x.IsLive)
+            .OrderByDescending(x => x.Pinned)
+            .ThenByDescending(x => x.CreatedAt)
+            .Select(x =>
+            {
+                string t = (x.Title ?? "").Trim();
+                if (t.Length == 0) t = "（无标题）";
+                return (x.Pinned ? "置顶 · " : "") + t + " · " + x.CreatedAt.ToString("MM-dd");
+            })
+            .ToList();
+        return max > 0 && rows.Count > max ? rows.Take(max).ToList() : rows;
+    }
+
+    /// <summary>台账摘要：今天发出多少条、收到多少条（撤回的不算已发）。</summary>
+    public static (int Sent, int Received, string Text) LedgerToday(BoardSyncState? state, DateTime date)
+    {
+        int sent = 0, received = 0;
+        foreach (var r in state?.Records ?? new List<BoardMessageRecord>())
+        {
+            if (r?.Order == null) continue;
+            bool today = r.Order.CreatedAt.Date == date.Date;
+            if (!today) continue;
+            if (string.Equals(r.Direction, BoardSyncConsts.DirOut, StringComparison.OrdinalIgnoreCase))
+            {
+                if (r.Order.IsRevoke) continue;
+                if (!PendingTodoService.IsMine(r.Order)) continue;
+                sent++;
+            }
+            else received++;
+        }
+        string text = sent == 0 && received == 0 ? "今天还没有收发记录"
+            : "今天发出 " + sent + " 条 · 收到 " + received + " 条";
+        return (sent, received, text);
+    }
+
+}
