@@ -7173,6 +7173,78 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r181：教师个人课表换算必须保留"同一格不同生效周"的多条班级调代课，
+            // 不能按班级|星期|节次压成一条——否则只有最新那周可见，其余周消失
+            // （班级课表正常、个人悬浮/周课表缺显示）。用最小场景离线覆盖 ①②③ 与 ④。
+            Check("r181 教师调代课换算保留跨周多条（离线）", () =>
+            {
+                const string who = "诊断跨周教师";
+                const string cls = "诊断跨周班";
+                const int day = 1, per = 3;
+
+                // 教师原课：周1节3 在该班有课（让 ③ 分支命中）
+                var ts = new ScheduleFile();
+                var tc = new ClassSchedule { ClassName = who };
+                var dm = new Dictionary<int, Dictionary<int, List<Lesson>>>();
+                dm[day] = new Dictionary<int, List<Lesson>>
+                {
+                    [per] = new List<Lesson> { new Lesson { Period = per, Subject = "原科目", Teacher = cls } }
+                };
+                tc.Data = dm;
+                ts.Classes.Add(tc);
+
+                // 班级层面两条：同格、不同生效周、内容不同
+                var ov1 = new LessonOverride
+                {
+                    ClassName = cls, DayIdx = day, Period = per, Subject = "上周数学",
+                    UpdatedAt = new DateTime(2026, 11, 26),
+                    ValidFrom = new DateOnly(2026, 11, 23), ValidTo = new DateOnly(2026, 11, 29),
+                    Source = "temp"
+                };
+                var ov2 = new LessonOverride
+                {
+                    ClassName = cls, DayIdx = day, Period = per, Subject = "本周英语",
+                    UpdatedAt = new DateTime(2026, 11, 30),
+                    ValidFrom = new DateOnly(2026, 11, 30), ValidTo = new DateOnly(2026, 12, 6),
+                    Source = "temp"
+                };
+
+                var converted = TeacherOverrideApplier.BuildTeacherOverrides(ts, who, new[] { ov1, ov2 });
+                var d1 = OverrideExpander.MapForDate(converted, who, new DateTime(2026, 11, 26));
+                var d2 = OverrideExpander.MapForDate(converted, who, new DateTime(2026, 12, 2));
+                string k = OverrideExpander.CellKey(who, day, per);
+                if (!d1.TryGetValue(k, out var a) || a.Subject != "上周数学")
+                    throw new Exception("上一周的调代课在教师视图丢了");
+                if (!d2.TryGetValue(k, out var b) || b.Subject != "本周英语")
+                    throw new Exception("本周的调代课在教师视图丢了");
+                if (a.ValidFrom != ov1.ValidFrom || b.ValidFrom != ov2.ValidFrom)
+                    throw new Exception("衍生覆盖没继承各自的生效区间");
+
+                // ④ 分支：另一格"代课给本人"，同样两条不同周，必须都在
+                int day2 = 2, per2 = 5;
+                var ov3 = new LessonOverride
+                {
+                    ClassName = cls, DayIdx = day2, Period = per2, Subject = "上周代课", Teacher = who,
+                    Type = "代", UpdatedAt = new DateTime(2026, 11, 26),
+                    ValidFrom = new DateOnly(2026, 11, 23), ValidTo = new DateOnly(2026, 11, 29)
+                };
+                var ov4 = new LessonOverride
+                {
+                    ClassName = cls, DayIdx = day2, Period = per2, Subject = "本周代课", Teacher = who,
+                    Type = "代", UpdatedAt = new DateTime(2026, 11, 30),
+                    ValidFrom = new DateOnly(2026, 11, 30), ValidTo = new DateOnly(2026, 12, 6)
+                };
+                var converted2 = TeacherOverrideApplier.BuildTeacherOverrides(ts, who, new[] { ov3, ov4 });
+                string k2 = OverrideExpander.CellKey(who, day2, per2);
+                if (!OverrideExpander.MapForDate(converted2, who, new DateTime(2026, 11, 26)).TryGetValue(k2, out var c)
+                    || c.Subject != "上周代课")
+                    throw new Exception("④ 新增课：上一周的代课丢了");
+                if (!OverrideExpander.MapForDate(converted2, who, new DateTime(2026, 12, 2)).TryGetValue(k2, out var e)
+                    || e.Subject != "本周代课")
+                    throw new Exception("④ 新增课：本周的代课丢了");
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());

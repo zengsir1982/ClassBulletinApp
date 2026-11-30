@@ -53,69 +53,98 @@ public static class TeacherOverrideApplier
                     list.Add(l);
                 }
 
-        // ★ 按「班级|星期|节次」三元组归并（不能用 o.Key：它带生效起始日，同一格不同周会是多条），
-        //   同一格取最近改的那条；衍生出的教师覆盖会继承它的生效区间。
-        var ovMap = all
+        // ★ 按「班级|星期|节次」建索引，再在每格内按「生效区间」分组，每组取 UpdatedAt 最新一条。
+        //   绝不能把同一格压成一条：同一格"本周一条 + 下周一条"是两条独立记录，压掉任何一条
+        //   都会让那一周的调代课在教师个人视图里消失（班级视图按日期逐日过滤故不受影响，
+        //   表现就是"班级课表有、个人悬浮课表/周课表没有"）。o.Key 带生效起始日，可区分不同周。
+        var ovByCell = all
             .GroupBy(o => o.CellKey, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key,
-                          g => g.OrderBy(o => o.UpdatedAt).Last(),
-                          StringComparer.Ordinal);
+            .ToDictionary(
+                g => g.Key,
+                g => g.GroupBy(o => o.Key, StringComparer.Ordinal)   // Key 含生效起始日 → 区分不同周
+                      .Select(gg => gg.OrderBy(o => o.UpdatedAt).Last())
+                      .ToList(),
+                StringComparer.Ordinal);
 
-        // ---- ① ② ③：逐格按班级层面的记录修正 ----
+        // ---- ① ② ③：逐格、逐生效区间按班级层面的记录修正 ----
+        // ★ 同一个(星期,节次)在"本周"和"下周"可能各有班级层面的一条记录，两者内容不同。
+        //   必须按区间各算一份衍生覆盖，并各自继承该区间的 ValidFrom/ValidTo；
+        //   这样 OverrideExpander.MapForDate 按日期展开时，每天都能取到当周的那份。
         foreach (var kv in slots)
         {
             int dayIdx = kv.Key.Day, period = kv.Key.Period;
             var lessons = kv.Value;
             if (lessons.Count == 0) continue;
 
-            var kept = new List<(Lesson Lesson, string Type)>();
-            bool changed = false;
-            LessonOverride? srcOv = null;   // 该格实际命中的班级层面记录（用于继承生效区间）
-
+            // 该格上、本教师所教各班命中的所有班级层面记录，按生效区间分桶。
+            // 桶键用 ValidFrom~ValidTo（无区间视为长期桶），与 MakeOverride 继承的区间一致。
+            var byRange = new Dictionary<string, List<LessonOverride>>(StringComparer.Ordinal);
             foreach (var l in lessons)
             {
                 string cls = (l.Teacher ?? "").Trim();   // 教师视角：Teacher 字段实为所教班级
-                if (cls.Length == 0 || !ovMap.TryGetValue($"{cls}|{dayIdx}|{period}", out var ov))
+                if (cls.Length == 0
+                    || !ovByCell.TryGetValue($"{cls}|{dayIdx}|{period}", out var list)) continue;
+                foreach (var ov in list)
                 {
-                    kept.Add((l, ""));
-                    continue;
+                    string rk = RangeKey(ov);
+                    if (!byRange.TryGetValue(rk, out var bucket))
+                    {
+                        bucket = new List<LessonOverride>();
+                        byRange[rk] = bucket;
+                    }
+                    bucket.Add(ov);
+                }
+            }
+
+            foreach (var rangeKv in byRange)
+            {
+                var rangeOvs = rangeKv.Value;
+                var srcOv = rangeOvs.FirstOrDefault();
+                var kept = new List<(Lesson Lesson, string Type)>();
+
+                foreach (var l in lessons)
+                {
+                    string cls = (l.Teacher ?? "").Trim();
+                    // 该班在本区间是否命中班级层面记录
+                    var ov = rangeOvs.FirstOrDefault(o =>
+                        string.Equals(o.ClassName, cls, StringComparison.Ordinal));
+                    if (cls.Length == 0 || ov == null)
+                    {
+                        kept.Add((l, ""));
+                        continue;
+                    }
+
+                    // ① 调空：教师少一节课
+                    if (ov.IsEmpty) continue;
+
+                    // ② 换成别的教师任课：代课，本人这节取消
+                    if (!string.IsNullOrWhiteSpace(ov.Teacher) && !SameTeacher(ov.Teacher, teacherName!)) continue;
+
+                    // ③ 仍是本人任课：采用临时课表的科目 / 地点
+                    string type = string.IsNullOrWhiteSpace(ov.Type) ? "调" : ov.Type;
+                    kept.Add((new Lesson
+                    {
+                        Period = period,
+                        Week = l.Week,
+                        TimeRange = l.TimeRange,
+                        Subject = string.IsNullOrWhiteSpace(ov.Subject) ? l.Subject : ov.Subject,
+                        Teacher = cls,
+                        Location = string.IsNullOrWhiteSpace(ov.Location) ? l.Location : ov.Location
+                    }, type));
                 }
 
-                changed = true;
-                srcOv = ov;
-
-                // ① 调空：教师少一节课
-                if (ov.IsEmpty) continue;
-
-                // ② 换成别的教师任课：代课，本人这节取消
-                if (!string.IsNullOrWhiteSpace(ov.Teacher) && !SameTeacher(ov.Teacher, teacherName!)) continue;
-
-                // ③ 仍是本人任课：采用临时课表的科目 / 地点
-                string type = string.IsNullOrWhiteSpace(ov.Type) ? "调" : ov.Type;
-                kept.Add((new Lesson
+                if (kept.Count == 0)
                 {
-                    Period = period,
-                    Week = l.Week,
-                    TimeRange = l.TimeRange,
-                    Subject = string.IsNullOrWhiteSpace(ov.Subject) ? l.Subject : ov.Subject,
-                    Teacher = cls,
-                    Location = string.IsNullOrWhiteSpace(ov.Location) ? l.Location : ov.Location
-                }, type));
+                    result.Add(MakeOverride(teacherName!, dayIdx, period, "", "", "", "调", true, srcOv));
+                }
+                else if (kept.Count == 1)
+                {
+                    var k = kept[0];
+                    result.Add(MakeOverride(teacherName!, dayIdx, period, k.Lesson.Subject,
+                        k.Lesson.Teacher, k.Lesson.Location, string.IsNullOrEmpty(k.Type) ? "调" : k.Type, false, srcOv));
+                }
+                // 同一格同一区间有多个班/多门课的复杂情形：不下覆盖，保留整理结果，避免丢数据
             }
-
-            if (!changed) continue;
-
-            if (kept.Count == 0)
-            {
-                result.Add(MakeOverride(teacherName!, dayIdx, period, "", "", "", "调", true, srcOv));
-            }
-            else if (kept.Count == 1)
-            {
-                var k = kept[0];
-                result.Add(MakeOverride(teacherName!, dayIdx, period, k.Lesson.Subject,
-                    k.Lesson.Teacher, k.Lesson.Location, string.IsNullOrEmpty(k.Type) ? "调" : k.Type, false, srcOv));
-            }
-            // 同一格有多个班/多门课的复杂情形：不下覆盖，保留整理结果，避免丢数据
         }
 
         // ---- ④ 临时课表里新增给这位教师的课 ----
@@ -130,7 +159,10 @@ public static class TeacherOverrideApplier
             // 该格已被别的班占用（无法在同一格里同时表达两个班）时跳过，避免冲掉原有记录
             if (slotBusy) continue;
 
-            bool alreadyKnown = result.Any(o => o.DayIdx == ov.DayIdx && o.Period == ov.Period);
+            // ★ 只挡"同一格同一生效区间"的重复：不同周的同一格是两条独立记录，
+            //   过去只比 day/period 会把后面那周的新增课一并吞掉。
+            bool alreadyKnown = result.Any(o => o.DayIdx == ov.DayIdx && o.Period == ov.Period
+                                                && RangeKey(o) == RangeKey(ov));
             if (alreadyKnown) continue;
 
             string type = string.IsNullOrWhiteSpace(ov.Type) ? "调" : ov.Type;
@@ -164,6 +196,13 @@ public static class TeacherOverrideApplier
             Source = "teacher-view",
             UpdatedAt = DateTime.Now
         };
+
+    /// <summary>
+    /// 生效区间标识：用于把同一格上的多条班级记录按"哪一周"分桶。
+    /// 无区间的旧记录归到空标识桶（它们长期有效，彼此视为同一区间）。
+    /// </summary>
+    private static string RangeKey(LessonOverride o)
+        => o.HasRange ? $"{o.ValidFrom!.Value:yyyy-MM-dd}~{o.ValidTo!.Value:yyyy-MM-dd}" : "";
 
     /// <summary>教师名比对：忽略空白与全半角括号后的残留差异。</summary>
     private static bool SameTeacher(string a, string b)
