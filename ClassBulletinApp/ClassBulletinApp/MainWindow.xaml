@@ -57,23 +57,27 @@
                     </StackPanel>
                     <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <TextBlock x:Name="LblTeacher" Text="教师：" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
-                        <ComboBox x:Name="CbTeacher" Width="172" FontSize="14" Margin="0,0,14,0"
+                        <ComboBox x:Name="CbTeacher" Width="190" FontSize="14" Margin="0,0,8,0"
                                   Foreground="{DynamicResource InkBrush}"
                                   IsEditable="True" IsTextSearchEnabled="False"
                                   TextBoxBase.TextChanged="CbTeacher_TextChanged"
                                   SelectionChanged="CbTeacher_SelectionChanged"
                                   LostFocus="CbTeacher_LostFocus"
-                                  ToolTip="可直接输入教师姓名查询筛选；选择后悬浮课表切换为该教师的个人课表"/>
+                                  ToolTip="输入任意字即筛：例如「曾」列出所有含曾的教师；点选或回车切到该教师个人课表"/>
+                        <Button x:Name="BtnMySchedule" Content="我的课表" Visibility="Collapsed" Margin="0,0,8,0"
+                                FontSize="13" Padding="9,4" Cursor="Hand" Background="Transparent" BorderThickness="1"
+                                BorderBrush="{DynamicResource LineBrush}" Foreground="{DynamicResource PrimaryBrush}"
+                                ToolTip="一键回到登录账号本人的教师个人课表" Click="BtnMySchedule_Click"/>
                         <TextBlock x:Name="LblClass" Text="班级：" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
                         <ComboBox x:Name="CbClass" Width="150" FontSize="14" SelectionChanged="CbClass_SelectionChanged" Margin="0,0,8,0"
                                   Foreground="{DynamicResource InkBrush}"
                                   ToolTip="选择班级后悬浮课表切换为该班的课表"/>
                         <!-- 教师模式下顶栏只保留「我在看谁」：班级下拉收起，换成这一个返回按钮。
                              留着班级下拉，老师随手点一下就丢了自己的课表，提醒也跟着变（r157）。 -->
-                        <Button x:Name="BtnShowClassCombo" Content="改看班级课表" Visibility="Collapsed" Margin="0,0,8,0"
+                        <Button x:Name="BtnShowClassCombo" Content="我的班级" Visibility="Collapsed" Margin="0,0,8,0"
                                 FontSize="13" Padding="9,4" Cursor="Hand" Background="Transparent" BorderThickness="1"
                                 BorderBrush="{DynamicResource LineBrush}" Foreground="{DynamicResource PrimaryBrush}"
-                                ToolTip="切回班级课表视图（顶栏班级下拉会重新出现）"
+                                ToolTip="切回登录账号的班级课表（顶栏班级下拉会重新出现）"
                                 Click="BtnShowClassCombo_Click"/>
                         <TextBlock x:Name="TxtCurrentMode" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" FontSize="13" Margin="6,0,0,0"/>
                         <TextBlock Text="开学日期" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="20,0,6,0" FontSize="13"/>

@@ -1372,7 +1372,22 @@ public partial class MainWindow : Window
             var show = teacher ? Visibility.Visible : Visibility.Collapsed;
             if (LblClass != null) LblClass.Visibility = hide;
             if (CbClass != null) CbClass.Visibility = hide;
-            if (BtnShowClassCombo != null) BtnShowClassCombo.Visibility = show;
+
+            // 顶栏快捷入口：教师模式也要能一键回班级（班级下拉此刻是收起的）。
+            // 账号有班主任班 / 任教班就叫「我的班级」；没有就退回原来的「改看班级课表」。
+            bool hasOwnClass = (UserSession.Current?.HeadClassNames?.Count ?? 0) > 0
+                               || UserSession.SessionClassNames.Count > 0;
+            if (BtnShowClassCombo != null)
+            {
+                BtnShowClassCombo.Visibility = (teacher || hasOwnClass) ? Visibility.Visible : Visibility.Collapsed;
+                BtnShowClassCombo.Content = hasOwnClass ? "我的班级" : "改看班级课表";
+            }
+            // 「我的课表」：与登录时切自己课表同一个认人判据，认不出人就不摆这个按钮
+            if (BtnMySchedule != null)
+            {
+                string? me = ResolveOwnTeacherName(UserSession.Current, Store.LoadTeacherSchedule(), false);
+                BtnMySchedule.Visibility = string.IsNullOrWhiteSpace(me) ? Visibility.Collapsed : Visibility.Visible;
+            }
         }
         catch { }
     }
@@ -4702,16 +4717,29 @@ public partial class MainWindow : Window
         return TeacherScheduleMaintenance.MatchTeacher(u, teachers);
     }
 
-    /// <summary>顶栏「改看班级课表」：从「我的课表」切回班级视图（教师模式下班级下拉是收起的）。</summary>
+    /// <summary>顶栏「我的课表」：一键回到登录账号本人的教师个人课表。</summary>
+    private void BtnMySchedule_Click(object sender, RoutedEventArgs e)
+    {
+        string? me = ResolveOwnTeacherName(UserSession.Current, Store.LoadTeacherSchedule(), false);
+        if (string.IsNullOrWhiteSpace(me))
+        {
+            TxtStatus.Text = "这个账号在教师课表里找不到本人，不能切到个人课表。";
+            return;
+        }
+        SelectTeacher(me);
+        TxtStatus.Text = $"已回到你的个人课表：{me}。要看班级就点顶栏「我的班级」。";
+    }
+
+    /// <summary>顶栏「我的班级」：从「我的课表」切回账号自己的班级课表（教师模式下班级下拉是收起的）。</summary>
     private void BtnShowClassCombo_Click(object sender, RoutedEventArgs e)
     {
-        string want = CurrentDisplayClass();
+        // ★ 账号的班主任班优先，其次任教班；都不在课表里才退回当前看的班 / 第一个班。
+        string? own = UserSession.Current?.HeadClassNames?
+            .FirstOrDefault(c => ClassNames.Contains(c))
+            ?? UserSession.SessionClassNames.FirstOrDefault(c => ClassNames.Contains(c));
+        string want = own ?? CurrentDisplayClass();
         if (!ClassNames.Contains(want))
-        {
-            // 退回来：账号的任教班优先，其次当前选中班，最后第一个班
-            string? own = UserSession.SessionClassNames.FirstOrDefault(c => ClassNames.Contains(c));
-            want = own ?? (ClassNames.Count > 0 ? ClassNames[0] : "");
-        }
+            want = ClassNames.Count > 0 ? ClassNames[0] : "";
 
         var s = Store.LoadSettings();
         s.ScheduleKind = "Class";
@@ -4728,7 +4756,7 @@ public partial class MainWindow : Window
         RefreshTodayPage();
         TxtStatus.Text = string.IsNullOrEmpty(want)
             ? "已切回班级课表（还没有导入班级）。"
-            : $"已切回班级课表：{want}。要回到自己的课表，在「教师」下拉里点自己的名字。";
+            : $"已回到班级课表：{want}。要回到自己的课表，点顶栏「我的课表」。";
     }
 
     private void CbClass_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -4788,15 +4816,30 @@ public partial class MainWindow : Window
     {
         if (_teacherGuard) return;
         FilterTeachers(true);
+        // 换 ItemsSource 会让 ComboBox 自己把弹层收起来，等这一轮布局过完再把它打开，
+        // 否则老师边打字边等下拉，看到的还是旧名单。
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!CbTeacher.IsFocused || CbTeacher.Items.Count == 0) return;
+            if (!CbTeacher.IsDropDownOpen) CbTeacher.IsDropDownOpen = true;
+        }));
     }
 
     private void FilterTeachers(bool openDrop)
     {
         string q = (CbTeacher.Text ?? "").Trim();
-        var list = string.IsNullOrEmpty(q)
-            ? _allTeachers.ToList()
-            : _allTeachers.Where(n => n.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-        SetTeacherItems(list, q, openDrop);
+        SetTeacherItems(TeacherNameCandidates(_allTeachers, q), q, openDrop);
+    }
+
+    /// <summary>教师姓名下拉「边打边筛」的唯一口径：包含匹配、忽略大小写；空输入列全部。</summary>
+    internal static List<string> TeacherNameCandidates(IEnumerable<string>? all, string? query)
+    {
+        var names = (all ?? Enumerable.Empty<string>())
+            .Where(n => !string.IsNullOrEmpty(n)).ToList();
+        string q = (query ?? "").Trim();
+        return q.Length == 0
+            ? names
+            : names.Where(n => n.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
     }
 
     private void CbTeacher_SelectionChanged(object sender, SelectionChangedEventArgs e)

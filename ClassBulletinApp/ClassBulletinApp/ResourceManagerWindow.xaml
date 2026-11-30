@@ -42,7 +42,16 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Text="目录（点选可筛选）" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,8"/>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="False">
+                        <TextBlock Text="目录（点选可筛选）" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                   DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                            <Button Content="展开" Click="BtnExpandAll_Click" Padding="6,2" FontSize="11"
+                                    ToolTip="一键展开所有子目录"/>
+                            <Button Content="折叠" Click="BtnCollapseAll_Click" Padding="6,2" FontSize="11"
+                                    Margin="4,0,0,0" ToolTip="一键折叠所有子目录"/>
+                        </StackPanel>
+                    </DockPanel>
                     <TreeView x:Name="FolderTree" Grid.Row="1" SelectedItemChanged="FolderTree_SelectedItemChanged"
                               BorderThickness="0" Background="Transparent"/>
                 </Grid>
@@ -205,10 +214,12 @@
         <DockPanel Grid.Row="4" Margin="0,12,0,0">
             <Button Content="关闭" Click="BtnClose_Click" Padding="16,6" FontSize="13"
                     DockPanel.Dock="Right" Margin="10,0,0,0"/>
-            <!-- 一块屏也能用：触屏机器没有右键习惯，用这个按钮弹同一份菜单 -->
-            <Button Content="更多操作 ▾" Click="BtnMore_Click" Padding="14,6" FontSize="13"
-                    DockPanel.Dock="Right" Margin="10,0,0,0"/>
-            <TextBlock Text="选中一份或多份后，用上面的批量条或右键菜单处理；双击可直接打开。"
+            <!-- 打开是最常用的两个动作，直接摆出来；其余操作右键菜单里都有 -->
+            <Button x:Name="BtnOpenFolder" Content="打开所在文件夹" Click="BtnOpenFolder_Click"
+                    Padding="14,6" FontSize="13" DockPanel.Dock="Right" Margin="10,0,0,0"/>
+            <Button x:Name="BtnOpenFile" Content="打开文件" Click="BtnOpen_Click"
+                    Padding="14,6" FontSize="13" DockPanel.Dock="Right" Margin="10,0,0,0"/>
+            <TextBlock Text="选中资料后可直接打开；双击行也能打开，右键还有编辑备注 / 移动 / 删除等操作。"
                        FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
                        TextWrapping="Wrap"/>
         </DockPanel>

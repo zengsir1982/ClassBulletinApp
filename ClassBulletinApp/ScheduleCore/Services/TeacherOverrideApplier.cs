@@ -153,17 +153,28 @@ public static class TeacherOverrideApplier
             if (ov.IsEmpty) continue;
             if (string.IsNullOrWhiteSpace(ov.Teacher) || !SameTeacher(ov.Teacher, teacherName!)) continue;
 
-            bool slotBusy = slots.TryGetValue((ov.DayIdx, ov.Period), out var existing)
+            string range = RangeKey(ov);
+            // ★ ① 已把这一格的原课调空 / 换成别人时，位置其实空出来了：
+            //   "原课调走 + 同一节去另一个班代课"必须让代课顶上，不能只显示「已调空」。
+            //   旧写法只查原始 slots 有没有别的班，误以为格子还被占着，把代课整条丢掉（r209）。
+            bool freed = result.Any(o => o.DayIdx == ov.DayIdx && o.Period == ov.Period
+                                         && o.IsEmpty && RangeKey(o) == range);
+            bool slotBusy = !freed
+                            && slots.TryGetValue((ov.DayIdx, ov.Period), out var existing)
                             && existing != null && existing.Count > 0
                             && existing.All(l => !string.Equals((l.Teacher ?? "").Trim(), ov.ClassName, StringComparison.Ordinal));
             // 该格已被别的班占用（无法在同一格里同时表达两个班）时跳过，避免冲掉原有记录
             if (slotBusy) continue;
 
-            // ★ 只挡"同一格同一生效区间"的重复：不同周的同一格是两条独立记录，
-            //   过去只比 day/period 会把后面那周的新增课一并吞掉。
-            bool alreadyKnown = result.Any(o => o.DayIdx == ov.DayIdx && o.Period == ov.Period
-                                                && RangeKey(o) == RangeKey(ov));
-            if (alreadyKnown) continue;
+            // 同格同区间已有覆盖：① 生成的「调空」让位给真要上的代课；其余视为已知，跳过。
+            // ★ 不同周的同一格仍是两条独立记录（r181），因此这里必须比生效区间。
+            var dup = result.FirstOrDefault(o => o.DayIdx == ov.DayIdx && o.Period == ov.Period
+                                                 && RangeKey(o) == range);
+            if (dup != null)
+            {
+                if (!dup.IsEmpty) continue;
+                result.Remove(dup);
+            }
 
             string type = string.IsNullOrWhiteSpace(ov.Type) ? "调" : ov.Type;
             result.Add(MakeOverride(teacherName!, ov.DayIdx, ov.Period, ov.Subject, ov.ClassName, ov.Location, type, false, ov));

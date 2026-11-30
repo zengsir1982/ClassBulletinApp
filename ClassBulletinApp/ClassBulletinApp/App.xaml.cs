@@ -421,6 +421,9 @@ public partial class App : System.Windows.Application
                     "agendacategory" => DiagAgendaCategoryWindow(),
                     "agendacategoryadd" => DiagAgendaCategoryAddWindow(),
                     "resourcemanager" => DiagResourceManagerWindow(),
+                    "resourcetree" => DiagResourceTreeWindow(),
+                    // r210：教师下拉边打边筛 + 顶栏两个快捷入口
+                    "teacherdrop" => DiagTeacherComboView(),
                     "workbenchsettings" => DiagWorkbenchSettingsWindow(),
                     "workbenchsettingsadmin" => DiagWorkbenchSettingsWindow(admin: true),
                     "maininfoteacher" => DiagTeacherInfoView(),
@@ -7950,6 +7953,76 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("r209 原课调空后同节去别班代课，教师视图要显示代课而不是空白（离线）", () =>
+            {
+                const string who = "诊断代课教师";
+                const string fromClass = "诊断原班", toClass = "诊断代课班";
+                const int day = 1, per = 7;
+                var start = new DateOnly(2026, 12, 7);
+                var end = new DateOnly(2026, 12, 13);
+
+                // 教师原课：周一第 7 节在原班上课
+                var ts = new ScheduleFile();
+                var tc = new ClassSchedule { ClassName = who };
+                tc.Data[day] = new Dictionary<int, List<Lesson>>
+                {
+                    [per] = new List<Lesson> { new Lesson { Period = per, Subject = "数学", Teacher = fromClass } }
+                };
+                ts.Classes.Add(tc);
+
+                // 班级层面：原班第 7 节调空、数学挪到第 4 节；同一节去另一个班代课
+                var ovEmpty = new LessonOverride
+                {
+                    ClassName = fromClass, DayIdx = day, Period = per, IsEmpty = true,
+                    ValidFrom = start, ValidTo = end, Source = "temp",
+                    UpdatedAt = new DateTime(2026, 12, 1)
+                };
+                var ovMoved = new LessonOverride
+                {
+                    ClassName = fromClass, DayIdx = day, Period = 4, Subject = "数学", Teacher = who,
+                    ValidFrom = start, ValidTo = end, Source = "temp",
+                    UpdatedAt = new DateTime(2026, 12, 1)
+                };
+                var ovSubstitute = new LessonOverride
+                {
+                    ClassName = toClass, DayIdx = day, Period = per, Subject = "数学", Teacher = who, Type = "代",
+                    ValidFrom = start, ValidTo = end, Source = "temp",
+                    UpdatedAt = new DateTime(2026, 12, 1)
+                };
+
+                var converted = TeacherOverrideApplier.BuildTeacherOverrides(ts, who,
+                    new[] { ovEmpty, ovMoved, ovSubstitute });
+                var map = OverrideExpander.MapForDate(converted, who, new DateTime(2026, 12, 9));
+                string key = OverrideExpander.CellKey(who, day, per);
+                if (!map.TryGetValue(key, out var cell))
+                    throw new Exception("第 7 节的代课在教师视图里整个消失了");
+                if (cell.IsEmpty || !string.Equals(cell.Teacher, toClass, StringComparison.Ordinal))
+                    throw new Exception("第 7 节显示成「已调空」或有误，漏掉了去 " + toClass + " 的代课");
+                if (!string.Equals(cell.Subject, "数学", StringComparison.Ordinal))
+                    throw new Exception("代课科目没带过来：" + cell.Subject);
+                string movedKey = OverrideExpander.CellKey(who, day, 4);
+                if (!map.TryGetValue(movedKey, out var moved) || moved.IsEmpty
+                    || !string.Equals(moved.Teacher, fromClass, StringComparison.Ordinal))
+                    throw new Exception("挪到第 4 节的数学没显示出来");
+                return null;
+            });
+
+            Check("r210 教师姓名下拉边打边筛：包含匹配、空输入列全部（离线）", () =>
+            {
+                var all = new List<string> { "曾胜康", "曾丽", "张小明", "李曾" };
+                var hit = global::ClassBulletinApp.MainWindow.TeacherNameCandidates(all, "曾");
+                if (hit.Count != 3 || !hit.Contains("曾胜康") || !hit.Contains("曾丽") || !hit.Contains("李曾"))
+                    throw new Exception("输入「曾」没列出所有含曾的姓名：" + string.Join(",", hit));
+                if (hit.Contains("张小明")) throw new Exception("不含关键字的姓名混进了下拉");
+                if (global::ClassBulletinApp.MainWindow.TeacherNameCandidates(all, " 张 ").Count != 1)
+                    throw new Exception("输入的前后空格没被忽略");
+                if (global::ClassBulletinApp.MainWindow.TeacherNameCandidates(all, "").Count != all.Count)
+                    throw new Exception("空输入应列出全部教师");
+                if (global::ClassBulletinApp.MainWindow.TeacherNameCandidates(all, "不存在的人").Count != 0)
+                    throw new Exception("没有命中时应清空下拉");
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
@@ -10687,6 +10760,39 @@ public partial class App : System.Windows.Application
     {
         PrepareWorkbenchShotData();
         return new ResourceManagerWindow();
+    }
+
+    /// <summary>资料页截图：目录树一键展开后的样子，底部直接摆着打开 / 打开所在文件夹。</summary>
+    private static Window DiagResourceTreeWindow()
+    {
+        PrepareWorkbenchShotData();
+        var w = new ResourceManagerWindow();
+        w.DiagExpandAll();
+        w.DiagSelectFirstFile();
+        return w;
+    }
+
+    /// <summary>教师下拉截图：输入「曾」后列出所有含曾的姓名，顶栏两个快捷入口同时可见。</summary>
+    private static Window DiagTeacherComboView()
+    {
+        PrepareWorkbenchShotData();
+        var w = new MainWindow { InitialTabIndex = 0, Height = 900, Width = 1400 };
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.CbTeacher.Focus();
+                w.CbTeacher.Text = "曾";       // 触发 TextChanged → 过滤并弹下拉
+                w.CbTeacher.IsDropDownOpen = true;
+                var names = Store.LoadTeacherSchedule()?.Classes.Select(c => c.ClassName)
+                            ?? Enumerable.Empty<string>();
+                // 下拉是独立弹层，窗口截图拍不到；把候选取出来摆进状态栏便于核对
+                w.TxtStatus.Text = "输入「曾」筛出：" + string.Join("、",
+                    global::ClassBulletinApp.MainWindow.TeacherNameCandidates(names, "曾").Take(8)) + " …";
+            }
+            catch { }
+        };
+        return w;
     }
 
     private static Window DiagWorkbenchSettingsWindow(bool admin = false)

@@ -69,6 +69,36 @@ public partial class ResourceManagerWindow : Window
         }
     }
 
+    private void BtnExpandAll_Click(object sender, RoutedEventArgs e) => SetTreeExpanded(true);
+
+    private void BtnCollapseAll_Click(object sender, RoutedEventArgs e) => SetTreeExpanded(false);
+
+    /// <summary>一键展开 / 折叠整棵树（含每一层子目录），不用一层一层点三角。</summary>
+    private void SetTreeExpanded(bool expanded)
+    {
+        foreach (var node in AllTreeItems(FolderTree.Items))
+            node.IsExpanded = expanded;
+    }
+
+    private static IEnumerable<TreeViewItem> AllTreeItems(ItemCollection items)
+    {
+        foreach (var obj in items)
+        {
+            if (obj is not TreeViewItem node) continue;
+            yield return node;
+            foreach (var child in AllTreeItems(node.Items))
+                yield return child;
+        }
+    }
+
+    /// <summary>截图造景用：一键展开并选中第一行，让底部快捷按钮处于可用态。</summary>
+    internal void DiagExpandAll() => SetTreeExpanded(true);
+
+    internal void DiagSelectFirstFile()
+    {
+        if (FileList.Items.Count > 0) FileList.SelectedIndex = 0;
+    }
+
     private void FolderTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         _folderPrefix = (e.NewValue as TreeViewItem)?.Tag?.ToString();
@@ -116,9 +146,6 @@ public partial class ResourceManagerWindow : Window
     private List<ResourceItem> SelectedItems
         => FileList.SelectedItems.OfType<FileRow>().Select(x => x.Source).ToList();
 
-    /// <summary>「更多操作」按钮打开菜单时置真：此时不按鼠标位置改选中项，直接用当前选中。</summary>
-    private bool _menuFromButton;
-
     private void FileList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateSelectionUi();
 
     private void UpdateSelectionUi()
@@ -128,6 +155,8 @@ public partial class ResourceManagerWindow : Window
         TxtSelected.Text = n == 0
             ? "未选择资料（Ctrl / Shift 可多选）"
             : "已选 " + n + " 份（Ctrl / Shift 可多选）";
+        BtnOpenFile.IsEnabled = n > 0;
+        BtnOpenFolder.IsEnabled = n > 0;
         BtnMove.IsEnabled = n > 0;
         BtnTags.IsEnabled = n > 0;
         BtnRemoveMany.IsEnabled = n > 0;
@@ -143,7 +172,6 @@ public partial class ResourceManagerWindow : Window
 
     private void FileList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (_menuFromButton) return;   // 按钮触发：保持当前选中，不按鼠标位置重选
         var item = ItemsControl.ContainerFromElement(FileList, (DependencyObject)e.OriginalSource) as ListBoxItem;
         if (item == null) { e.Handled = true; return; }   // 空白处右键不出菜单
         // 右键已选中的行时保留整批选中（批量操作就靠这个）；右键未选中的行才改为只选它
@@ -165,25 +193,6 @@ public partial class ResourceManagerWindow : Window
             item.IsSelected = true;
         }
         OpenSelected();
-    }
-
-    private void BtnMore_Click(object sender, RoutedEventArgs e)
-    {
-        var menu = FileList.ContextMenu;
-        if (menu == null) return;
-        if (Selected == null)
-        {
-            MessageBox.Show("请先选一份资料，再用这里的操作。", "资料管理");
-            return;
-        }
-        _menuFromButton = true;
-        try
-        {
-            menu.PlacementTarget = (UIElement)sender;
-            menu.Placement = PlacementMode.Top;
-            menu.IsOpen = true;
-        }
-        finally { _menuFromButton = false; }
     }
 
     private void BtnImport_Click(object sender, RoutedEventArgs e)
