@@ -361,6 +361,22 @@ public partial class MainWindow : Window
         catch (Exception ex) { TxtStatus.Text = "打不开消息台账：" + ex.Message; }
     }
 
+    /// <summary>
+    /// 「需要你处理」卡 / 今日卡点进来：台账打开后直接筛到待办并选中第一条，
+    /// 不用老师再在「待裁决 / 待核对 / 冲突」三个按钮里找一遍。
+    /// </summary>
+    private void OpenMyTodos()
+    {
+        try
+        {
+            var w = new BoardSyncWindow { Owner = this };
+            w.Show();
+            w.JumpToMyTodos();
+            TxtStatus.Text = "已打开消息台账并跳到第一条待办：待裁决（教室机）/ 待核对（教师机）/ 冲突。";
+        }
+        catch (Exception ex) { TxtStatus.Text = "打不开待办：" + ex.Message; }
+    }
+
     /// <summary>悬浮课表「通知」快捷入口：切换「通知公告便签」（复用显示设置里那套显隐逻辑）。</summary>
     private void OnQuickOpenNotice()
     {
@@ -1714,7 +1730,7 @@ public partial class MainWindow : Window
     {
         if (TxtPopupLayout == null) return;
         double s = r != null && r.PopupScale > 0 ? r.PopupScale : 1;
-        string where = r?.PopupLeft is double && r?.PopupTop is double ? "已自定义位置" : "顶部居中";
+        string where = r?.PopupLeft is double && r?.PopupTop is double ? "已自定义位置" : "右下角";
         TxtPopupLayout.Text = $"当前：{where} · {s * 100:0}%";
     }
 
@@ -3203,7 +3219,7 @@ public partial class MainWindow : Window
         var agenda = PersonalAgendaService.CustomEntriesForDate(agendaBoard, today);
 
         var lib = Store.LoadResourceLibrary();
-        var recent = ResourceLibraryService.Search(lib, "", null).Take(3).Select(x => x.Name).ToList();
+        var recent = ResourceLibraryService.Search(lib, "", null).Take(3).ToList();
         var modules = WorkspaceModuleKeys.Normalize(st.WorkspaceModules, st.WorkspacePreset);
         int lessonCount = board.Rows.Count(r => !r.IsFixed && r.Period > 0 && r.Lessons.Count > 0);
 
@@ -3371,10 +3387,35 @@ public partial class MainWindow : Window
     {
         try
         {
+            // 工作台资料卡的双击 / 右键快捷操作都带 Id 过来，避免只靠文件名找错条目
+            if (action.StartsWith("resourceopen|", StringComparison.Ordinal)
+                || action.StartsWith("resourcefolder|", StringComparison.Ordinal)
+                || action.StartsWith("resourcenote|", StringComparison.Ordinal)
+                || action.StartsWith("resourcemove|", StringComparison.Ordinal))
+            {
+                RunWorkbenchResourceAction(action);
+                return;
+            }
+            if (action == "todo")
+            {
+                OpenMyTodos();
+                return;
+            }
             if (action == "agenda")
             {
                 var dlg = new AgendaManagerWindow { Owner = this };
                 dlg.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
+            // 双击日程项：直接打开那条事项的编辑窗，不用先去「管理日程」里翻。
+            if (action == "agendaedit")
+            {
+                string id = WorkbenchRoot.TakeAgendaEditId();
+                var board = Store.LoadPersonalAgenda();
+                var item = board.Items.FirstOrDefault(x => x.Id == id);
+                if (item == null) { TxtStatus.Text = "这条日程已经不在了，可能刚被删掉。"; return; }
+                new AgendaEditWindow(item) { Owner = this }.ShowDialog();
                 RefreshTodayPage();
                 return;
             }
@@ -3405,6 +3446,12 @@ public partial class MainWindow : Window
                 PublishDutyFromWorkbench();
                 return;
             }
+            // 双击值日行 = 改这一行那个班的值日，不用再从发布窗里重挑班级
+            if (action == "dutyedit")
+            {
+                PublishDutyFromWorkbench(WorkbenchRoot.SelectedDutyClassKey);
+                return;
+            }
             // 卡片上的「信息管理 / 便签管理 / 通知公告 / 数据管理 / 用户中心」都是主标签页：
             // 走导航组，顺带点亮二级条
             if (action is "1" or "4" or "5" or "6" or "7")
@@ -3424,6 +3471,61 @@ public partial class MainWindow : Window
         {
             MessageBox.Show("操作失败：" + ex.Message, "工作台", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    /// <summary>
+    /// 工作台资料卡的快捷动作：双击打开、右键改备注 / 换目录。
+    /// 从卡上带过来的只有 Id，索引现读现查，避免刷新后拿旧对象改错条目。
+    /// </summary>
+    private void RunWorkbenchResourceAction(string action)
+    {
+        int bar = action.IndexOf('|');
+        if (bar <= 0) return;
+        string op = action[..bar], id = action[(bar + 1)..];
+        var lib = Store.LoadResourceLibrary();
+        var item = lib.Items?.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal));
+        if (item == null) { TxtStatus.Text = "这份资料已经不在索引里了。"; return; }
+
+        switch (op)
+        {
+            case "resourceopen":
+                ResourceLibraryService.Open(item);
+                TxtStatus.Text = "已打开：" + item.Name;
+                return;
+            case "resourcefolder":
+                ResourceLibraryService.OpenFolder(item);
+                TxtStatus.Text = "已打开所在文件夹：" + item.Name;
+                return;
+            case "resourcenote":
+            {
+                var dlg = new SimpleNameDialog("编辑备注", item.Note, "给这份资料写个备注") { Owner = this };
+                if (dlg.ShowDialog() != true) return;
+                item.Note = dlg.EnteredName;
+                break;
+            }
+            case "resourcemove":
+            {
+                var dlg = new ResourceFolderDialog(ResourceLibraryService.FolderKeys(lib), item.FolderKey)
+                { Owner = this };
+                if (dlg.ShowDialog() != true) return;
+                int moved = ResourceLibraryService.MoveToFolder(lib, new[] { item.Id }, dlg.FolderKey,
+                    out var errors);
+                if (moved == 0)
+                {
+                    TxtStatus.Text = errors.Count > 0 ? "移动失败：" + errors[0] : "这份资料已经在那个目录里。";
+                    return;
+                }
+                TxtStatus.Text = "已移动到「" + dlg.FolderKey + "」。";
+                break;
+            }
+            default: return;
+        }
+
+        lib.UpdatedAt = DateTime.Now;
+        Store.SaveResourceLibrary(lib);
+        if (!string.IsNullOrWhiteSpace(Store.LastWriteError))
+            TxtStatus.Text = "改好了，但保存索引失败：" + Store.LastWriteError;
+        RefreshTodayPage();
     }
 
     /// <summary>拖动工作台分隔条结束 → 把三列比例记在本机设置里（不下发教室机）。</summary>
@@ -3471,7 +3573,8 @@ public partial class MainWindow : Window
             TxtStatus.Text = msg;
             if (snap == null) return;
 
-            var dlg = new BoardSnapshotViewWindow(snap) { Owner = this };
+            var dlg = new BoardSnapshotViewWindow(snap, TeachingClasses(),
+                async key => await Task.Run(() => BoardSyncService.LoadRemoteSnapshot(key))) { Owner = this };
             dlg.ShowDialog();
             if (dlg.PublishRequested)
             {
@@ -3494,7 +3597,7 @@ public partial class MainWindow : Window
     /// <para>★ 目标班级 = 值日卡上选中的那个班（没选就班主任班，其次第一个任教班），
     /// 不让老师在发布窗里再挑一次；发完清掉现场缓存并刷新，卡片立刻显示新排班。</para>
     /// </summary>
-    private async void PublishDutyFromWorkbench()
+    private async void PublishDutyFromWorkbench(string? pickedClass = null)
     {
         try
         {
@@ -3505,7 +3608,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            string cls = WorkbenchRoot.SelectedDutyClassKey;
+            string cls = (pickedClass ?? "").Trim();
+            if (cls.Length == 0) cls = WorkbenchRoot.SelectedDutyClassKey;
             if (cls.Length == 0)
                 cls = UserSession.Current?.HeadClassNames?.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c)) ?? "";
             if (cls.Length == 0) cls = TeachingClasses().FirstOrDefault() ?? "";
@@ -3612,6 +3716,10 @@ public partial class MainWindow : Window
         _todayTodoTimer.Stop();
         _todayTodoTimer.Start();
     }
+
+    /// <summary>教室机 / 管理员的四卡视图里，点「需要你处理」的大字同样直达台账待办。</summary>
+    private void TxtTodayTodoValue_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => OpenMyTodos();
 
     private void RefreshTodayTodoCard()
     {

@@ -352,6 +352,17 @@ public static class BoardSyncService
     public static List<string> LastPullForce { get; private set; } = new();
 
     /// <summary>
+    /// 上一轮轮询里「发送方明确允许上课期间提醒」的强提醒文本（没有就是空表）。
+    /// <para>教室机默认上课期间静默；只有这一表非空才放行上课期间的提示卡 / 全屏。</para>
+    /// </summary>
+    public static List<string> LastPullForceDuringClass { get; private set; } = new();
+
+    /// <summary>
+    /// 上一轮轮询里「发送方要求不提醒」的条数（只静默入档，不弹提示卡）。
+    /// </summary>
+    public static int LastPullSilent { get; private set; }
+
+    /// <summary>
     /// 上一轮轮询里「发送方要求语音播报」的文本（没有就是空表）。
     /// <para>Immediate=true 表示「收到就播」（上课也播），false 表示课间才播。
     /// 与 <see cref="LastPullForce"/> 一样只在轮询线程写、由界面线程读，所以下一轮开头就清空。</para>
@@ -381,6 +392,8 @@ public static class BoardSyncService
     static (int Added, int Bad, string Report) PullCore(IEnumerable<string> classKeys)
     {
         LastPullForce = new List<string>();
+        LastPullForceDuringClass = new List<string>();
+        LastPullSilent = 0;
         LastPullVoice = new List<(string Text, bool Immediate)>();
         LastPullAutoApplied = 0;
         var keys = (classKeys ?? Array.Empty<string>()).Where(k => !string.IsNullOrWhiteSpace(k))
@@ -461,8 +474,14 @@ public static class BoardSyncService
                     // 老单没有这个字段，回退到 Summary，保证历史变更单的全屏提醒不丢字、不空白。
                     string forceText = !string.IsNullOrWhiteSpace(o.ForceText)
                         ? o.ForceText.Trim() : o.Summary;
-                    if (!string.IsNullOrWhiteSpace(forceText)) LastPullForce.Add(forceText);
+                    if (!string.IsNullOrWhiteSpace(forceText))
+                    {
+                        LastPullForce.Add(forceText);
+                        // 「上课也提醒」只放行明确勾了的单；老单这个字段为 false，照旧课间才弹。
+                        if (o.AllowDuringClass) LastPullForceDuringClass.Add(forceText);
+                    }
                 }
+                if (o.NoRemind) LastPullSilent++;
                 if (!string.IsNullOrWhiteSpace(o.VoiceText))
                     LastPullVoice.Add((o.VoiceText.Trim(), o.VoiceImmediate));
 

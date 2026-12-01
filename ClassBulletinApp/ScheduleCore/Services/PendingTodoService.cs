@@ -8,6 +8,9 @@ namespace ScheduleCore.Services;
 /// <summary>
 /// 「还有几件事等你办」的统一口径：托盘 / 悬浮课表角标、落地页分组、今日页都读这一份，避免各处各算一套数字对不上。
 /// <para>★ 数的是<b>待办</b>不是「未读」：看过了但没裁决，事还在 → 仍要算进来。已阅只用一个灰点表示。</para>
+/// <para>★ 具体管三件事：教室机的「待裁决收件」、教师机的「待核对发件」、
+/// 以及双方都要人工看的「冲突单」。撤回单、已忽略 / 已过期 / 已核对的单不算；
+/// 教师机默认只算本人发的（发件人为空的老记录仍算）。</para>
 /// <para>★ 游客模式（不写盘）无从判断真实状态，一律返回 0，角标隐藏，别显示假数字。</para>
 /// </summary>
 public static class PendingTodoService
@@ -36,7 +39,7 @@ public static class PendingTodoService
     /// 一条记录算不算待办。方向按当前身份决定：电教管理员数收件，教师 / 发布端数发件。
     /// <para>撤回单不算；已核对 / 已忽略 / 已过期 / 已撤回不算；「冲突」无论终结与否都捞回来。</para>
     /// </summary>
-    static bool IsTodo(BoardMessageRecord r, bool classroomSide)
+    public static bool IsTodo(BoardMessageRecord r, bool classroomSide)
     {
         if (r.Order.IsRevoke) return false;
         if (r.Status == BoardSyncConsts.StConflict) return true;

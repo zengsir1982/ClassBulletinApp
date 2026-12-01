@@ -43,8 +43,11 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="False">
-                        <TextBlock Text="目录（点选可筛选）" FontSize="12" Foreground="{DynamicResource MutedBrush}"
-                                   DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                        <TextBlock Text="目录（右键可管理）" FontSize="11.5"
+                                   Foreground="{DynamicResource MutedBrush}"
+                                   DockPanel.Dock="Left" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip="右键：新建子目录 / 删除 / 移动到；拖到一个目录上成为它的子目录，拖到上下边缘调整同级顺序"/>
                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
                             <Button Content="展开" Click="BtnExpandAll_Click" Padding="6,2" FontSize="11"
                                     ToolTip="一键展开所有子目录"/>

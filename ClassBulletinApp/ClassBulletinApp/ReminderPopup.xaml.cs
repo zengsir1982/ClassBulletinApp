@@ -182,7 +182,10 @@ public partial class ReminderPopup : Window, IGlassSurface
         catch { }
     }
 
-    /// <summary>把窗口摆到设置里的位置；没存过就顶部居中。</summary>
+    /// <summary>
+    /// 把窗口摆到设置里的位置；没存过就落屏幕右下角（与班级信息提示卡一致，不挡屏幕中央的课表）。
+    /// 老师手动拖过的位置（PopupLeft / PopupTop 有值）照旧尊重，不强行搬走。
+    /// </summary>
     private void PlaceBySettings(ReminderSettings? r)
     {
         try
@@ -191,9 +194,7 @@ public partial class ReminderPopup : Window, IGlassSurface
             double w = ActualWidth > 0 ? ActualWidth : BaseWidth;
             double h = ActualHeight > 0 ? ActualHeight : 90 * _scale;
 
-            double left = r?.PopupLeft is double l ? l : wa.Left + Math.Max(0, (wa.Width - w) / 2);
-            double top = r?.PopupTop is double t ? t : wa.Top + 72;
-
+            var (left, top) = DefaultOrSavedPos(r, wa, w, h);
             var rect = FloatingHelper.ClampRectDip(this, new Rect(left, top, w, h));
             Left = rect.X;
             Top = rect.Y;
@@ -282,6 +283,14 @@ public partial class ReminderPopup : Window, IGlassSurface
 
     /// <summary>诊断用：等价于点「保存」。</summary>
     internal void DiagCommit() => CommitLayout();
+
+    /// <summary>
+    /// 提醒小窗的落点口径：存过坐标就用自定义的（老机器不强行搬），
+    /// 没存过就摆右下角，与班级信息提示卡一致。实际定位与诊断断言共用这一份。
+    /// </summary>
+    internal static (double Left, double Top) DefaultOrSavedPos(ReminderSettings? r, Rect wa, double w, double h)
+        => (r?.PopupLeft is double l ? l : wa.Right - w - 18,
+            r?.PopupTop is double t ? t : wa.Bottom - h - 18);
 
     private void EndLayoutEdit()
     {

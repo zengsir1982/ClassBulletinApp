@@ -108,14 +108,19 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <DockPanel>
+                            <Button Content="去处理 ›" Tag="todo" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"
+                                    ToolTip="打开消息台账并直接选中第一条待办"/>
                             <TextBlock Text="需要你处理" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
                             <!-- DockPanel 最后一个子元素总是填满剩余空间：不写 Right 的话「正常」会紧贴标题，
                                  看上去像「需要你处理正常」一句话 -->
                             <TextBlock x:Name="TxtTodoPill" Text="正常" FontSize="12" Foreground="{DynamicResource SuccessBrush}"
-                                       DockPanel.Dock="Right" HorizontalAlignment="Right"/>
+                                       DockPanel.Dock="Right" HorizontalAlignment="Right" Margin="8,0,8,0"/>
                         </DockPanel>
                         <TextBlock x:Name="TxtTodoValue" Grid.Row="1" Text="没有待办" FontSize="20"
-                                   Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0"/>
+                                   Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0"
+                                   Cursor="Hand" MouseLeftButtonUp="TodoValue_Click"
+                                   ToolTip="点一下直接去消息台账处理（教师机：待核对的发件；教室机：待裁决的收件）"/>
                         <TextBlock x:Name="TxtTodoDetail" Grid.Row="2" Text="" FontSize="12"
                                    Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                     </Grid>
@@ -197,6 +202,7 @@
                         <ListBox x:Name="ClassWorkList" Margin="0,8,0,0" Style="{StaticResource WorkbenchList}"
                                  SelectionChanged="ClassWorkList_SelectionChanged"
                                  MouseDoubleClick="ClassWorkList_MouseDoubleClick"
+                                 ToolTip="双击某一行 = 直接看这个班的教室机当前内容"
                                  ItemTemplate="{StaticResource ClassBoardRowTemplate}"/>
                         <TextBlock x:Name="TxtClassesEmpty" Text="还没有任教班级，在「信息管理 → 任教班级」里加。"
                                    FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"
@@ -221,6 +227,8 @@
                         </DockPanel>
                         <ListBox x:Name="DutyItems" Margin="0,8,0,0" Style="{StaticResource WorkbenchList}"
                                  SelectionChanged="DutyItems_SelectionChanged"
+                                 MouseDoubleClick="DutyItems_MouseDoubleClick"
+                                 ToolTip="双击某一行 = 直接打开发布窗修改这个班的值日安排"
                                  ItemTemplate="{StaticResource ClassBoardRowTemplate}"/>
                         <TextBlock x:Name="TxtDutyEmpty" Text="今天还没有值日安排。"
                                    FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"
@@ -237,8 +245,11 @@
                             <TextBlock x:Name="TxtAgendaMeta" Text="今天 0 项" Style="{StaticResource WorkbenchMeta}"
                                        Margin="8,0,0,0"/>
                         </DockPanel>
-                        <ItemsControl x:Name="AgendaItems" Margin="0,8,0,0">
-                            <ItemsControl.ItemTemplate>
+                        <ListBox x:Name="AgendaItems" Margin="0,8,0,0" Style="{StaticResource WorkbenchList}"
+                                 PreviewMouseLeftButtonDown="AgendaItems_PreviewMouseDown"
+                                 MouseDoubleClick="AgendaItems_MouseDoubleClick"
+                                 ToolTip="双击某一项 = 直接编辑这条日程">
+                            <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <DockPanel Margin="0,0,0,5">
                                         <Rectangle Width="8" Height="8" RadiusX="4" RadiusY="4" Fill="{Binding Color}"
@@ -251,8 +262,8 @@
                                                    ToolTip="{Binding NoteTip}" ToolTipService.InitialShowDelay="350"/>
                                     </DockPanel>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
                         <TextBlock x:Name="TxtAgendaEmpty" Text="还没有自定义事项，点右上「管理日程」加一条。"
                                    FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
                     </StackPanel>
@@ -269,8 +280,39 @@
                         </DockPanel>
                         <TextBlock x:Name="TxtResourceEmpty" Text="课件、试卷存本机副本，不随包同步。"
                                    FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
-                        <ItemsControl x:Name="ResourceItems" Margin="0,8,0,0"
-                                      ItemTemplate="{StaticResource WorkbenchRowTemplate}"/>
+                        <ListBox x:Name="ResourceItems" Margin="0,8,0,0" Style="{StaticResource WorkbenchList}"
+                                 PreviewMouseLeftButtonDown="ResourceItems_PreviewMouseDown"
+                                 MouseDoubleClick="ResourceItems_MouseDoubleClick"
+                                 ContextMenuOpening="ResourceItems_ContextMenuOpening"
+                                 ToolTip="双击直接打开；右键有打开 / 打开所在文件夹 / 备注等快捷操作">
+                            <ListBox.ContextMenu>
+                                <ContextMenu Style="{StaticResource AppContextMenuStyle}">
+                                    <MenuItem Header="打开文件" Style="{StaticResource AppMenuItemStyle}"
+                                              Click="ResourceMenuOpen_Click"/>
+                                    <MenuItem Header="打开所在文件夹" Style="{StaticResource AppMenuItemStyle}"
+                                              Click="ResourceMenuFolder_Click"/>
+                                    <Separator/>
+                                    <MenuItem Header="编辑备注…" Style="{StaticResource AppMenuItemStyle}"
+                                              Click="ResourceMenuNote_Click"/>
+                                    <MenuItem Header="移动到目录…" Style="{StaticResource AppMenuItemStyle}"
+                                              Click="ResourceMenuMove_Click"/>
+                                    <MenuItem Header="在资料管理中打开" Style="{StaticResource AppMenuItemStyle}"
+                                              Click="ResourceMenuManage_Click"/>
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,0,0,5" ToolTip="{Binding SourcePath}">
+                                        <TextBlock Text="{Binding Name}" FontSize="12.5"
+                                                   Foreground="{DynamicResource BodyBrush}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding FolderKey}" FontSize="11"
+                                                   Foreground="{DynamicResource MutedBrush}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
                     </StackPanel>
                 </Border>
             </StackPanel>

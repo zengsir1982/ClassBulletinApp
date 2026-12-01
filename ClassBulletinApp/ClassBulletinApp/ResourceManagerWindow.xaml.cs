@@ -26,8 +26,13 @@ public partial class ResourceManagerWindow : Window
             + (string.IsNullOrWhiteSpace(Source.Note) ? "" : " · " + Source.Note);
     }
 
+    const string FolderFormat = "ClassBulletin.ResourceFolder";
+
     private ResourceLibrary _lib = new();
     private string? _folderPrefix;
+    private TreeViewItem? _dragFolderNode;
+    private System.Windows.Point _folderDragStart;
+    private bool _folderDragging;
 
     public ResourceManagerWindow()
     {
@@ -39,6 +44,8 @@ public partial class ResourceManagerWindow : Window
     private void Reload()
     {
         _lib = Store.LoadResourceLibrary();
+        // 老索引没有目录注册表：从资料反推一次并写回，空目录 / 拖动顺序才有地方存。
+        if (ResourceLibraryService.EnsureFolders(_lib)) Store.SaveResourceLibrary(_lib);
         TxtRootPath.Text = ResourceLibraryService.Root;
         BuildTree();
         ApplyFilter();
@@ -47,7 +54,8 @@ public partial class ResourceManagerWindow : Window
     private void BuildTree()
     {
         FolderTree.Items.Clear();
-        foreach (string key in ResourceLibraryService.FolderKeys(_lib))
+        // 用注册表顺序（含空目录、任意深度），不再只从资料键反推
+        foreach (string key in ResourceLibraryService.CollectFolderKeys(_lib))
         {
             var parts = key.Split('|');
             TreeViewItem? parent = null;
@@ -61,11 +69,211 @@ public partial class ResourceManagerWindow : Window
                     .FirstOrDefault(x => string.Equals(x.Tag?.ToString(), prefix, StringComparison.OrdinalIgnoreCase));
                 if (node == null)
                 {
-                    node = new TreeViewItem { Header = parts[i], Tag = prefix };
+                    node = new TreeViewItem { Header = parts[i], Tag = prefix, AllowDrop = true };
+                    node.PreviewMouseLeftButtonDown += FolderNode_PreviewDown;
+                    node.MouseMove += FolderNode_MouseMove;
+                    node.DragOver += FolderNode_DragOver;
+                    node.Drop += FolderNode_Drop;
+                    node.ContextMenu = BuildFolderMenu(prefix);
                     siblings.Add(node);
                 }
                 parent = node;
             }
+        }
+    }
+
+    private static string FolderName(string? key)
+    {
+        string[] seg = ResourceLibraryService.TryFolderKey(key, out var s) ? s : Array.Empty<string>();
+        return seg.Length == 0 ? "（目录）" : seg[^1];
+    }
+
+    private ContextMenu BuildFolderMenu(string key)
+    {
+        var menu = new ContextMenu();
+        if (TryFindResource("AppContextMenuStyle") is Style menuStyle) menu.Style = menuStyle;
+        Style? itemStyle = TryFindResource("AppMenuItemStyle") as Style;
+
+        void Add(string header, RoutedEventHandler handler)
+        {
+            var item = new MenuItem { Header = header };
+            if (itemStyle != null) item.Style = itemStyle;
+            item.Click += handler;
+            menu.Items.Add(item);
+        }
+        Add("新建子目录…", (_, _) => CreateFolderUnder(key));
+        Add("删除目录…", (_, _) => DeleteFolderNode(key));
+        menu.Items.Add(new Separator());
+        Add("移动到…", (_, _) => MoveFolderNode(key));
+        return menu;
+    }
+
+    private void CreateFolderUnder(string parentKey)
+    {
+        var dlg = new SimpleNameDialog("新建子目录", "", "写下这一层的目录名") { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (!ResourceLibraryService.CreateSubfolder(_lib, parentKey, dlg.EnteredName,
+                out string newKey, out string error))
+        {
+            MessageBox.Show(error, "新建子目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        Store.SaveResourceLibrary(_lib);
+        Reload();
+        SelectFolder(newKey);
+    }
+
+    private void DeleteFolderNode(string key)
+    {
+        ResourceLibraryService.CountFolderContents(_lib, key, out int files, out int children);
+        if (files > 0 || children > 0)
+        {
+            MessageBox.Show("「" + FolderName(key) + "」下面还有 " + files + " 份资料、" + children
+                + " 个子目录。请先移走它们，再删除这个目录。", "删除目录",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        var ask = MessageBox.Show("确定删除空目录「" + FolderName(key) + "」？\n只删这个目录本身，不动资料。",
+            "删除目录", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (ask != MessageBoxResult.Yes) return;
+        if (!ResourceLibraryService.DeleteFolder(_lib, key, out string error, out _, out _))
+        {
+            MessageBox.Show(error, "删除目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        Store.SaveResourceLibrary(_lib);
+        Reload();
+    }
+
+    private void MoveFolderNode(string key)
+    {
+        var keys = ResourceLibraryService.CollectFolderKeys(_lib);
+        var dlg = new ResourceFolderDialog(keys.Where(k =>
+                !string.Equals(k, key, StringComparison.OrdinalIgnoreCase)
+                && !k.StartsWith(key + "|", StringComparison.OrdinalIgnoreCase)),
+            ParentKeyOf(key), allowAnyDepth: true) { Owner = this };
+        dlg.Title = "移动目录到…";
+        if (dlg.ShowDialog() != true) return;
+        ConfirmMoveFolder(key, dlg.FolderKey);
+    }
+
+    private static string? ParentKeyOf(string key)
+    {
+        int p = key.LastIndexOf('|');
+        return p < 0 ? null : key[..p];
+    }
+
+    private void ConfirmMoveFolder(string fromKey, string toParentKey)
+    {
+        ResourceLibraryService.CountFolderContents(_lib, fromKey, out int files, out int children);
+        string what = "「" + FolderName(fromKey) + "」" + (files > 0 ? "和里面的 " + files + " 份资料" : "")
+            + (children > 0 ? "、" + children + " 个子目录" : "");
+        var ask = MessageBox.Show("把 " + what + " 移到「" + FolderName(toParentKey) + "」下面？\n"
+            + "物理副本和索引会一起搬，挪不动的资料会留在原处并列出原因。", "移动目录",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (ask != MessageBoxResult.Yes) return;
+
+        if (!ResourceLibraryService.MoveFolder(_lib, fromKey, toParentKey, out string error, out int moved))
+        {
+            MessageBox.Show(string.IsNullOrWhiteSpace(error) ? "这个目录挪不动。" : error,
+                "移动目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Reload();
+            return;
+        }
+        Store.SaveResourceLibrary(_lib);
+        Reload();
+        if (!string.IsNullOrWhiteSpace(Store.LastWriteError))
+            MessageBox.Show("目录已移动，但保存索引失败：" + Store.LastWriteError,
+                "移动目录", MessageBoxButton.OK, MessageBoxImage.Error);
+        else if (!string.IsNullOrWhiteSpace(error))
+            MessageBox.Show(error, "移动目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+        else
+            MessageBox.Show("已移动目录，跟着搬了 " + moved + " 份资料。", "移动目录",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    // ---- 目录树拖动：中间落到节点里成为子目录，上下边缘只调同级顺序 ----
+
+    private void FolderNode_PreviewDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || sender is not TreeViewItem node) return;
+        _dragFolderNode = node;
+        _folderDragStart = e.GetPosition(FolderTree);
+        _folderDragging = false;
+    }
+
+    private void FolderNode_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_dragFolderNode == null || _folderDragging) return;
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) { _dragFolderNode = null; return; }
+        var p = e.GetPosition(FolderTree);
+        if (Math.Abs(p.X - _folderDragStart.X) < 7 && Math.Abs(p.Y - _folderDragStart.Y) < 7) return;
+        _folderDragging = true;
+        try
+        {
+            string key = _dragFolderNode.Tag?.ToString() ?? "";
+            System.Windows.DragDrop.DoDragDrop(_dragFolderNode,
+                new System.Windows.DataObject(FolderFormat, key), System.Windows.DragDropEffects.Move);
+        }
+        catch { }
+        finally { _dragFolderNode = null; _folderDragging = false; }
+    }
+
+    private static bool IsSelfOrChild(string source, string target)
+        => string.Equals(source, target, StringComparison.OrdinalIgnoreCase)
+           || target.StartsWith(source + "|", StringComparison.OrdinalIgnoreCase);
+
+    private void FolderNode_DragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(FolderFormat) || sender is not TreeViewItem target) return;
+        string source = e.Data.GetData(FolderFormat)?.ToString() ?? "";
+        string targetKey = target.Tag?.ToString() ?? "";
+        if (IsSelfOrChild(source, targetKey)) { e.Effects = System.Windows.DragDropEffects.None; return; }
+        e.Effects = System.Windows.DragDropEffects.Move;
+        e.Handled = true;
+    }
+
+    private void FolderNode_Drop(object sender, System.Windows.DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(FolderFormat) || sender is not TreeViewItem target) return;
+        e.Handled = true;
+        string source = e.Data.GetData(FolderFormat)?.ToString() ?? "";
+        string targetKey = target.Tag?.ToString() ?? "";
+        if (IsSelfOrChild(source, targetKey)) return;
+
+        double y = e.GetPosition(target).Y;
+        double h = Math.Max(1, target.ActualHeight);
+        if (y < h * 0.25 || y > h * 0.75)
+        {
+            // 同级排序：只改注册表顺序，不弹确认、不碰磁盘
+            var list = ResourceLibraryService.ReorderFolderKeys(
+                ResourceLibraryService.CollectFolderKeys(_lib), source, targetKey, y > h * 0.75);
+            if (list.SequenceEqual(_lib.Folders ?? new List<string>(), StringComparer.OrdinalIgnoreCase)) return;
+            _lib.Folders = list;
+            _lib.UpdatedAt = DateTime.Now;
+            Store.SaveResourceLibrary(_lib);
+            string keep = _folderPrefix ?? "";
+            Reload();
+            if (keep.Length > 0) SelectFolder(keep);
+            return;
+        }
+        ConfirmMoveFolder(source, targetKey);
+    }
+
+    private void SelectFolder(string key)
+    {
+        foreach (var node in AllTreeItems(FolderTree.Items))
+        {
+            if (!string.Equals(node.Tag?.ToString(), key, StringComparison.OrdinalIgnoreCase)) continue;
+            var parents = new List<TreeViewItem>();
+            DependencyObject? p = node;
+            while ((p = System.Windows.Media.VisualTreeHelper.GetParent(p) as DependencyObject
+                        ?? (p as FrameworkElement)?.Parent) != null)
+                if (p is TreeViewItem up) parents.Add(up);
+            foreach (var up in parents) up.IsExpanded = true;
+            node.IsSelected = true;
+            node.BringIntoView();
+            return;
         }
     }
 

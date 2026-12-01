@@ -15,7 +15,7 @@ public class ResourceItem
     public string RelativePath { get; set; } = "";
     public string Ext { get; set; } = "";
     public long SizeBytes { get; set; }
-    /// <summary>目录键：学科|年级|学期|单元（单元可空）。</summary>
+    /// <summary>目录键：学科|年级|学期[|单元][|更深层子目录]，层级不再限死四层。</summary>
     public string FolderKey { get; set; } = "";
     public List<string> Tags { get; set; } = new();
     public string Note { get; set; } = "";
@@ -30,5 +30,12 @@ public class ResourceItem
 public class ResourceLibrary
 {
     public List<ResourceItem> Items { get; set; } = new();
+
+    /// <summary>
+    /// 目录注册表：保存完整目录键与同级先后次序。空目录也要能建、能拖、能记住位置，
+    /// 所以不能只靠 Items 里的 FolderKey 反推；老索引没有这个字段，读取时会自动补齐。
+    /// </summary>
+    public List<string> Folders { get; set; } = new();
+
     public DateTime UpdatedAt { get; set; }
 }

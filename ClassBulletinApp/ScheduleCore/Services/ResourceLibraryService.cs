@@ -229,13 +229,19 @@ public static class ResourceLibraryService
         catch { /* 清理失败无关紧要 */ }
     }
 
-    /// <summary>目录键 → 安全路径段。单元允许空；任何 ".." / 路径符 / 非法字符一律拒绝。</summary>
-    public static bool TryFolderSegments(string? folderKey, out string[] segments)
+    /// <summary>目录层级上限。够老师用到「学科|年级|学期|单元|章节|专题…」，又不会让手输的坏键无限长。</summary>
+    public const int MaxFolderDepth = 16;
+
+    /// <summary>
+    /// 目录键（1 层以上）→ 安全路径段。任何 ".." / 路径符 / 非法字符一律拒绝。
+    /// <para>1～2 层只是结构目录，不能放文件；第 3 层起才是可导入的完整目录。</para>
+    /// </summary>
+    public static bool TryFolderKey(string? folderKey, out string[] segments)
     {
         segments = Array.Empty<string>();
         if (string.IsNullOrWhiteSpace(folderKey)) return false;
         var parts = folderKey.Split('|');
-        if (parts.Length < 3 || parts.Length > 4) return false;
+        if (parts.Length < 1 || parts.Length > MaxFolderDepth) return false;
         var list = new List<string>();
         foreach (var raw in parts)
         {
@@ -244,14 +250,18 @@ public static class ResourceLibraryService
             if (s == "." || s == ".." || s.IndexOfAny(Invalid) >= 0) return false;
             list.Add(s);
         }
-        if (list.Count < 3) return false;
+        if (list.Count < 1 || list.Count > MaxFolderDepth) return false;
         segments = list.ToArray();
         return true;
     }
 
+    /// <summary>能放文件的完整目录：至少有三级。老格式（3/4 级）照旧，更深的子目录也支持。</summary>
+    public static bool TryFolderSegments(string? folderKey, out string[] segments)
+        => TryFolderKey(folderKey, out segments) && segments.Length >= 3;
+
     public static string FolderPath(string folderKey)
     {
-        if (!TryFolderSegments(folderKey, out var seg)) return "";
+        if (!TryFolderKey(folderKey, out var seg)) return "";
         return Path.Combine(new[] { Root }.Concat(seg).ToArray());
     }
 
@@ -433,12 +443,281 @@ public static class ResourceLibraryService
         };
     }
 
-    /// <summary>所有目录键（从索引反推），供目录树使用。</summary>
+    // ---------------- 目录树：注册表 / 新建 / 删除 / 移动 / 排序 ----------------
+
+    /// <summary>
+    /// 目录全集：注册表在前的顺序 + 从资料索引补出来的祖先目录。
+    /// <para>★ 必须先补祖先：老索引只有「学科|年级|学期|单元」，没有单独的中间节点记录，
+    /// 不补齐的话目录树会缺层，右键也就没法在「学科 / 年级」那两级建子目录。</para>
+    /// </summary>
+    public static List<string> CollectFolderKeys(ResourceLibrary lib)
+    {
+        var list = new List<string>();
+        void Add(string? key)
+        {
+            if (!TryFolderKey(key, out var seg)) return;
+            for (int n = 1; n <= seg.Length; n++)
+            {
+                string prefix = string.Join("|", seg.Take(n));
+                if (!list.Any(x => string.Equals(x, prefix, StringComparison.OrdinalIgnoreCase))) list.Add(prefix);
+            }
+        }
+        foreach (var key in lib.Folders ?? new List<string>()) Add(key);
+        foreach (var it in lib.Items ?? new List<ResourceItem>()) Add(it.FolderKey);
+        return list;
+    }
+
+    /// <summary>把从索引反推出来的目录也写回注册表，老索引升级后就能记住顺序。</summary>
+    public static bool EnsureFolders(ResourceLibrary lib)
+    {
+        lib.Folders ??= new List<string>();
+        var all = CollectFolderKeys(lib);
+        if (all.SequenceEqual(lib.Folders, StringComparer.OrdinalIgnoreCase)) return false;
+        lib.Folders = all;
+        lib.UpdatedAt = DateTime.Now;
+        return true;
+    }
+
+    /// <summary>可放文件的完整目录键（>=3 层），按注册表顺序；供导入 / 移动对话框使用。</summary>
     public static List<string> FolderKeys(ResourceLibrary lib)
-        => (lib.Items ?? new List<ResourceItem>())
-           .Where(x => !string.IsNullOrWhiteSpace(x.FolderKey))
-           .Select(x => x.FolderKey).Distinct(StringComparer.OrdinalIgnoreCase)
-           .OrderBy(x => x, StringComparer.Ordinal).ToList();
+        => CollectFolderKeys(lib).Where(k => TryFolderSegments(k, out _)).ToList();
+
+    /// <summary>在指定目录下新建一层子目录，同时把空目录建在磁盘上（下次打开还在）。</summary>
+    public static bool CreateSubfolder(ResourceLibrary lib, string? parentKey, string? name,
+        out string newKey, out string error)
+    {
+        newKey = "";
+        error = "";
+        if (!TryFolderKey(parentKey, out var parent))
+        {
+            error = "父目录无效。";
+            return false;
+        }
+        string child = (name ?? "").Trim();
+        if (child.Length == 0) { error = "请填写子目录名。"; return false; }
+        newKey = string.Join("|", parent) + "|" + child;
+        if (!TryFolderKey(newKey, out _))
+        {
+            error = "目录名不能含 \\ / : * ? \" < > |，也不能是 . 或 ..";
+            return false;
+        }
+        string candidate = newKey;
+        if (CollectFolderKeys(lib).Any(x => string.Equals(x, candidate, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = "这层已经有同名目录了。";
+            return false;
+        }
+        try { Directory.CreateDirectory(FolderPath(newKey)); }
+        catch (Exception ex) { error = "建目录失败：" + ex.Message; return false; }
+
+        lib.Folders ??= new List<string>();
+        lib.Folders.Add(newKey);
+        lib.UpdatedAt = DateTime.Now;
+        return true;
+    }
+
+    /// <summary>删目录前先看里面有多少东西：UI 拿它写提示、决定要不要拦下来。</summary>
+    public static void CountFolderContents(ResourceLibrary lib, string? key, out int fileCount, out int childCount)
+    {
+        fileCount = 0;
+        childCount = 0;
+        if (!TryFolderKey(key, out var seg)) return;
+        string full = string.Join("|", seg);
+        string prefix = full + "|";
+        fileCount = (lib.Items ?? new List<ResourceItem>()).Count(x =>
+            string.Equals(x.FolderKey, full, StringComparison.OrdinalIgnoreCase)
+            || (x.FolderKey ?? "").StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        childCount = CollectFolderKeys(lib).Count(x => x.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>目录里还有资料 / 子目录时一律拒绝删除，先把东西搬走再来删。</summary>
+    public static bool DeleteFolder(ResourceLibrary lib, string? key, out string error,
+        out int fileCount, out int childCount)
+    {
+        error = "";
+        if (!TryFolderKey(key, out var seg))
+        {
+            fileCount = 0;
+            childCount = 0;
+            error = "目录无效。";
+            return false;
+        }
+        string full = string.Join("|", seg);
+        CountFolderContents(lib, full, out fileCount, out childCount);
+        if (fileCount > 0 || childCount > 0)
+        {
+            error = "目录里还有 " + fileCount + " 份资料、" + childCount + " 个子目录，请先移走再删除。";
+            return false;
+        }
+        string path = FolderPath(full);
+        if (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any())
+        {
+            error = "磁盘上这个目录里还有别的文件，为了避免误删，请自己先检查一下。";
+            return false;
+        }
+        try { if (Directory.Exists(path)) Directory.Delete(path); }
+        catch (Exception ex) { error = "删除目录失败：" + ex.Message; return false; }
+
+        lib.Folders?.RemoveAll(x => string.Equals(x, full, StringComparison.OrdinalIgnoreCase));
+        lib.UpdatedAt = DateTime.Now;
+        return true;
+    }
+
+    /// <summary>
+    /// 把整个子目录（含其下所有层）搬到另一个父目录下：物理副本、索引键、相对路径一起改。
+    /// <para>不能搬进自己 / 自己的子孙里，目标下也不能已有同名目录 —— 这两条是防误操作的关键。</para>
+    /// </summary>
+    public static bool MoveFolder(ResourceLibrary lib, string? fromKey, string? toParentKey,
+        out string error, out int movedFiles)
+    {
+        error = "";
+        movedFiles = 0;
+        if (!TryFolderKey(fromKey, out var fromSeg) || !TryFolderKey(toParentKey, out var parentSeg))
+        {
+            error = "源目录或目标目录无效。";
+            return false;
+        }
+        string from = string.Join("|", fromSeg);
+        string last = fromSeg[^1];
+        string to = string.Join("|", parentSeg) + "|" + last;
+        if (!TryFolderKey(to, out var toSeg))
+        {
+            error = "移动后层级太深或目录名不合法。";
+            return false;
+        }
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "目录已经在那里了。";
+            return false;
+        }
+        if (to.StartsWith(from + "|", StringComparison.OrdinalIgnoreCase))
+        {
+            error = "不能把目录移到它自己的子目录里。";
+            return false;
+        }
+        if (CollectFolderKeys(lib).Any(x => string.Equals(x, to, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = "目标父目录下已经有同名目录；请先改名或换一个父目录。";
+            return false;
+        }
+
+        string fromPrefix = from + "|";
+        var affected = (lib.Items ?? new List<ResourceItem>()).Where(x =>
+            string.Equals(x.FolderKey, from, StringComparison.OrdinalIgnoreCase)
+            || (x.FolderKey ?? "").StartsWith(fromPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        var failures = new List<string>();
+
+        foreach (var it in affected)
+        {
+            string src = FullPath(it);
+            if (src.Length == 0 || !File.Exists(src)) { failures.Add(it.Name + "：副本不存在，索引先没动"); continue; }
+            if (!TryFolderSegments(it.FolderKey, out var oldSeg) || oldSeg.Length < fromSeg.Length)
+            { failures.Add(it.Name + "：目录键对不上"); continue; }
+
+            string[] newSeg = toSeg.Concat(oldSeg.Skip(fromSeg.Length)).ToArray();
+            string dir = Path.Combine(new[] { Root }.Concat(newSeg).ToArray());
+            string newFolderKey = string.Join("|", newSeg);
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string target = Path.Combine(dir, Path.GetFileName(src));
+                int n = 1;
+                while (File.Exists(target))
+                {
+                    string stem = Path.GetFileNameWithoutExtension(it.Name);
+                    target = Path.Combine(dir, stem + " (" + n++ + ")" + Path.GetExtension(it.Name));
+                }
+                MoveFile(src, target);
+                it.Name = Path.GetFileName(target);
+                it.FolderKey = newFolderKey;
+                it.RelativePath = string.Join("/", newSeg) + "/" + it.Name;
+                movedFiles++;
+            }
+            catch (Exception ex) { failures.Add(it.Name + "：" + ex.Message); }
+        }
+
+        // 空目录（注册表里的子节点）也要跟着搬家：先建新目录，再重写注册表，最后清掉搬空的旧目录。
+        var newFolders = new List<string>();
+        foreach (var key in lib.Folders ?? new List<string>())
+        {
+            string next = key;
+            if (string.Equals(key, from, StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith(fromPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string suffix = key.Length > from.Length ? key.Substring(from.Length).TrimStart('|') : "";
+                next = suffix.Length == 0 ? to : to + "|" + suffix;
+                if (TryFolderKey(next, out _)) Directory.CreateDirectory(FolderPath(next));
+            }
+            if (!newFolders.Any(x => string.Equals(x, next, StringComparison.OrdinalIgnoreCase))) newFolders.Add(next);
+        }
+        lib.Folders = newFolders;
+        TryDeleteOldTree(from);
+
+        lib.UpdatedAt = DateTime.Now;
+        if (failures.Count > 0)
+            error = "已搬 " + movedFiles + " 份，有 " + failures.Count + " 份没搬成：" + string.Join("；", failures.Take(3));
+        return failures.Count == 0 || movedFiles > 0;
+    }
+
+    private static void TryDeleteIfEmpty(string path)
+    {
+        try { if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any()) Directory.Delete(path); }
+        catch { }
+    }
+
+    /// <summary>从最深一层往上删这次搬空的旧目录，删不掉就留着（不影响索引）。</summary>
+    private static void TryDeleteOldTree(string folderKey)
+    {
+        if (!TryFolderKey(folderKey, out var seg)) return;
+        string path = FolderPath(folderKey);
+        try
+        {
+            if (Directory.Exists(path))
+                foreach (var dir in Directory.EnumerateDirectories(path, "*", SearchOption.AllDirectories)
+                             .OrderByDescending(x => x.Length))
+                    TryDeleteIfEmpty(dir);
+            TryDeleteIfEmpty(path);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 同级拖动排序：把移动节点连同它的整棵子树搬到目标前 / 后。
+    /// <para>跨父级的拖动由 <see cref="MoveFolder"/> 负责，这里只改顺序、不碰磁盘。</para>
+    /// </summary>
+    public static List<string> ReorderFolderKeys(IEnumerable<string>? keys, string movingKey, string? targetKey, bool after)
+    {
+        var list = (keys ?? Array.Empty<string>()).ToList();
+        if (!TryFolderKey(movingKey, out var mv)) return list;
+        string moving = string.Join("|", mv);
+        if (!list.Any(x => string.Equals(x, moving, StringComparison.OrdinalIgnoreCase))) return list;
+
+        string? target = null;
+        if (targetKey != null && TryFolderKey(targetKey, out var tv))
+            target = string.Join("|", tv);
+
+        static string? ParentOf(string key)
+        {
+            int p = key.LastIndexOf('|');
+            return p < 0 ? null : key[..p];
+        }
+        string? movingParent = ParentOf(moving);
+        if (target != null && !string.Equals(ParentOf(target), movingParent, StringComparison.OrdinalIgnoreCase))
+            return list;   // 不是同级，交给 MoveFolder
+
+        var subtree = list.Where(x => string.Equals(x, moving, StringComparison.OrdinalIgnoreCase)
+            || x.StartsWith(moving + "|", StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var key in subtree) list.RemoveAll(x => string.Equals(x, key, StringComparison.OrdinalIgnoreCase));
+
+        if (target == null) list.AddRange(subtree);
+        else
+        {
+            int idx = list.FindIndex(x => string.Equals(x, target, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) idx = list.Count;
+            list.InsertRange(after ? idx + 1 : idx, subtree);
+        }
+        return list;
+    }
 
     public static void Open(ResourceItem item)
     {

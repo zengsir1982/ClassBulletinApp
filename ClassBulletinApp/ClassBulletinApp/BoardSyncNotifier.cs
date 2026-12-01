@@ -135,11 +135,13 @@ public static class BoardSyncNotifier
                 {
                     var (added, _, _) = BoardSyncService.Pull(BoardSyncService.SubscribedClasses());
                     var forces = BoardSyncService.LastPullForce.ToList();   // 后台线程上取快照
+                    var forcesClass = BoardSyncService.LastPullForceDuringClass.ToList();
+                    int silent = BoardSyncService.LastPullSilent;
                     var voices = BoardSyncService.LastPullVoice.ToList();
                     int autoApplied = BoardSyncService.LastPullAutoApplied;
                     // ★ 即使没有新消息也要回到 UI 线程：上课时间排队的那几句语音，
                     //   要靠「下课后的第一轮轮询」念出来（added=0 时同样要跑 OnPulled）。
-                    Dispatch(() => OnPulled(added, forces, voices, autoApplied));
+                    Dispatch(() => OnPulled(added, forces, voices, autoApplied, forcesClass, silent));
                 }
                 catch (Exception ex)
                 {
@@ -168,7 +170,8 @@ public static class BoardSyncNotifier
     /// <para>语音与弹窗是两条独立的路：教室机可能关掉了弹提示卡，但仍希望把通知念出来。</para>
     /// </summary>
     static void OnPulled(int added, List<string> forces,
-                         List<(string Text, bool Immediate)> voices, int autoApplied = 0)
+                         List<(string Text, bool Immediate)> voices, int autoApplied = 0,
+                         List<string>? forcesDuringClass = null, int silent = 0)
     {
         try
         {
@@ -215,17 +218,25 @@ public static class BoardSyncNotifier
             // ② 弹窗（可整体关闭；教师机不弹）
             if (!s.BoardSyncPopupDuringBreak) return;
             if (!UserSession.IsStudent) return;
-            if (inClass) return;
 
-            // 发送方要求「强提醒」→ 先整屏大字提示一次（比右下角小卡片显眼得多）
-            if (forces.Count > 0 && s.BoardSyncFullScreenReminder) ShowFullScreen(forces, s);
+            // 上课期间默认静默；只有发送方明确勾了「上课也提醒」的强提醒才放行。
+            // 老单没有这个标记 → forcesClass 为空 → 行为和原来完全一样。
+            var allow = forcesDuringClass ?? new List<string>();
+            bool duringClassAlert = inClass && allow.Count > 0;
+            if (inClass && !duringClassAlert) return;
 
-            // 右下角合并卡片照旧：告诉管理员「有几条待确认」并给入口
-            if (_popup != null && _popup.IsVisible) { _popup.Bump(added, autoApplied); return; }
-            if (added <= 0) return;
+            // 发送方要求「强提醒」→ 先整屏大字提示一次（比右下角小卡片显眼得多）。
+            // 上课期间只显示明确放行的那几条，别把课间排队的单一起端上课堂。
+            var shownForces = inClass ? allow : forces;
+            if (shownForces.Count > 0 && s.BoardSyncFullScreenReminder) ShowFullScreen(shownForces, s);
+
+            // 「不提醒」的单只静默入档，不进右下角合并卡片；剩下的待确认条数照旧。
+            int visibleAdded = Math.Max(0, added - Math.Max(0, silent));
+            if (visibleAdded <= 0 && autoApplied <= 0) return;
+            if (_popup != null && _popup.IsVisible) { _popup.Bump(visibleAdded, autoApplied); return; }
             _popup = new BoardSyncPopup();
             _popup.Closed += (_, _) => _popup = null;
-            _popup.Bump(added, autoApplied);
+            _popup.Bump(visibleAdded, autoApplied);
             _popup.Show();          // 非模态，不会像 ShowDialog 那样禁用其它顶层窗口
         }
         catch (Exception ex)
@@ -337,7 +348,7 @@ public class BoardSyncPopup : Window
         int pending = Math.Max(0, _count - _autoCount);
         _text.Text = pending > 0
             ? $"共有 {pending} 条来自教师机的变更单待确认。\n" +
-              "上课期间已静默入档；请由电教管理员在课间逐条选择「增加 / 替换 / 忽略」。"
+              "请由电教管理员逐条选择「增加 / 替换 / 忽略」。"
             : $"收到 {_autoCount} 条通知，教室机已按发送方指定自动增加（无需确认）。\n" +
               "内容已落地，可在「消息台账 / 回执」里核对或撤回。";
         if (pending > 0 && _autoCount > 0)

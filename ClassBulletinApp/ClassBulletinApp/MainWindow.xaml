@@ -1520,7 +1520,9 @@
                                             </Border>
                                         </DockPanel>
                                         <StackPanel Grid.Row="1" Margin="0,13,0,0">
-                                            <TextBlock x:Name="TxtTodayTodoValue" Text="没有待办" Style="{StaticResource TodayCardValue}"/>
+                                            <TextBlock x:Name="TxtTodayTodoValue" Text="没有待办" Style="{StaticResource TodayCardValue}"
+                                                       Cursor="Hand" MouseLeftButtonUp="TxtTodayTodoValue_MouseLeftButtonUp"
+                                                       ToolTip="点一下直接去消息台账处理待办"/>
                                             <TextBlock x:Name="TxtTodayTodoDetail" Text="" Style="{StaticResource TodayCardMeta}" Margin="0,7,0,0"/>
                                         </StackPanel>
                                         <!-- r166：每卡只留一个按钮，次要动作降为文字链，视线不再被两个同权重按钮撕开

@@ -57,7 +57,8 @@ public sealed class WorkbenchModel
     public string LedgerText { get; set; } = "";
 
     public List<AgendaEntry> Agenda { get; set; } = new();
-    public List<string> RecentResources { get; set; } = new();
+    /// <summary>资料卡最近文件：带 Id，双击 / 右键菜单才能定位到索引里的那一条。</summary>
+    public List<ResourceItem> RecentResources { get; set; } = new();
     public int ResourceCount { get; set; }
 
     public IReadOnlyDictionary<string, bool> Modules { get; set; } =
@@ -177,7 +178,11 @@ public partial class WorkbenchView : UserControl
         AgendaItems.Visibility = m.Agenda.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         var files = m.RecentResources.Take(3).ToList();
+        string keepRes = (ResourceItems.SelectedItem as ResourceItem)?.Id ?? _resourceId;
         ResourceItems.ItemsSource = files;
+        _resourceId = files.FirstOrDefault(x => string.Equals(x.Id, keepRes, StringComparison.Ordinal))?.Id ?? "";
+        if (_resourceId.Length > 0)
+            ResourceItems.SelectedItem = files.FirstOrDefault(x => string.Equals(x.Id, _resourceId, StringComparison.Ordinal));
         TxtResourceMeta.Text = "本机 " + m.ResourceCount + " 份";
         TxtResourceEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ResourceItems.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -625,6 +630,26 @@ public partial class WorkbenchView : UserControl
     internal int DiagVisibleColumns
         => (_colAOn ? 1 : 0) + (_colBOn ? 1 : 0) + (_colCOn ? 1 : 0);
 
+    /// <summary>诊断用：走与真实双击同一条路径，验「双击取到 Id」这件事本身。</summary>
+    internal string DiagAgendaDoubleClick(int index)
+    {
+        if (index < 0 || index >= AgendaItems.Items.Count) return "";
+        var row = AgendaItems.Items[index] as AgendaEntry;
+        if (row == null) return "";
+        // 造一个带着那一行 DataContext 的命中元素，走的和真实双击完全同一个入口
+        var hit = new TextBlock { DataContext = row };
+        if (!TryEditAgenda(hit)) return "";
+        return TakeAgendaEditId();
+    }
+
+    internal string DiagResourceDoubleClick(int index)
+    {
+        if (index < 0 || index >= ResourceItems.Items.Count) return "";
+        var row = ResourceItems.Items[index] as ResourceItem;
+        if (row == null || !TryOpenResource(new TextBlock { DataContext = row })) return "";
+        return _resourceId;
+    }
+
     /// <summary>顶部倒计时横幅：一条最近的事件 + 大号剩余天数。</summary>
     private void ApplyCountdown(WorkspaceCards.CountdownLead? lead)
     {
@@ -656,6 +681,129 @@ public partial class WorkbenchView : UserControl
         if (SelectedClassKey.Length == 0) return;
         ActionRequested?.Invoke(this, "snapshot");
     }
+
+    /// <summary>双击值日行 = 直接打开发布窗改这个班的值日（不挑班、不预选错班）。</summary>
+    private void DutyItems_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        string ck = SelectedDutyClassKey;
+        if (ck.Length == 0) return;
+        ActionRequested?.Invoke(this, "dutyedit");
+    }
+
+    /// <summary>
+    /// 日程双击：走 Preview 而不是 MouseDoubleClick —— ListBoxItem 会先处理按下，
+    /// 卡片本身又挂了拖动捕获；在 Preview 里按 ClickCount 判一次最稳，拿命中的行自己的 DataContext，
+    /// 不依赖 SelectedItem 是否已经被列表设好。
+    /// </summary>
+    private void AgendaItems_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || e.ClickCount < 2) return;
+        if (TryEditAgenda(e.OriginalSource as DependencyObject)) e.Handled = true;  // 别让卡片拖动手势接走
+    }
+
+    /// <summary>双击命中的那一行 → 记住 Id 并转发编辑动作。诊断也从这里进，保证验的是真路径。</summary>
+    private long _agendaHandledTick, _resourceHandledTick;
+
+    private bool TryEditAgenda(DependencyObject? node)
+    {
+        if (DataContextOf(node) is not AgendaEntry row) return false;
+        if (string.IsNullOrWhiteSpace(row.ItemId)) return false;
+        AgendaItems.SelectedItem = row;
+        _agendaEditId = row.ItemId;
+        _agendaHandledTick = Environment.TickCount64;
+        ActionRequested?.Invoke(this, "agendaedit");
+        return true;
+    }
+
+    /// <summary>兜底：某些主题 / 触摸笔下 MouseDoubleClick 仍能收到，这时照同一口径处理。</summary>
+    private void AgendaItems_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        // Preview 刚处理过就别再开一次编辑窗（有的主题仍会补发 MouseDoubleClick）
+        if (Environment.TickCount64 - _agendaHandledTick < 600) return;
+        if (AgendaItems.SelectedItem is not AgendaEntry row) return;
+        if (string.IsNullOrWhiteSpace(row.ItemId)) return;
+        _agendaEditId = row.ItemId;
+        ActionRequested?.Invoke(this, "agendaedit");
+    }
+
+    /// <summary>沿着视觉 / 逻辑树往上找最近的数据项，命中 TextBlock / Run 也能拿到那一行。</summary>
+    private static object? DataContextOf(DependencyObject? node)
+    {
+        while (node != null)
+        {
+            if (node is FrameworkElement fe && fe.DataContext != null) return fe.DataContext;
+            if (node is System.Windows.FrameworkContentElement fce && fce.DataContext != null) return fce.DataContext;
+            node = ParentOf(node);
+        }
+        return null;
+    }
+
+    private void TodoValue_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => ActionRequested?.Invoke(this, "todo");
+
+    // ---- 资料卡：双击打开 + 右键快捷操作 ----
+
+    private void ResourceItems_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || e.ClickCount < 2) return;
+        if (TryOpenResource(e.OriginalSource as DependencyObject)) e.Handled = true;
+    }
+
+    private bool TryOpenResource(DependencyObject? node)
+    {
+        if (DataContextOf(node) is not ResourceItem row) return false;
+        ResourceItems.SelectedItem = row;
+        _resourceId = row.Id;
+        _resourceHandledTick = Environment.TickCount64;
+        ActionRequested?.Invoke(this, "resourceopen|" + row.Id);
+        return true;
+    }
+
+    private void ResourceItems_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (Environment.TickCount64 - _resourceHandledTick < 600) return;
+        var row = ResourceItems.SelectedItem as ResourceItem;
+        if (row == null) return;
+        _resourceId = row.Id;
+        ActionRequested?.Invoke(this, "resourceopen|" + row.Id);
+    }
+
+    private void ResourceItems_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var item = ItemsControl.ContainerFromElement(ResourceItems, (DependencyObject)e.OriginalSource) as ListBoxItem;
+        if (item == null || item.DataContext is not ResourceItem row) { e.Handled = true; return; }
+        ResourceItems.SelectedItem = row;
+        _resourceId = row.Id;
+    }
+
+    private void ResourceMenuOpen_Click(object sender, RoutedEventArgs e) => ResourceAction("resourceopen");
+
+    private void ResourceMenuFolder_Click(object sender, RoutedEventArgs e) => ResourceAction("resourcefolder");
+
+    private void ResourceMenuNote_Click(object sender, RoutedEventArgs e) => ResourceAction("resourcenote");
+
+    private void ResourceMenuMove_Click(object sender, RoutedEventArgs e) => ResourceAction("resourcemove");
+
+    private void ResourceMenuManage_Click(object sender, RoutedEventArgs e)
+        => ActionRequested?.Invoke(this, "resources");
+
+    private void ResourceAction(string op)
+    {
+        string id = (ResourceItems.SelectedItem as ResourceItem)?.Id ?? _resourceId;
+        if (id.Length == 0) return;
+        ActionRequested?.Invoke(this, op + "|" + id);
+    }
+
+    private string _resourceId = "";
+
+    /// <summary>待编辑的日程 Id（由 MainWindow 取走；一次性，取完即清）。</summary>
+    public string TakeAgendaEditId()
+    {
+        string id = _agendaEditId ?? "";
+        _agendaEditId = null;
+        return id;
+    }
+    private string? _agendaEditId;
 
     private WorkbenchColumns _columns = new();
 

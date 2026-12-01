@@ -147,12 +147,23 @@ public class BoardSendWindow : Window
     // 「替换」沿用被覆盖条目的样式，「新增」用出厂的特大 + 默认墨色。
     // BoardChangeOrder.Styles 字段仍保留，只为兼容历史消息与老版教室机。
 
-    readonly Wpf.CheckBox _force = new()
+    /// <summary>
+    /// 大屏提醒档位：0 = 不勾（只入档，跟语音提醒一样由勾选框决定开不开）；
+    /// 勾上之后再由时机下拉选「课间提醒（默认）」或「上课也提醒（需二次确认）」。
+    /// </summary>
+    enum RemindMode { None = 0, Break = 1, DuringClass = 2 }
+
+    /// <summary>大屏提醒总开关。默认不勾 —— 跟「语音提醒」同一个交互方案，先看勾没勾再看时机。</summary>
+    readonly Wpf.CheckBox _forceCheck = new()
     {
-        Content = "课间全屏提醒",
+        Content = "大屏提醒",
         FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-        ToolTip = "勾上后教室机会在课间 / 放学后用整屏大字提示一次；上课时间绝不打断课堂。" +
-                  "全屏内容自动取本次发送的标题与完整正文，不用另填"
+        ToolTip = "勾上后教室机收到会弹提示卡并在大屏显示；不勾只入档，不打扰课堂"
+    };
+    readonly Wpf.ComboBox _force = new()
+    {
+        Width = 168, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+        ToolTip = "课间提醒（默认）＝下课才弹；上课也提醒＝上课期间也弹，会打断课堂，仅特殊情况使用（选中时需二次确认）"
     };
     // 语音提醒：把这条信息在教室里念一遍（讲台离得远、学生未必看得到小卡片）。
     // 通知默认勾上；时机默认「课间播」，最急的可以改成「收到就播」。
@@ -234,7 +245,34 @@ public class BoardSendWindow : Window
     internal Wpf.Button AddClassButton => _addClass;
     /// <summary>诊断用：提醒那一行（r169 起是 Grid，不是 StackPanel —— 按 Panel 取 Children 才不挑容器）。</summary>
     internal Wpf.Panel? ReminderRow => _reminderRow;
-    internal Wpf.CheckBox ForceBox => _force;
+    internal Wpf.ComboBox ForceBox => _force;
+    internal Wpf.CheckBox ForceCheck => _forceCheck;
+    /// <summary>诊断用：提醒时机下拉的当前档位（0 课间 / 1 上课也提醒）。</summary>
+    internal int RemindWhenIndex => _force.SelectedIndex;
+    /// <summary>诊断用：合并档位（0 不提醒 / 1 课间 / 2 上课也提醒）。</summary>
+    internal int RemindModeIndex => _forceCheck.IsChecked == true ? (int)RemindModeOf(_force.SelectedItem) : 0;
+    /// <summary>诊断用：不弹二次确认地设置勾选 + 时机（截图造景用）。</summary>
+    internal void DiagSetRemind(bool on, int whenIndex)
+    {
+        bool guard = _opSync;
+        _opSync = true;
+        try
+        {
+            _forceCheck.IsChecked = on;
+            if (whenIndex >= 0 && whenIndex < _force.Items.Count) _force.SelectedIndex = whenIndex;
+        }
+        finally { _opSync = guard; }
+    }
+    /// <summary>诊断用：把当前输入组装成变更单（不弹窗、不关闭）。</summary>
+    internal void DiagConfirm() => Confirm();
+
+    /// <summary>提醒档位 → 变更单三个标记的纯映射（Confirm 与诊断断言共用同一份口径）。</summary>
+    internal static (bool Force, bool Silent, bool DuringClass) RemindFlags(int modeIndex) => modeIndex switch
+    {
+        0 => (false, true, false),   // 不提醒
+        2 => (true, false, true),    // 上课也提醒
+        _ => (true, false, false)    // 课间提醒（默认 / 兼容老单）
+    };
     internal Wpf.CheckBox VoiceBox => _voice;
     internal bool WeekPanelVisible => _weekPanel.Visibility == Visibility.Visible;
     internal bool AutoRowVisible => _autoRow.Visibility == Visibility.Visible;
@@ -602,7 +640,51 @@ public class BoardSendWindow : Window
 
     // ---------------- 语音提醒 ----------------
 
-    /// <summary>语音提醒控件初始化：时机下拉、勾选联动、默认文案。</summary>
+    /// <summary>大屏提醒控件初始化：勾选框 + 两项时机下拉，默认不勾、勾上后默认课间。</summary>
+    void InitRemindMode()
+    {
+        foreach (var (text, mode) in new[]
+                 {
+                     ("课间提醒（默认）", RemindMode.Break),
+                     ("上课也提醒（特殊情况）", RemindMode.DuringClass)
+                 })
+            _force.Items.Add(new Wpf.ComboBoxItem { Content = text, Tag = mode });
+        _force.SelectedIndex = 0;
+        _forceCheck.IsChecked = false;
+
+        // 取消勾选就把时机复位到课间：下次再勾不会突然变成「上课也提醒」。
+        _forceCheck.Unchecked += (_, _) =>
+        {
+            if (_opSync) return;
+            bool guard = _opSync;
+            _opSync = true;
+            try { _force.SelectedIndex = 0; }
+            finally { _opSync = guard; }
+        };
+
+        _force.SelectionChanged += (_, e) =>
+        {
+            if (_opSync || _forceCheck.IsChecked != true) return;
+            if (RemindModeOf(_force.SelectedItem) != RemindMode.DuringClass) return;
+            // 上课期间弹窗会打断课堂：必须让发布老师当面确认一次，误点不算数。
+            var yes = MessageBox.Show(
+                "「上课也提醒」会在上课期间打断课堂弹提示卡和全屏大字。\n" +
+                "请只在真正紧急、需要全班当场知道的特殊情况使用。确定要这样发吗？",
+                "上课期间提醒 · 二次确认", MessageBoxButton.YesNo,
+                MessageBoxImage.Warning, MessageBoxResult.No);
+            if (yes == MessageBoxResult.Yes) return;
+
+            // 取消：退回「课间提醒」。用标记包住，别让这次回退再触发一次确认。
+            bool guard = _opSync;
+            _opSync = true;
+            try { _force.SelectedIndex = 0; }
+            finally { _opSync = guard; }
+        };
+    }
+
+    static RemindMode RemindModeOf(object? item)
+        => item is Wpf.ComboBoxItem ci && ci.Tag is RemindMode m ? m : RemindMode.Break;
+
     void InitVoiceControls()
     {
         _voiceWhen.Items.Add(new Wpf.ComboBoxItem { Content = "课间播（默认）", Tag = false });
@@ -924,29 +1006,32 @@ public class BoardSendWindow : Window
             tbNames.TextChanged += (_, _) => RefreshAutoTexts();
         }
 
-        // 「播报内容」这一行：标签 + 两个勾选 + 时机下拉，紧挨着靠左排（r169 按设计图）。
-        // ★ 手写 Grid 而不是用 Row()：Row 的第一列是 Star，会把「语音提醒」推到行中间去。
+        // 「提醒方式」这一行：大屏勾选 + 时机下拉 + 语音勾选 + 语音时机，跟语音提醒同一套交互。
+        // ★ 手写 Grid 而不是用 Row()：Row 的第一列是 Star，会把后面的勾选推到行中间去。
+        InitRemindMode();
         InitVoiceControls();
         _voice.Margin = new Thickness(16, 0, 0, 0);
+        _forceCheck.VerticalAlignment = VerticalAlignment.Center;
         _force.VerticalAlignment = VerticalAlignment.Center;
         _voice.VerticalAlignment = VerticalAlignment.Center;
         _voiceWhen.VerticalAlignment = VerticalAlignment.Center;
         _reminderRow = new Wpf.Grid { Margin = new Thickness(0, 0, 0, 8) };
         _reminderRow.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(LabelWidth) });
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
             _reminderRow.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = GridLength.Auto });
         _reminderRow.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var remLab = Lab("播报内容");
+        var remLab = Lab("提醒方式");
         Wpf.Grid.SetColumn(remLab, 0);
         _reminderRow.Children.Add(remLab);
-        foreach (var (el, col) in new (UIElement, int)[] { (_force, 1), (_voice, 2), (_voiceWhen, 3) })
+        foreach (var (el, col) in new (UIElement, int)[]
+                 { (_forceCheck, 1), (_force, 2), (_voice, 3), (_voiceWhen, 4) })
         {
             Wpf.Grid.SetColumn(el, col);
             _reminderRow.Children.Add(el);
         }
         root.Children.Add(_reminderRow);
         // 播报文字另起一行，左边缘与所有输入框对齐（标签列留白）
-        root.Children.Add(Row(new Wpf.TextBlock(), _voiceText));
+        root.Children.Add(Row(Lab("播报文字"), _voiceText));
 
         // 教室机现状：只读浅灰底框（r167 起说明搬进框内首行），高度按设计图加高到 150
         _preview.Height = 150;
@@ -1214,8 +1299,9 @@ public class BoardSendWindow : Window
         _field1.IsEnabled = _field2.IsEnabled = Op != BoardSyncConsts.OpDelete;
         // r71：字段级格式条整行移除，字体由教室机便签自己的设置决定，这里不再有可藏的格式行。
         // 删除不需要「引起注意」：删掉的东西没什么可让全班当场看的
+        _forceCheck.IsEnabled = Op != BoardSyncConsts.OpDelete;
         _force.IsEnabled = Op != BoardSyncConsts.OpDelete;
-        if (!_force.IsEnabled) _force.IsChecked = false;
+        if (!_force.IsEnabled) DiagSetRemind(false, 0);
 
         // 语音同理：通知默认勾上（讲台远，念一遍最有效），作业 / 缺交默认不念免得吵；
         // 用户自己改过就按用户的来，切内容类型不再动它。
@@ -1371,7 +1457,11 @@ public class BoardSendWindow : Window
                     : "新增 " + BoardSyncConsts.EntityName(entity) + "：" + newBrief;
 
         Results.Clear();
-        bool force = _force.IsChecked == true && op != BoardSyncConsts.OpDelete;
+        // 勾选决定「发不提醒」，下拉只决定「什么时候提醒」—— 跟语音提醒同一套口径。
+        int remindIndex = op == BoardSyncConsts.OpDelete ? 0 : RemindModeIndex;
+        var flags = RemindFlags(remindIndex);
+        bool force = flags.Force;
+        bool duringClass = flags.DuringClass;
 
         // 全屏提醒 = 本次发送的完整内容（标题 + 正文 + 新增字段），自动带出、无需另填。
         // 老单没有这个字段时教室机回退到 Summary，历史消息不会变空白卡片。
@@ -1407,6 +1497,8 @@ public class BoardSendWindow : Window
                 TargetText = targetText,
                 FromSnapshot = fromSnapshot,
                 ForceBreakReminder = force,
+                AllowDuringClass = duringClass,
+                NoRemind = flags.Silent,
                 ForceText = forceText,
                 VoiceText = voiceText,
                 VoiceImmediate = voiceNow,

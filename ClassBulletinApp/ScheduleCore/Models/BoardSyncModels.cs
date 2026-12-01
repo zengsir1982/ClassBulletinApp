@@ -419,6 +419,20 @@ public class BoardChangeOrder
     public bool ForceBreakReminder { get; set; }
 
     /// <summary>
+    /// 发送方明确允许<b>上课期间</b>也弹提示卡 / 全屏提醒（特殊情况才用）。
+    /// <para>★ 默认 false：老单没有这个字段，教室机上课期间照旧静默入档，行为不变。</para>
+    /// <para>发布窗「提醒时机」下拉选「上课也提醒」时写入，且必须由老师二次确认；
+    /// 只在 <see cref="ForceBreakReminder"/> 也为 true 时才有实际效果（即确属强提醒）。</para>
+    /// </summary>
+    public bool AllowDuringClass { get; set; }
+
+    /// <summary>
+    /// 发送方要求这条单<b>不弹任何提醒</b>（既不提示卡也不全屏），只静默入档。
+    /// <para>★ 默认 false 保证老单照旧弹提示卡；发布窗「提醒时机」选「不提醒」时写入。</para>
+    /// </summary>
+    public bool NoRemind { get; set; }
+
+    /// <summary>
     /// 课间全屏提醒要显示的<b>完整正文</b>（含标题、正文以及本次新增的字段，例如截止日期）。
     /// <para>★ 与 <see cref="Summary"/> 分开：Summary 是台账里的一行摘要（「新增 作业公示：语文：…」），
     /// 直接拿来全屏念 / 显示会丢掉后半段内容。发布窗不再让老师另填「提醒内容」，

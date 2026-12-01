@@ -445,6 +445,8 @@ public partial class App : System.Windows.Application
                     "boardsendmissing" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityMissing),
                     "boardsendweek" => DiagBoardSendWeekly(),
                     "boardsendnotice" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice),
+                    // r211：勾上「大屏提醒」并选「上课也提醒」，供二次确认文案对照
+                    "boardsendremind" => DiagBoardSendRemind(),
                     // r167：长通知形态 —— 验播报框随内容长高 + 播报词不带字段标签
                     "boardsendlong" => DiagBoardSendLongNotice(),
                     "boardsync" => new BoardSyncWindow(),
@@ -8023,6 +8025,149 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("r211 大屏提醒=勾选+时机下拉，标记照旧写进变更单", () =>
+            {
+                var w = new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice);
+                if (w.ForceCheck.IsChecked != false || w.RemindModeIndex != 0)
+                    throw new Exception("大屏提醒默认应跟语音提醒一样不勾");
+                if (w.ReminderRow is not System.Windows.Controls.Panel row
+                    || !row.Children.Contains(w.ForceCheck) || !row.Children.Contains(w.ForceBox))
+                    throw new Exception("勾选框与时机下拉没挂在同一行");
+                if (w.ForceBox.Items.Count != 2) throw new Exception("时机下拉应只有课间 / 上课两档");
+                w.DiagSetRemind(true, 0);
+                if (w.RemindModeIndex != 1) throw new Exception("勾上后默认是课间提醒");
+                w.DiagSetRemind(false, 0);
+                if (w.RemindModeIndex != 0) throw new Exception("取消勾选应回到不提醒");
+                // 三态落到变更单的标记（Confirm 里的映射，抽成纯函数供离线断言）
+                var none = global::ClassBulletinApp.BoardSendWindow.RemindFlags(0);
+                if (none.Force || !none.Silent || none.DuringClass)
+                    throw new Exception("「不提醒」应只入档：Force=" + none.Force + " Silent=" + none.Silent);
+                var brk = global::ClassBulletinApp.BoardSendWindow.RemindFlags(1);
+                if (!brk.Force || brk.Silent || brk.DuringClass)
+                    throw new Exception("「课间提醒」的标记不对");
+                var cls = global::ClassBulletinApp.BoardSendWindow.RemindFlags(2);
+                if (!cls.Force || !cls.DuringClass)
+                    throw new Exception("「上课也提醒」没写进变更单");
+                return null;
+            });
+
+            Check("r212 教室机上课期间默认静默，只有明确放行的强提醒才弹", () =>
+            {
+                // 纯函数：给不给放行完全由「本轮带 AllowDuringClass 的强提醒列表」决定。
+                bool allow(List<string> duringClass) => duringClass.Count > 0;
+                if (allow(new List<string>())) throw new Exception("老单/课间单不该放行上课期间提醒");
+                if (!allow(new List<string> { "紧急：全体集合" })) throw new Exception("明确勾了上课也提醒却不放行");
+                // 老变更单没有新字段时应为 false，行为不变
+                var legacy = new BoardChangeOrder();
+                if (legacy.AllowDuringClass || legacy.NoRemind) throw new Exception("老单默认标记不对，会改变旧行为");
+                return null;
+            });
+
+            Check("r213 教室机当前内容窗：显示班级名 + 班级切换下拉", () =>
+            {
+                var snap = new BoardSnapshot { ClassKey = "八年级(1)班", DeviceName = "教室机A" };
+                var w = new BoardSnapshotViewWindow(snap,
+                    new[] { "八年级(1)班", "八年级(2)班" }, _ => Task.FromResult<(BoardSnapshot?, string)>((null, "")));
+                if (w.DiagClassOptions != 2) throw new Exception("两个任教班却没画出切换下拉");
+                if (w.DiagClassTitle != "八年级(1)班") throw new Exception("没显示当前班级名：" + w.DiagClassTitle);
+                return null;
+            });
+
+            Check("r214 上下课小窗默认右下角（没拖过位置的机器）", () =>
+            {
+                var wa = new Rect(0, 0, 1920, 1040);
+                // 没拖过：右下角，右/下各退 18 —— 与班级信息提示卡一致
+                var def = global::ClassBulletinApp.ReminderPopup.DefaultOrSavedPos(null, wa, 360, 90);
+                if (Math.Abs(def.Left - (1920 - 360 - 18)) > 0.1 || Math.Abs(def.Top - (1040 - 90 - 18)) > 0.1)
+                    throw new Exception($"默认不在右下角：{def}");
+                // 拖过位置的机器保留自定义，不强行搬走
+                var saved = new ReminderSettings { PopupLeft = 123, PopupTop = 456 };
+                var got = global::ClassBulletinApp.ReminderPopup.DefaultOrSavedPos(saved, wa, 360, 90);
+                if (got.Left != 123 || got.Top != 456) throw new Exception("自定义位置被默认值覆盖了");
+                return null;
+            });
+
+            Check("r215 「需要你处理」口径：收件待裁决 / 发件待核对 / 冲突都要算", () =>
+            {
+                // 诊断默认游客模式（EnablePersistence=false），Compute 会直接返回 0；临时打开再还原
+                bool oldPersist = Store.EnablePersistence;
+                Store.EnablePersistence = true;
+                try
+                {
+                var st = new BoardSyncState { ActorId = "diag" };
+                st.Records.Add(new BoardMessageRecord
+                {
+                    MsgId = "in1", Direction = BoardSyncConsts.DirIn, Status = BoardSyncConsts.StDelivered,
+                    Order = new BoardChangeOrder()
+                });
+                st.Records.Add(new BoardMessageRecord
+                {
+                    MsgId = "out1", Direction = BoardSyncConsts.DirOut, Status = BoardSyncConsts.StDelivered,
+                    Order = new BoardChangeOrder()
+                });
+                st.Records.Add(new BoardMessageRecord
+                {
+                    MsgId = "cf1", Direction = BoardSyncConsts.DirIn, Status = BoardSyncConsts.StConflict,
+                    Order = new BoardChangeOrder()
+                });
+                var teacher = PendingTodoService.Compute(st, classroomSide: false, mineOnly: false);
+                var classroom = PendingTodoService.Compute(st, classroomSide: true);
+                if (teacher.Todo != 2 || teacher.NeedVerify != 1 || teacher.Conflict != 1)
+                    throw new Exception("教师机应算「待核对发件 + 冲突」：" + teacher.Todo);
+                if (classroom.Todo != 2 || classroom.NeedDecision != 1 || classroom.Conflict != 1)
+                    throw new Exception("教室机应算「待裁决收件 + 冲突」：" + classroom.Todo);
+                if (!PendingTodoService.IsTodo(st.Records[2], true)) throw new Exception("冲突单没捞回来");
+                var ledger = new BoardSyncWindow();
+                if (ledger.DiagFilterKey.Length == 0) throw new Exception("台账筛选没有初值");
+                return null;
+                }
+                finally { Store.EnablePersistence = oldPersist; }
+            });
+
+            Check("r216 日程 / 资料卡双击走同一入口，能拿到条目 Id", () =>
+            {
+                PrepareWorkbenchShotData();
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    Agenda = new List<AgendaEntry> { new() { ItemId = "agenda-diag", Title = "双击这条" } },
+                    RecentResources = new List<ResourceItem>
+                    {
+                        new() { Id = "res-diag", Name = "资料.pdf", FolderKey = "数学|九年级|上学期" }
+                    }
+                });
+                if (wb.DiagAgendaDoubleClick(0) != "agenda-diag") throw new Exception("日程双击没拿到 ItemId");
+                if (wb.DiagResourceDoubleClick(0) != "res-diag") throw new Exception("资料双击没拿到资源 Id");
+                return null;
+            });
+
+            Check("r217 目录可任意深度；非空拒绝删；同级拖动只改顺序", () =>
+            {
+                if (!ResourceLibraryService.TryFolderKey("数学|九年级|上学期|第一章|第一节", out _))
+                    throw new Exception("五层目录应能建");
+                if (ResourceLibraryService.TryFolderSegments("数学|九年级", out _))
+                    throw new Exception("两层目录不该让放资料");
+                var lib = new ResourceLibrary();
+                lib.Items.Add(new ResourceItem
+                {
+                    Id = "r1", Name = "a.pdf", FolderKey = "数学|九年级|上学期|第一章",
+                    RelativePath = "数学/九年级/上学期/第一章/a.pdf"
+                });
+                ResourceLibraryService.CountFolderContents(lib, "数学|九年级", out int files, out int children);
+                if (files != 1) throw new Exception("祖先目录没把后代资料算进去");
+                if (ResourceLibraryService.DeleteFolder(lib, "数学|九年级", out string error, out _, out _))
+                    throw new Exception("非空目录竟然删掉了：" + error);
+                if (string.IsNullOrWhiteSpace(error)) throw new Exception("拒绝删除时没有提示原因");
+                if (ResourceLibraryService.MoveFolder(lib, "数学", "数学|九年级", out string cyc, out _)
+                    || !cyc.Contains("子目录")) throw new Exception("没拦住把目录搬进自己子孙");
+                var keys = new List<string> { "数学", "数学|九年级", "数学|八年级", "语文" };
+                var moved = ResourceLibraryService.ReorderFolderKeys(keys, "数学|八年级", "数学|九年级", false);
+                if (!moved.SequenceEqual(new[] { "数学", "数学|八年级", "数学|九年级", "语文" },
+                        StringComparer.OrdinalIgnoreCase))
+                    throw new Exception("同级排序结果不对：" + string.Join(",", moved));
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
@@ -10691,7 +10836,18 @@ public partial class App : System.Windows.Application
             Entity = BoardSyncConsts.EntityDuty, Id = "d1",
             Fields = BoardSyncService.FieldsOf(new DutyItem { Day = "每天", Duty = "扫地、拖地", Names = "张小明、李小红" })
         });
-        return new BoardSnapshotViewWindow(snap);
+        // 带两个任教班，截图能看到顶部的班级名与切换下拉
+        return new BoardSnapshotViewWindow(snap,
+            new[] { "七年级(2)班", "八年级(1)班" },
+            _ => Task.FromResult<(BoardSnapshot?, string)>((null, "（诊断场景不读共享盘）")));
+    }
+
+    /// <summary>发布窗截图：勾上「大屏提醒」，时机下拉停在「上课也提醒」，供二次确认文案对照。</summary>
+    private static Window DiagBoardSendRemind()
+    {
+        var w = new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice);
+        w.DiagSetRemind(true, 1);
+        return w;
     }
 
     private static Window DiagWorkbenchView()

@@ -662,6 +662,41 @@ public class BoardSyncWindow : Window
         catch { _todoBar.Text = "待办统计暂不可用"; }
     }
 
+    /// <summary>
+    /// 从工作台「需要你处理」卡片进来：按同一份待办口径找到第一条，切到对应视图并选中它。
+    /// <para>教室机看收件（待裁决 + 冲突），教师机看发件（待核对 + 冲突，默认只算我发的），
+    /// 口径复用 <see cref="PendingTodoService"/>，避免卡上写 2 条、台账里却挑不出那 2 条。</para>
+    /// </summary>
+    public void JumpToMyTodos()
+    {
+        try
+        {
+            var st = BoardSyncService.LoadState();
+            bool classSide = BoardSyncService.IsClassroomMachine;
+            bool mine = PendingTodoService.MineOnlyDefault && !classSide;
+            string me = mine ? (UserSession.Current?.Username ?? "").Trim() : "";
+            mine = mine && me.Length > 0;
+
+            var target = st.Records.FirstOrDefault(r => PendingTodoService.IsTodo(r, classSide)
+                && (!mine || PendingTodoService.IsMine(r.Order, me)));
+            if (target == null) { Refresh(); return; }
+
+            string view = target.Direction == BoardSyncConsts.DirIn ? "in" : "out";
+            for (int i = 0; i < _view.Items.Count; i++)
+                if ((_view.Items[i] as Wpf.ComboBoxItem)?.Tag as string == view)
+                { _view.SelectedIndex = i; break; }
+
+            _filterKey = target.Status == BoardSyncConsts.StConflict ? FConflict : FPending;
+            RebuildFilterItems();
+            JumpToTodo(null, r => string.Equals(r.MsgId, target.MsgId, StringComparison.Ordinal)
+                                && r.Direction == target.Direction);
+        }
+        catch { Refresh(); }
+    }
+
+    /// <summary>诊断用：当前「查什么」筛选键。</summary>
+    internal string DiagFilterKey => _filterKey;
+
     /// <summary>点待办分组：切视图（传 null 保持当前），选中第一条符合条件的记录。</summary>
     void JumpToTodo(string? view, Func<BoardMessageRecord, bool> pred)
     {
@@ -1237,8 +1272,8 @@ public class LedgerPurgeWindow : Window
 /// <summary>教室机内容快照只读预览：让教师机先看清「那边现在有什么」，看完可以直接发一条。</summary>
 public class BoardSnapshotViewWindow : Window
 {
-    /// <summary>快照对应的班级（「发布信息」用它当目标）。</summary>
-    public string ClassKey { get; }
+    /// <summary>当前查看的班级（「发布信息」用它当目标；切换班级后跟着变）。</summary>
+    public string ClassKey { get; private set; }
 
     /// <summary>
     /// 用户点了「发布信息」。★ 由调用方在 ShowDialog 之后打开发布窗：
@@ -1246,21 +1281,123 @@ public class BoardSnapshotViewWindow : Window
     /// </summary>
     public bool PublishRequested { get; private set; }
 
-    public BoardSnapshotViewWindow(BoardSnapshot snap)
+    readonly Wpf.ComboBox _classBox = new() { Width = 190, FontSize = 13 };
+    readonly Wpf.TextBlock _title = new()
+    {
+        FontSize = 17, FontWeight = FontWeights.Bold,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x1F, 0x33, 0x55))
+    };
+    readonly Wpf.TextBlock _meta = new()
+    {
+        FontSize = 12, TextWrapping = TextWrapping.Wrap,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x55, 0x66, 0x77))
+    };
+    readonly Wpf.TextBox _box = new()
+    {
+        IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true,
+        VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto,
+        FontSize = 13, Padding = new Thickness(8), Height = 300
+    };
+    readonly Wpf.Button _publish = new()
+    {
+        Content = "发布信息", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0)
+    };
+    readonly Func<string, Task<(BoardSnapshot?, string)>>? _loader;
+    bool _loading;
+
+    /// <param name="snap">初始快照。</param>
+    /// <param name="classes">可切换的任教班级（空 = 只有当前班，不显示切换框）。</param>
+    /// <param name="loader">异步读指定班快照的回调（返回快照 + 一句状态说明）。</param>
+    public BoardSnapshotViewWindow(BoardSnapshot snap,
+        IReadOnlyList<string>? classes = null,
+        Func<string, Task<(BoardSnapshot?, string)>>? loader = null)
     {
         ClassKey = (snap?.ClassKey ?? "").Trim();
+        _loader = loader;
         Title = "👀 教室机当前内容";
         Width = 620;
-        Height = 460;
+        Height = 500;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new Wpf.StackPanel { Margin = new Thickness(16) };
-        root.Children.Add(new Wpf.TextBlock
-        {
-            Text = $"来源：{snap.DeviceName}　快照时间：{snap.CreatedAt:yyyy-MM-dd HH:mm:ss}　共 {snap.Items.Count} 条",
-            FontSize = 13, Margin = new Thickness(0, 0, 0, 10),
-            Foreground = new SolidColorBrush(Color.FromRgb(0x1F, 0x55, 0xA8))
-        });
 
+        // 顶栏：班级名（大号）+ 切换下拉。老师一眼看到在看哪个班，也能当场换班看。
+        var head = new Wpf.DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        _title.Text = ClassKey.Length > 0 ? ClassKey : "（未指定班级）";
+        _title.Margin = new Thickness(0, 0, 18, 0);
+        Wpf.DockPanel.SetDock(_title, Wpf.Dock.Left);
+        head.Children.Add(_title);
+        var options = (classes ?? Array.Empty<string>())
+            .Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.Ordinal).ToList();
+        if (options.Count > 1 && loader != null)
+        {
+            foreach (var c in options) _classBox.Items.Add(new Wpf.ComboBoxItem { Content = c, Tag = c });
+            int at = options.IndexOf(ClassKey);
+            _classBox.SelectedIndex = at >= 0 ? at : 0;
+            _classBox.SelectionChanged += ClassBox_SelectionChanged;
+            var hint = new Wpf.TextBlock
+            {
+                Text = "切换班级：", FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(0x77, 0x88, 0x99)),
+                Margin = new Thickness(0, 3, 6, 0), VerticalAlignment = VerticalAlignment.Center
+            };
+            // Dock.Right 是「后加的更靠左」：先加下拉、再加提示，视觉上才是「提示 下拉」在最右。
+            Wpf.DockPanel.SetDock(_classBox, Wpf.Dock.Right);
+            head.Children.Add(_classBox);
+            Wpf.DockPanel.SetDock(hint, Wpf.Dock.Right);
+            head.Children.Add(hint);
+        }
+        root.Children.Add(head);
+        root.Children.Add(_meta);
+        root.Children.Add(_box);
+
+        var bar = new Wpf.StackPanel
+        {
+            Orientation = Wpf.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        // 看完就想发：这里不点，还得关窗→找入口→重选班级，三步变一步
+        _publish.Click += (_, _) => { PublishRequested = true; Close(); };
+        var close = new Wpf.Button { Content = "关闭", Padding = new Thickness(14, 6, 14, 6) };
+        close.Click += (_, _) => Close();
+        bar.Children.Add(_publish);
+        bar.Children.Add(close);
+        root.Children.Add(bar);
+        Content = root;
+        ShowSnap(snap);
+        GlassChrome.Prepare(this);   // 同 LedgerCleanWindow：不走分层窗就会被 DWM 路径合成成黑窗
+    }
+
+    /// <summary>诊断用：当前班级标题与发布按钮状态，确认切换后两者都跟着变。</summary>
+    internal string DiagClassTitle => _title.Text;
+    internal bool DiagCanPublish => _publish.IsEnabled;
+    internal int DiagClassOptions => _classBox.Items.Count;
+
+    async void ClassBox_SelectionChanged(object sender, Wpf.SelectionChangedEventArgs e)
+    {
+        if (_loading || _loader == null) return;
+        string? ck = (_classBox.SelectedItem as Wpf.ComboBoxItem)?.Tag as string;
+        if (string.IsNullOrWhiteSpace(ck) || string.Equals(ck, ClassKey, StringComparison.Ordinal)) return;
+        _loading = true;
+        _meta.Text = "正在读取 " + ck + " 的教室机内容…";
+        try
+        {
+            var (snap, msg) = await _loader(ck);
+            _meta.Text = msg;
+            if (snap != null)
+            {
+                ClassKey = ck;
+                _title.Text = ck;
+                ShowSnap(snap);
+            }
+        }
+        catch (Exception ex) { _meta.Text = "读取失败：" + ex.Message; }
+        finally { _loading = false; }
+    }
+
+    void ShowSnap(BoardSnapshot? snap)
+    {
+        if (snap == null) { _box.Text = "（读不到这份快照）"; _publish.IsEnabled = false; return; }
+        _meta.Text = $"来源：{snap.DeviceName}　快照时间：{snap.CreatedAt:yyyy-MM-dd HH:mm:ss}　共 {snap.Items.Count} 条";
         var sb = new StringBuilder();
         foreach (var g in snap.Items.GroupBy(x => x.Entity))
         {
@@ -1275,43 +1412,11 @@ public class BoardSnapshotViewWindow : Window
             sb.AppendLine();
         }
         if (snap.Items.Count == 0) sb.AppendLine("（教室机这一类内容目前是空的）");
-
-        var box = new Wpf.TextBox
-        {
-            Text = sb.ToString(), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
-            AcceptsReturn = true, VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto,
-            FontSize = 13, Padding = new Thickness(8), Height = 320
-        };
-        root.Children.Add(box);
-
-        var bar = new Wpf.StackPanel
-        {
-            Orientation = Wpf.Orientation.Horizontal,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            Margin = new Thickness(0, 10, 0, 0)
-        };
-        // 看完就想发：这里不点，还得关窗→找入口→重选班级，三步变一步
-        var publish = new Wpf.Button
-        {
-            Content = "发布信息", Padding = new Thickness(14, 6, 14, 6),
-            Margin = new Thickness(0, 0, 8, 0)
-        };
-        bool canPublish = UserSession.CanPublishInfo && ClassKey.Length > 0;
-        publish.IsEnabled = canPublish;
-        publish.ToolTip = canPublish ? "以这个班为目标打开发布窗"
+        _box.Text = sb.ToString();
+        bool can = UserSession.CanPublishInfo && ClassKey.Length > 0;
+        _publish.IsEnabled = can;
+        _publish.ToolTip = can ? "以当前这个班为目标打开发布窗"
             : ClassKey.Length == 0 ? "这份快照没有班级信息，发不了" : UserSession.DenyPublishInfo;
-        publish.Click += (_, _) => { PublishRequested = true; Close(); };
-
-        var close = new Wpf.Button
-        {
-            Content = "关闭", Padding = new Thickness(14, 6, 14, 6)
-        };
-        close.Click += (_, _) => Close();
-        bar.Children.Add(publish);
-        bar.Children.Add(close);
-        root.Children.Add(bar);
-        Content = root;
-        GlassChrome.Prepare(this);   // 同 LedgerCleanWindow：不走分层窗就会被 DWM 路径合成成黑窗
     }
 }
 
