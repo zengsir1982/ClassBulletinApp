@@ -21,7 +21,7 @@
                            VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <Button Content="恢复默认" Click="BtnResetRoot_Click" Padding="10,4" FontSize="12"
                         DockPanel.Dock="Right" Margin="8,0,0,0"/>
-                <Button Content="更改位置…" Click="BtnChangeRoot_Click" Padding="10,4" FontSize="12"
+                <Button Content="更改保存位置…" Click="BtnChangeRoot_Click" Padding="10,4" FontSize="12"
                         DockPanel.Dock="Right" Margin="8,0,0,0"/>
                 <TextBlock x:Name="TxtRootPath" FontSize="12" Foreground="{DynamicResource BodyBrush}"
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
@@ -47,7 +47,7 @@
                                    Foreground="{DynamicResource MutedBrush}"
                                    DockPanel.Dock="Left" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis"
-                                   ToolTip="右键：新建子目录 / 删除 / 移动到；拖到一个目录上成为它的子目录，拖到上下边缘调整同级顺序"/>
+                                   ToolTip="右键：新建子目录 / 新建同级目录 / 改名 / 删除 / 移动到；拖到一个目录上成为它的子目录，拖到上下边缘调整同级顺序"/>
                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
                             <Button Content="展开" Click="BtnExpandAll_Click" Padding="6,2" FontSize="11"
                                     ToolTip="一键展开所有子目录"/>
@@ -192,19 +192,29 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
-                        <TextBlock Text="导入目录（点左侧目录自动填入，也可手填）" FontSize="12"
+                        <TextBlock Text="导入目录（点左侧目录自动填入，或点「浏览…」挑选）" FontSize="12"
                                    Foreground="{DynamicResource MutedBrush}" Margin="2,0,0,4"/>
-                        <TextBox x:Name="TxtFolderKey" FontSize="13" Padding="6"
-                                 ToolTip="格式：学科|年级|学期|单元（单元可省略）" Text="数学|九年级|上学期|第一单元"/>
+                        <DockPanel LastChildFill="True">
+                            <Button Content="浏览…" Click="BtnBrowseFolder_Click" Padding="10,4" FontSize="13"
+                                    DockPanel.Dock="Right" Margin="6,0,0,0"
+                                    ToolTip="从已有目录里挑一个，也可以直接写新目录"/>
+                            <TextBox x:Name="TxtFolderKey" FontSize="13" Padding="6" IsReadOnly="True"
+                                     Background="{DynamicResource SurfaceBrush}"
+                                     ToolTip="格式：学科|年级|学期|单元（单元可省略）。点左侧目录树或「浏览…」自动填入" Text="数学|九年级|上学期|第一单元"/>
+                        </DockPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="8,0,0,0">
                         <TextBlock Text="标签（逗号分隔，可空）" FontSize="12"
-                                   Foreground="{DynamicResource MutedBrush}" Margin="2,0,0,4"/>
+                                   Foreground="{DynamicResource MutedBrush}" Margin="2,0,4,4"/>
                         <TextBox x:Name="TxtTags" FontSize="13" Padding="6"
                                  ToolTip="标签用逗号分隔，可留空"/>
                     </StackPanel>
-                    <Button Content="＋ 导入文件…" Grid.Column="2" Click="BtnImport_Click" Margin="8,18,0,0"
-                            Padding="14,6" FontSize="13" VerticalAlignment="Top"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,18,0,0" VerticalAlignment="Top">
+                        <Button Content="＋ 导入文件…" Click="BtnImport_Click" Padding="14,6" FontSize="13"/>
+                        <Button Content="＋ 导入文件夹…" Click="BtnImportFolder_Click" Padding="14,6" FontSize="13"
+                                Margin="8,0,0,0"
+                                ToolTip="选一个文件夹，里面的文件连同子文件夹一起导入"/>
+                    </StackPanel>
                 </Grid>
                 <DockPanel Grid.Row="1" Margin="0,9,0,0" LastChildFill="False">
                     <TextBlock Text="备份说明：" FontSize="12" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left"/>

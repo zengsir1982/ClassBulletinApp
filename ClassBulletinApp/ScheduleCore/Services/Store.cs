@@ -564,6 +564,8 @@ public static class Store
             if (UpgradeNotificationOverlayDefaults(s)) SaveSettings(s);
             // 「作业公示 / 缺交名单」默认字号改为特大：老数据里存着标准档(0)，只改模型默认值对老机器无效。
             if (UpgradeBoardFontDefaults(s)) SaveSettings(s);
+            // r232：班级工作台标题 / 卡片正文改成「24 黑色加粗 / 20 黑色」，老机器也是同样的问题。
+            if (UpgradeWorkbenchFontDefaults(s)) SaveSettings(s);
             // 「全局玻璃底色」：出厂默认关闭，只把越界的通透度规范回合法区间。
             if (UpgradeGlassDefaults(s)) SaveSettings(s);
             // r74：悬浮窗与普通窗口通透度拆成两个字段，老配置先把老值复制过来，观感不变。
@@ -795,6 +797,47 @@ public static class Store
         }
 
         s.BoardFontDefaultsRev = 2;
+        return true;
+    }
+
+    /// <summary>
+    /// r232：班级工作台（教室机）标题 / 卡片正文的默认观感改成
+    /// <b>标题 24 号黑色加粗、卡片正文 20 号黑色</b>。
+    /// <para>★ 只迁移「还停在老默认值」的机器：标题 56 号 + 加粗 + 颜色空、卡片 24 号 + 颜色空。
+    /// 用户自己调过字号 / 颜色的一律不动 —— 这条与「通知条那几项强制覆盖」不同，
+    /// 因为字号是老师会认真调的东西，改默认不该踩掉人家已经设好的观感。</para>
+    /// <para>★ 与 <see cref="UpgradeBoardFontDefaults"/> 同一个坑：settings.json 里已经存着
+    /// 老数值，只改 <see cref="AppSettings"/> 的字段初始值对已装机器无效。</para>
+    /// </summary>
+    public static bool UpgradeWorkbenchFontDefaults(AppSettings s)
+    {
+        if (s == null) return false;
+        if (s.WorkbenchFontDefaultsRev >= 1) return false;
+        if (!EnablePersistence) return false;
+        if (SuppressWrites) return false;
+
+        var t = s.ClassroomTitleStyle;
+        if (t != null
+            && System.Math.Abs(t.Size - 56) < 0.01
+            && t.SizeLevel == 0
+            && t.Bold
+            && string.IsNullOrWhiteSpace(t.Color))
+        {
+            t.Size = 24;
+            t.Bold = true;
+            t.Color = "#000000";
+        }
+
+        var c = s.ClassroomCardTextStyle;
+        if (c != null
+            && System.Math.Abs(c.Size - 24) < 0.01
+            && string.IsNullOrWhiteSpace(c.Color))
+        {
+            c.Size = 20;
+            c.Color = "#000000";
+        }
+
+        s.WorkbenchFontDefaultsRev = 1;
         return true;
     }
 

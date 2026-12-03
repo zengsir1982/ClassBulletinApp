@@ -25,4 +25,14 @@ public static class WorkspacePolicy
         return string.Equals(r, UserRole.Teacher, StringComparison.OrdinalIgnoreCase)
             || string.Equals(r, UserRole.SubjectTeacher, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// 教室机班级工作台：只看是不是教室机，与账号角色无关（大屏开机自动登录的电教管理员最常见）。
+    /// ★ 模块设置权限另算：只有电教管理员（student 角色）能改，见界面的 ClassroomSettingsAllowed。
+    /// </summary>
+    public static bool ShouldShowClassroomWorkbench(bool isClassroomMachine) => isClassroomMachine;
+
+    /// <summary>教室机模块设置：只有电教管理员（student 角色）能改，老师/管理员在大屏上只读。</summary>
+    public static bool CanEditClassroomModules(bool isClassroomMachine, string? role)
+        => isClassroomMachine && string.Equals(role ?? "", UserRole.Student, StringComparison.OrdinalIgnoreCase);
 }

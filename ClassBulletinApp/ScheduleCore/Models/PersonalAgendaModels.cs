@@ -38,7 +38,24 @@ public class AgendaCategory
     public int Sort { get; set; }
 }
 
-/// <summary>一条自定义日程事项。Date/Start/End 存字符串，避免 DateTime 的时区与 Kind 干扰。</summary>
+/// <summary>周期口径。weekday 用 1=周一 … 7=周日，避免 .NET DayOfWeek 的 0=周日跟界面习惯打架。</summary>
+public static class AgendaRepeat
+{
+    public const string None = "none";
+    public const string Daily = "daily";
+    public const string Weekdays = "weekdays";
+    public const string Weekly = "weekly";
+    public const string Monthly = "monthly";
+    public const string Custom = "custom";
+
+    public static readonly string[] All = { None, Daily, Weekdays, Weekly, Monthly, Custom };
+}
+
+/// <summary>一条自定义日程事项。时间存字符串：
+/// <para>★ 新数据是完整 "yyyy-MM-dd HH:mm"，支持跨天；老数据仍是 Date + "HH:mm"，读取时自动补齐。</para>
+/// <para>★ 周期日程只存一条母版，实例由 <see cref="ScheduleCore.Services.PersonalAgendaService.OccurrencesForDate"/> 虚拟展开，
+/// 「仅这一次」的改动存成独立的一次性条目，并把那天记进母版的 ExcludedDates。</para>
+/// </summary>
 public class AgendaItem
 {
     public string Id { get; set; } = "";
@@ -51,6 +68,51 @@ public class AgendaItem
     public string Note { get; set; } = "";
     public int RemindMinutes { get; set; } = 15;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+
+    /// <summary>重复方式，见 <see cref="AgendaRepeat"/>。老 JSON 缺字段＝不重复。</summary>
+    public string Repeat { get; set; } = AgendaRepeat.None;
+
+    /// <summary>每周哪几天，逗号分隔的 1–7（1=周一）。</summary>
+    public string RepeatWeekdays { get; set; } = "";
+
+    /// <summary>自定义间隔：每隔 N 天 / N 周。</summary>
+    public int RepeatInterval { get; set; } = 1;
+
+    /// <summary>自定义间隔单位：day / week。</summary>
+    public string RepeatUnit { get; set; } = "day";
+
+    /// <summary>重复截止日（含当天）；空＝一直有效。</summary>
+    public string RepeatUntil { get; set; } = "";
+
+    /// <summary>被「仅这一次」改动 / 删掉的实例起始日，母版在这些日子不再展开。</summary>
+    public List<string> ExcludedDates { get; set; } = new();
+
+    /// <summary>r234 完成标记：一次性日程直接记在这条上；周期日程不看它（按日期记 DoneDates）。</summary>
+    public bool Done { get; set; }
+
+    /// <summary>r234 周期日程的完成日期表（yyyy-MM-dd）：当天勾选只代表当天完成，别的周 / 天照旧未完成。</summary>
+    public List<string> DoneDates { get; set; } = new();
+}
+
+/// <summary>周期 / 跨天日程在某一天虚拟展开出来的一个实例。</summary>
+public sealed class AgendaOccurrence
+{
+    public AgendaItem Item { get; set; } = new();
+    public DateTime Date { get; set; }
+    public DateTime Start { get; set; }
+    public DateTime? End { get; set; }
+    /// <summary>不是起始日，而是跨天区间的后续日（工作台标「持续中」）。</summary>
+    public bool Continuation { get; set; }
+    public string InstanceKey => Item.Id + "|" + Date.ToString("yyyy-MM-dd");
+}
+
+/// <summary>导出文件外层：带版本，将来格式升级还能认出来。</summary>
+public sealed class PersonalAgendaExport
+{
+    public int Version { get; set; } = 2;
+    public DateTime ExportedAt { get; set; } = DateTime.Now;
+    public List<AgendaCategory> Categories { get; set; } = new();
+    public List<AgendaItem> Items { get; set; } = new();
 }
 
 /// <summary>个人日程整板：分类表 + 事项表，一起存在 personal_agenda.json。</summary>
@@ -76,6 +138,15 @@ public class AgendaEntry
 
     /// <summary>备注原文。工作台把鼠标移到标题上时用它做提示，不再挤进 Detail。</summary>
     public string Note { get; set; } = "";
+
+    /// <summary>r234 完成标记：这一天的实例是否已完成（一次性存条目、周期按日期记）。</summary>
+    public bool Done { get; set; }
+
+    /// <summary>实例日期（yyyy-MM-dd）：周期日程按日期记完成时，工作台把这一天带回给服务层。</summary>
+    public string InstanceDate { get; set; } = "";
+
+    /// <summary>行首圆圈底色：完成时填分类色（勾是白的），未完成透明只描边。</summary>
+    public string CircleBack => Done ? Color : "Transparent";
 
     /// <summary>给 ToolTip 用：没有备注时返回 null，WPF 就不会弹一个空白提示框。</summary>
     public string? NoteTip => string.IsNullOrWhiteSpace(Note) ? null : Note;

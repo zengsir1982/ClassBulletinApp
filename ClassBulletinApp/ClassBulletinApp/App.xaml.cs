@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -416,6 +416,8 @@ public partial class App : System.Windows.Application
                     "workbenchonlymine" => DiagWorkbenchOnlyMineView(),
                     // r206：拖动过的摆放（今日我的课挪到第一列、通知公告挪到第三列）
                     "workbenchreorder" => DiagWorkbenchReorderView(),
+                    // r230：全卡统一底色 + 「通知公告」单张覆盖 + 标题 30 号加粗
+                    "workbenchunibg" => DiagWorkbenchUnifiedBgView(),
                     "agendaedit" => DiagAgendaEditWindow(),
                     "agendamanager" => DiagAgendaManagerWindow(),
                     "agendacategory" => DiagAgendaCategoryWindow(),
@@ -426,6 +428,8 @@ public partial class App : System.Windows.Application
                     "teacherdrop" => DiagTeacherComboView(),
                     "workbenchsettings" => DiagWorkbenchSettingsWindow(),
                     "workbenchsettingsadmin" => DiagWorkbenchSettingsWindow(admin: true),
+                    // r225：教室机 + 电教管理员的设置页（列数默认 2 列）
+                    "workbenchsettingsclassroom" => DiagClassroomSettingsWindow(),
                     "maininfoteacher" => DiagTeacherInfoView(),
                     "maindata" => new MainWindow { InitialTabIndex = 1 },
                     "maindisplay" => new MainWindow { InitialTabIndex = 2 },
@@ -447,6 +451,22 @@ public partial class App : System.Windows.Application
                     "boardsendnotice" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice),
                     // r211：勾上「大屏提醒」并选「上课也提醒」，供二次确认文案对照
                     "boardsendremind" => DiagBoardSendRemind(),
+                    "classroomworkbench" => DiagClassroomWorkbenchView(),
+                    // r222/r223：电教管理员教室机的大屏标题 + 只看当前两节课
+                    "classroomadmintitle" => DiagClassroomAdminTitleView(),
+                    "titleformatwin" => new WorkbenchTitleStyleWindow(),
+                    // r230：教师机标题格式窗（精确磅值滑杆 5–48 + 加粗），与教室机的大屏档位窗分开截
+                    "titleformatwinteacher" => new WorkbenchTitleStyleWindow(false),
+                    // 教室机卡片正文的大屏格式窗（作业 / 缺交独立卡的示例）
+                    "cardstylewin" => new WorkbenchCardStyleWindow(),
+                    // r230：两个便签编辑窗的空态 —— 只看「输入科目 / 请输入姓名 / 请输入作业内容」
+                    //       这几个浅灰提示与可编辑下拉，不要把真实板子的内容打进来
+                    "missingeditempty" => new MissingEditWindow(new ScheduleCore.Models.MissingBoard()),
+                    "homeworkeditempty" => new HomeworkEditWindow(new ScheduleCore.Models.HomeworkBoard()),
+                    // r226：教室机卡片格式窗 —— 选中「作业公示」并已改 30 号 / 浅黄底
+                    "cardstylewinclassroom" => DiagClassroomCardStyleWindow(),
+                    // r226：教室机大屏上两张卡各用各的字号/底色，卡头带「编辑 ›」
+                    "classroomcards" => DiagClassroomCardStyleView(),
                     // r167：长通知形态 —— 验播报框随内容长高 + 播报词不带字段标签
                     "boardsendlong" => DiagBoardSendLongNotice(),
                     "boardsync" => new BoardSyncWindow(),
@@ -565,7 +585,30 @@ public partial class App : System.Windows.Application
                 w0.WindowStartupLocation = WindowStartupLocation.Manual;
                 w0.Left = 40;
                 w0.Top = 40;
+                // r231：真实桌面截图（_diag/realshot.ps1）要窗口小于屏幕，右下角的圆角与自绘投影
+                // 才落在屏幕里。格式 "1040x700"。RenderTargetBitmap 那条路径不认这个 —— 它自己算尺寸。
+                string shotSize = Environment.GetEnvironmentVariable("CB_SHOT_SIZE") ?? "";
+                if (shotSize.Length > 2)
+                {
+                    var parts = shotSize.Split('x', 'X');
+                    if (parts.Length == 2
+                        && double.TryParse(parts[0], out double shotW)
+                        && double.TryParse(parts[1], out double shotH)
+                        && shotW > 200 && shotH > 200)
+                    {
+                        w0.Width = shotW;
+                        w0.Height = shotH;
+                    }
+                }
                 w0.Show();
+
+                // r231：CB_SHOT_MAX=1 让场景以最大化状态出现 —— 用来核对「最大化后四角切平、
+                // 投影收起、底边不盖住任务栏」这几条只在最大化才暴露的问题。
+                if (Environment.GetEnvironmentVariable("CB_SHOT_MAX") == "1")
+                {
+                    w0.WindowState = WindowState.Maximized;
+                    w0.UpdateLayout();
+                }
                 w0.UpdateLayout();
 
                 // 可选等待：CB_SHOT_WAIT_MS=8000 让窗口先跑一会儿再截图。
@@ -2142,6 +2185,17 @@ public partial class App : System.Windows.Application
             // P3：共用样式要挂上，但拖动注册区 / DragLayer / 双击区 / x:Name 一个都不能少
             Check("P3 悬浮窗共用标题栏（触屏结构未动）", () =>
             {
+                // r231：表头从「深蓝实心」改成「浅色玻璃带」后，三颗按钮换成
+                // FloatScheduleButtonInk（BasedOn FloatScheduleButton）。所以这里不能再要求
+                // 直接 ReferenceEquals，要认整条 BasedOn 链 —— 但链根必须还是那支共用样式，
+                // 否则就是有人偷偷另起了一套按钮外观。
+                static bool UsesStyle(System.Windows.Style? cur, System.Windows.Style target)
+                {
+                    for (; cur != null; cur = cur.BasedOn)
+                        if (ReferenceEquals(cur, target)) return true;
+                    return false;
+                }
+
                 var s = new ScheduleWindow();
                 if (s.FindName("HeaderBar") == null) throw new Exception("HeaderBar 丢失：FloatChrome.EnableDrag 的拖动注册区");
                 if (s.FindName("DragLayer") == null || s.FindName("ClassHeader") == null || s.FindName("DateHeader") == null)
@@ -2150,7 +2204,7 @@ public partial class App : System.Windows.Application
                     throw new Exception("PanningMode 不再是 None");
                 if (s.TryFindResource("FloatScheduleHeader") is not System.Windows.Style sh || !ReferenceEquals(s.HeaderBar.Style, sh)
                     || s.TryFindResource("FloatScheduleButton") is not System.Windows.Style sb
-                    || !ReferenceEquals(s.BtnHide.Style, sb) || !ReferenceEquals(s.BtnQaUpdate.Style, sb))
+                    || !UsesStyle(s.BtnHide.Style, sb) || !UsesStyle(s.BtnQaUpdate.Style, sb))
                     throw new Exception("悬浮课表标题栏未引用共用样式");
                 var hw = new HomeworkWindow();
                 try
@@ -7322,7 +7376,7 @@ public partial class App : System.Windows.Application
                 var list = PersonalAgendaService.CustomEntriesForDate(b, new DateTime(2026, 12, 2));
                 if (list.Count != 2 || list[0].Title != "早上") throw new Exception("日程没按时间排序");
                 if (PersonalAgendaService.CustomEntriesForDate(b, new DateTime(2026, 12, 3)).Count != 0)
-                    throw new Exception("把别的日期混进来了");
+                    throw new Exception("把别的日期混进来了：" + PersonalAgendaService.CustomEntriesForDate(b, new DateTime(2026, 12, 3)).Count + " 条");
                 return null;
             });
 
@@ -7638,10 +7692,13 @@ public partial class App : System.Windows.Application
                 if (banner.Name != "运动会") throw new Exception("横幅没取最近的一条：" + banner.Name);
                 if (banner.Number != "3" || banner.Unit != "天") throw new Exception("天数不对：" + banner.Number + banner.Unit);
                 if (banner.MoreCount != 1) throw new Exception("「还有 N 个」算错了：" + banner.MoreCount);
-                // r204：左上角只写「距离 12月20日 星期日」——天数已经在右边大号字里，
-                // 再写一句「还有 3 天」就是同一句话说两遍
+                // r204：左上角只写「距离 12月20日」——天数已经在右边大号字里，
+                // 再写一句「还有 3 天」就是同一句话说两遍；
+                // r234：星期几挪到事件名下方一行（WeekText），左上角不再重复
                 if (!banner.WhenText.StartsWith("距离 ")) throw new Exception("倒计时左上角没有「距离」：" + banner.WhenText);
-                if (!banner.WhenText.Contains("星期")) throw new Exception("倒计时左上角没有星期几：" + banner.WhenText);
+                if (banner.WhenText.Contains("星期")) throw new Exception("星期几应挪到事件名下方那行：" + banner.WhenText);
+                if (string.IsNullOrEmpty(banner.WeekText) || !banner.WeekText.Contains("星期"))
+                    throw new Exception("事件名下方没有星期几：" + banner.WeekText);
                 if (banner.WhenText.Contains("还有"))
                     throw new Exception("倒计时里还写着「还有 N 天」：" + banner.WhenText);
 
@@ -8168,11 +8225,918 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("r218 工作台只看本人课表；节次时间从 Bell 补齐", () =>
+            {
+                var st = Store.LoadSettings();
+                string savedTeacher = st.SelectedTeacher ?? "";
+                string savedClass = st.SelectedClass ?? "";
+                st.SelectedTeacher = "诊断串台老师";
+                st.SelectedClass = "诊断串台班级";
+                var (who, _, _) = global::ClassBulletinApp.MainWindow.OwnWorkbenchSchedule();
+                if (who == "诊断串台老师" || who == "诊断串台班级")
+                    throw new Exception("工作台跟了顶栏切换对象：" + who);
+                st.SelectedTeacher = savedTeacher;
+                st.SelectedClass = savedClass;
+
+                var sch = new ScheduleFile
+                {
+                    Bell = new BellSchedule
+                    {
+                        Periods = new List<PeriodTime>
+                        {
+                            new PeriodTime { Index = 3, TimeRange = "10:00-10:45" }
+                        }
+                    }
+                };
+                var row = new PeriodRow { Period = 3, PeriodText = "第3节" };
+                if (global::ClassBulletinApp.MainWindow.WorkbenchPeriodTime(sch, row) != "10:00–10:45")
+                    throw new Exception("教师课表没带时间时没从作息表补齐");
+                return null;
+            });
+
+            Check("r219 周期 / 跨天日程按日展开；导入导出整包可往返", () =>
+            {
+                var board = new PersonalAgendaBoard();
+                board.Items.Add(new AgendaItem
+                {
+                    Id = "ag-week", Title = "班主任会议", Date = "2026-11-30",
+                    Start = "15:00", End = "16:00", Repeat = AgendaRepeat.Weekly, RepeatWeekdays = "1"
+                });
+                board.Items.Add(new AgendaItem
+                {
+                    Id = "ag-cross", Title = "外出培训", Date = "2026-12-02",
+                    Start = "2026-12-02 18:00", End = "2026-12-04 12:00"
+                });
+                if (!PersonalAgendaService.OccurrencesForDate(board, new DateTime(2026, 12, 7))
+                        .Any(x => x.Item.Id == "ag-week")) throw new Exception("每周一的会没在周一展开");
+                if (PersonalAgendaService.OccurrencesForDate(board, new DateTime(2026, 12, 8))
+                        .Any(x => x.Item.Id == "ag-week")) throw new Exception("周二不该出现周一的会");
+                var middle = PersonalAgendaService.OccurrencesForDate(board, new DateTime(2026, 12, 3))
+                    .FirstOrDefault(x => x.Item.Id == "ag-cross");
+                if (middle == null || !middle.Continuation) throw new Exception("跨天中间日没有标持续中");
+
+                string json = PersonalAgendaService.ExportJson(board);
+                bool ok = PersonalAgendaService.TryImportJson(json, "replace", out var back, out string error);
+                if (!ok || back == null) throw new Exception("导入失败：" + error);
+                if (back.Items.Count != 2
+                    || back.Items.FirstOrDefault(x => x.Id == "ag-week")?.Repeat != AgendaRepeat.Weekly
+                    || back.Items.FirstOrDefault(x => x.Id == "ag-cross")?.End != "2026-12-04 12:00")
+                    throw new Exception("导入后周期规则或跨天时间丢了");
+                return null;
+            });
+
+            Check("r220 教室机班级工作台：策略 / 模块权限 / 卡片与快捷栏", () =>
+            {
+                if (!WorkspacePolicy.ShouldShowClassroomWorkbench(true)) throw new Exception("教室机没进班级工作台");
+                if (!WorkspacePolicy.CanEditClassroomModules(true, UserRole.Student)
+                    || WorkspacePolicy.CanEditClassroomModules(true, UserRole.Teacher))
+                    throw new Exception("模块设置权限不对（应只有电教管理员可改）");
+                var mods = WorkspaceModuleKeys.NormalizeClassroom(new Dictionary<string, bool>
+                {
+                    [WorkspaceModuleKeys.ClassroomHomework] = false,
+                    [WorkspaceModuleKeys.ClassroomMissing] = false,
+                    [WorkspaceModuleKeys.Countdown] = false
+                });
+                if (!mods[WorkspaceModuleKeys.ClassroomHomework] || !mods[WorkspaceModuleKeys.ClassroomMissing]
+                    || mods[WorkspaceModuleKeys.Countdown])
+                    throw new Exception("教室机作业 / 缺交卡没强制开 / 可选项没生效");
+
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    Modules = mods,
+                    HomeworkRows = new List<WorkspaceCards.ClassBoardLine>
+                        { new() { Text = "语文：背诵课文" } },
+                    MissingRows = new List<WorkspaceCards.ClassBoardLine>
+                        { new() { Text = "数学：王小明" } },
+                    QuickLaunch = new List<QuickLaunchItem> { new() { Name = "班班通", Path = "C:\\x.exe" } }
+                });
+                if (!wb.ClassroomMode || !wb.DiagQuickBarVisible) throw new Exception("教室模式或底部快捷栏没生效");
+                if (!wb.DiagClassesTitle.Contains("本班")) throw new Exception("教室机卡片标题没换成本班口径");
+                if (!wb.DiagHomeworkVisible || !wb.DiagMissingVisible)
+                    throw new Exception("作业公示 / 缺交名单没有拆成两张独立卡");
+                if (wb.DiagHomeworkCount != 1 || wb.DiagMissingCount != 1)
+                    throw new Exception("两张独立卡的行数不对");
+                wb.Render(new WorkbenchModel { Modules = WorkspaceModuleKeys.Normalize(null, null) });
+                if (wb.ClassroomMode) throw new Exception("切回教师模式后还留着教室机文案");
+                if (wb.DiagHomeworkVisible || wb.DiagMissingVisible)
+                    throw new Exception("教师模式还露着教室机专用卡");
+                return null;
+            });
+
+            Check("r222 教室机标题：管理员叫「某班工作台」、默认 24 号黑色加粗", () =>
+            {
+                string cls = "七年级(1)班";
+                if (global::ClassBulletinApp.MainWindow.ClassroomWorkbenchTitle(cls, true) != cls + "工作台")
+                    throw new Exception("电教管理员没看到「某班工作台」");
+                if (global::ClassBulletinApp.MainWindow.ClassroomWorkbenchTitle(cls, false) != cls + "班级工作台")
+                    throw new Exception("非管理员账号的旧标题被改坏了");
+                var st = new AppSettings();
+                // r231：标题改成精确磅值；r232：默认值改成 24 号黑色加粗（黑色必须写死，
+                // 颜色为空=跟随主题，大屏上会被主题色染掉）
+                if (st.ClassroomTitleStyle == null || !st.ClassroomTitleStyle.Bold)
+                    throw new Exception("标题格式默认不是 24 号黑色加粗");
+                if (System.Math.Abs(st.ClassroomTitleStyle.ResolveSize(56) - 24) > 0.01)
+                    throw new Exception("教室标题默认不是 24 号：" + st.ClassroomTitleStyle.ResolveSize(56));
+                if (!string.Equals(st.ClassroomTitleStyle.Color, "#000000", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("教室标题默认色不是黑色：" + st.ClassroomTitleStyle.Color);
+                if (st.ClassroomCardTextStyle == null
+                    || System.Math.Abs(st.ClassroomCardTextStyle.ResolveSize(24) - 20) > 0.01)
+                    throw new Exception("教室卡片正文默认不是 20 号");
+                if (!string.Equals(st.ClassroomCardTextStyle.Color, "#000000", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("教室卡片正文默认色不是黑色：" + st.ClassroomCardTextStyle.Color);
+                // 老配置只有 sizeLevel=5 的情况：必须还换算成 56 号，不然升级后大屏标题会变小
+                var legacy = new WorkbenchTextStyle { SizeLevel = 5, Bold = true };
+                if (System.Math.Abs(legacy.ResolveSize(56) - 56) > 0.01)
+                    throw new Exception("老配置的档位 5 没换算成 56 号：" + legacy.ResolveSize(56));
+                if (st.ClassroomLessonScope != WorkspaceModuleKeys.LessonScopeAll)
+                    throw new Exception("课程卡默认不是整天");
+                return null;
+            });
+
+            Check("r223 课程卡整天 / 正在上+两节切换与无时间兜底", () =>
+            {
+                if (WorkspaceModuleKeys.NormalizeLessonScope(null) != WorkspaceModuleKeys.LessonScopeAll
+                    || WorkspaceModuleKeys.NormalizeLessonScope("junk") != WorkspaceModuleKeys.LessonScopeAll
+                    || WorkspaceModuleKeys.NormalizeLessonScope("focus") != WorkspaceModuleKeys.LessonScopeFocus)
+                    throw new Exception("课程范围配置归一化不对");
+
+                var rows = new List<AgendaEntry>
+                {
+                    new() { Time = "08:00-08:45", Title = "第一节" },
+                    new() { Time = "10:00-10:45", Title = "第二节" },
+                    new() { Time = "10:55-11:40", Title = "第三节" },
+                    new() { Time = "14:00-14:45", Title = "第四节" }
+                };
+                var ongoing = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    rows, new DateTime(2026, 12, 2, 10, 30, 0), out string note);
+                if (ongoing.Count != 3 || ongoing[0].Title != "第二节" || ongoing[2].Title != "第四节")
+                    throw new Exception("正在上 + 接下来两节取错了：" + string.Join("/", ongoing.Select(x => x.Title)));
+                var before = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    rows, new DateTime(2026, 12, 2, 9, 0, 0), out note);
+                if (before.Count != 3 || before[0].Title != "第二节")
+                    throw new Exception("上课前没从第一节未来课开始取三节");
+                var after = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    rows, new DateTime(2026, 12, 2, 20, 0, 0), out note);
+                if (after.Count != 0 || !note.Contains("结束"))
+                    throw new Exception("全天上完后还摆着旧课 / 没说明");
+                var noTime = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    new List<AgendaEntry> { new() { Time = "第3节", Title = "无时间" } },
+                    new DateTime(2026, 12, 2, 10, 30, 0), out note);
+                if (noTime.Count != 1 || !note.Contains("没配时间"))
+                    throw new Exception("没配作息时间时没回退整天");
+
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    LessonScope = WorkspaceModuleKeys.LessonScopeFocus,
+                    Modules = WorkspaceModuleKeys.ClassroomPreset()
+                });
+                if (!wb.DiagLessonScopeVisible || wb.DiagLessonScopeButton != "看整天")
+                    throw new Exception("教室卡没显示范围切换按钮 / 文案不对");
+                wb.Render(new WorkbenchModel { Modules = WorkspaceModuleKeys.Normalize(null, null) });
+                if (wb.DiagLessonScopeVisible) throw new Exception("教师工作台露出了教室机专用切换");
+                return null;
+            });
+
+            Check("r224 教室机卡片正文大屏化：字号 / 加粗 / 颜色与整体缩放", () =>
+            {
+                var st = new AppSettings();
+                // r232：默认精确磅值改成 20 号黑色；档位仍留 2（老配置 size 为 0 时的回退口径）
+                if (st.ClassroomCardTextStyle == null || st.ClassroomCardTextStyle.SizeLevel != 2)
+                    throw new Exception("卡片正文默认档位不是 24 号档（下标 2）");
+                if (System.Math.Abs(st.ClassroomCardTextStyle.ResolveSize(24) - 20) > 0.01)
+                    throw new Exception("卡片正文默认字号不是 20 号");
+                if (System.Math.Abs(DoodleStyle.BigSizeOf(2) - 24) > 0.01)
+                    throw new Exception("大屏档位 2 不是 24 号");
+                if (st.ClassroomCardOrder.Length != 0)
+                    throw new Exception("教室机卡片摆放默认应是空串（= 教室机默认布局）");
+
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    Modules = WorkspaceModuleKeys.ClassroomPreset(),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 32, Bold = true, Color = "#FF0000" }
+                });
+                if (System.Math.Abs(wb.DiagRowFontSize - 32) > 0.01)
+                    throw new Exception("卡片正文没按所选字号放大：" + wb.DiagRowFontSize);
+                if (wb.DiagCardTitleFontSize <= 12)
+                    throw new Exception("卡片标题没跟着正文一起放大");
+                if (!wb.DiagContentWeight.Contains("Bold"))
+                    throw new Exception("加粗没生效");
+                if (!wb.DiagContentColor.Contains("FF0000"))
+                    throw new Exception("正文颜色没生效：" + wb.DiagContentColor);
+
+                wb.Render(new WorkbenchModel { Modules = WorkspaceModuleKeys.Normalize(null, null) });
+                if (System.Math.Abs(wb.DiagRowFontSize - 12.5) > 0.01)
+                    throw new Exception("切回教师工作台后字号没恢复：" + wb.DiagRowFontSize);
+                if (!wb.DiagContentWeight.Contains("Normal"))
+                    throw new Exception("切回教师工作台后加粗没恢复");
+                return null;
+            });
+
+            Check("r225 工作台列数：教师机默认 3、教室机默认 2，1–4 列都能铺且切列不丢卡（离线）", () =>
+            {
+                var st = new AppSettings();
+                if (st.WorkspaceColumnCount != 3 || st.ClassroomColumnCount != 2)
+                    throw new Exception("默认列数不对：教师 " + st.WorkspaceColumnCount
+                        + " / 教室 " + st.ClassroomColumnCount);
+                if (WorkspaceModuleKeys.NormalizeColumnCount(0, 3) != 3
+                    || WorkspaceModuleKeys.NormalizeColumnCount(9, 2) != 2
+                    || WorkspaceModuleKeys.NormalizeColumnCount(-1, 3) != 3
+                    || WorkspaceModuleKeys.NormalizeColumnCount(2, 3) != 2
+                    || WorkspaceModuleKeys.NormalizeColumnCount(1, 3) != 1)
+                    throw new Exception("列数没夹到 1–4");
+
+                // 教室机 2 列默认：左边作业 / 缺交 / 值日，右边课表 / 倒计时 —— 大屏一眼能扫
+                var d2 = WorkbenchView.NormalizeLayout(null, null, 2, true);
+                if (d2.Length != 2) throw new Exception("教室机 2 列默认布局不是两段");
+                if (!d2[0].Contains(WorkspaceModuleKeys.ClassroomHomework)
+                    || !d2[0].Contains(WorkspaceModuleKeys.ClassroomMissing)
+                    || !d2[1].Contains(WorkspaceModuleKeys.Schedule))
+                    throw new Exception("教室机 2 列默认摆放不对：" + string.Join(" | ", d2));
+
+                var d3 = WorkbenchView.NormalizeLayout(null, null, 3, false);
+                if (d3.Length != 3 || !d3[0].Contains(WorkspaceModuleKeys.Todo)
+                    || !d3[2].Contains(WorkspaceModuleKeys.Schedule))
+                    throw new Exception("教师机 3 列默认摆放变了：" + string.Join(" | ", d3));
+
+                // 3 段老存档在 2 列下：多出来的段并进最后一列，卡片一个都不能少
+                var merged = WorkbenchView.NormalizeLayout("todo,notice|classes,duty|countdown,schedule",
+                    null, 2, false);
+                if (merged.Length != 2) throw new Exception("3 段存档归一成 2 列失败");
+                string all = string.Join(",", merged);
+                foreach (var key in new[] { WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Classes,
+                                            WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Schedule })
+                    if (!all.Contains(key)) throw new Exception("切列数丢了卡：" + key);
+
+                // 界面：1 / 2 / 3 / 4 列都能铺，卡片总数不变
+                var wb = new WorkbenchView();
+                int total = WorkbenchView.Supported.Length;
+                foreach (int n in new[] { 2, 4, 1, 3 })
+                {
+                    wb.Render(new WorkbenchModel
+                    {
+                        ColumnCount = n,
+                        Modules = WorkspaceModuleKeys.Normalize(null, null)
+                    });
+                    if (wb.DiagColumnCount != n)
+                        throw new Exception(n + " 列没铺出来，实际 " + wb.DiagColumnCount);
+                    int got = wb.DiagCardKeys
+                        .Split(new[] { ',', '|' }, StringSplitOptions.RemoveEmptyEntries).Length;
+                    if (got != total)
+                        throw new Exception(n + " 列时卡片丢了：" + got + "/" + total);
+                }
+                if (wb.DiagColumnCount != 3) throw new Exception("列数没回到 3");
+                return null;
+            });
+
+            Check("r226 卡片格式：精确磅值 1 号步进 + 逐卡字号/底色（教师机与教室机各存一套）", () =>
+            {
+                var def = new AppSettings();
+                if (System.Math.Abs(def.WorkspaceCardTextStyle.ResolveSize(12.5) - 12.5) > 0.01)
+                    throw new Exception("教师机默认字号不是 12.5 号：" + def.WorkspaceCardTextStyle.ResolveSize(12.5));
+                if (System.Math.Abs(def.ClassroomCardTextStyle.ResolveSize(24) - 20) > 0.01)
+                    throw new Exception("教室机默认字号不是 20 号");
+                // v1.0.35 及以前只存了档位（没有 Size）：必须按档位回落，不能掉成 13 号
+                var legacy = new WorkbenchTextStyle { SizeLevel = 5 };
+                if (System.Math.Abs(legacy.ResolveSize(24) - 56) > 0.01)
+                    throw new Exception("只有档位的老配置没按档位回落：" + legacy.ResolveSize(24));
+
+                var before = Store.LoadSettings();
+                var backupGlobal = before.ClassroomCardTextStyle;
+                var backupCards = before.ClassroomCardStyles;
+                try
+                {
+                    var win = new WorkbenchCardStyleWindow(true);
+                    // 教室机清单 = 两张专属卡 + 六个两边都有的卡
+                    if (win.DiagCardItemCount != 8)
+                        throw new Exception("教室机卡片清单数量不对：" + win.DiagCardItemCount);
+
+                    win.DiagSelect(WorkspaceModuleKeys.ClassroomHomework);
+                    win.DiagSetSize(30);
+                    win.DiagSetBackgroundValue("#FFF7E6");
+                    var card = win.DiagCard(WorkspaceModuleKeys.ClassroomHomework);
+                    if (card == null || System.Math.Abs(card.Size - 30) > 0.01 || card.Background != "#FFF7E6")
+                        throw new Exception("这张卡的字号 / 底色没写进草稿");
+                    win.DiagSave();
+
+                    var st2 = Store.LoadSettings();
+                    if (!st2.ClassroomCardStyles.TryGetValue(WorkspaceModuleKeys.ClassroomHomework, out var saved)
+                        || System.Math.Abs(saved.Size - 30) > 0.01 || saved.Background != "#FFF7E6")
+                        throw new Exception("逐卡设置没落盘");
+                    if (st2.WorkspaceCardStyles.Count != 0)
+                        throw new Exception("教室机的逐卡设置串到教师机了");
+
+                    var wb2 = new WorkbenchView();
+                    wb2.Render(new WorkbenchModel
+                    {
+                        ClassroomMode = true,
+                        Modules = WorkspaceModuleKeys.ClassroomPreset(),
+                        CardTextStyle = st2.ClassroomCardTextStyle,
+                        CardStyles = st2.ClassroomCardStyles
+                    });
+                    if (System.Math.Abs(wb2.DiagCardFontSize(WorkspaceModuleKeys.ClassroomHomework) - 30) > 0.01)
+                        throw new Exception("作业公示卡没吃到自己的字号："
+                            + wb2.DiagCardFontSize(WorkspaceModuleKeys.ClassroomHomework));
+                    if (!wb2.DiagCardBackground(WorkspaceModuleKeys.ClassroomHomework).Contains("FFF7E6"))
+                        throw new Exception("卡片底色没落到卡上："
+                            + wb2.DiagCardBackground(WorkspaceModuleKeys.ClassroomHomework));
+                    if (wb2.DiagCardFontSize(WorkspaceModuleKeys.ClassroomMissing) > 0.01)
+                        throw new Exception("缺交名单被顺带改了（应该跟随默认）");
+
+                    // 教师机窗口：清单里没有教室机专属卡，最大字号也更小（48 号够文档阅读）
+                    var tw = new WorkbenchCardStyleWindow(false);
+                    if (tw.DiagCardItemCount != 10)
+                        throw new Exception("教师机卡片清单数量不对：" + tw.DiagCardItemCount);
+                }
+                finally
+                {
+                    var restore = Store.LoadSettings();
+                    restore.ClassroomCardTextStyle = backupGlobal ?? new WorkbenchTextStyle { SizeLevel = 2, Size = 20, Color = "#000000" };
+                    restore.ClassroomCardStyles = backupCards ?? new();
+                    Store.SaveSettings(restore);
+                }
+                return null;
+            });
+
+            Check("r227 教室机作业/缺交卡头有编辑入口，教师机不露（教室机是板书唯一写者）", () =>
+            {
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    Modules = WorkspaceModuleKeys.ClassroomPreset()
+                });
+                if (!wb.DiagHomeworkEditVisible || !wb.DiagMissingEditVisible)
+                    throw new Exception("教室机两张卡的编辑入口没露出来");
+                wb.Render(new WorkbenchModel { Modules = WorkspaceModuleKeys.Normalize(null, null) });
+                if (wb.DiagHomeworkEditVisible || wb.DiagMissingEditVisible)
+                    throw new Exception("教师工作台露出了教室机专用编辑入口");
+                return null;
+            });
+
+            Check("r228 教室机按钮半速放大并封顶：正文再大也不许按钮比内容抢眼", () =>
+            {
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    Modules = WorkspaceModuleKeys.ClassroomPreset(),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 88 }
+                });
+                if (System.Math.Abs(wb.DiagBodyFontSize - 88) > 0.01)
+                    throw new Exception("正文没按 88 号放大：" + wb.DiagBodyFontSize);
+                if (wb.DiagLinkFontSize > 18.01)
+                    throw new Exception("卡片文字链字号没封顶：" + wb.DiagLinkFontSize);
+                if (wb.DiagActionFontSize > 20.01)
+                    throw new Exception("顶部按钮字号没封顶：" + wb.DiagActionFontSize);
+
+                // 24 号（教室机默认）：按钮比正文小一圈，别反过来
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    Modules = WorkspaceModuleKeys.ClassroomPreset(),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 24 }
+                });
+                if (wb.DiagActionFontSize >= wb.DiagBodyFontSize)
+                    throw new Exception("默认 24 号时按钮比正文还大：" + wb.DiagActionFontSize);
+                if (wb.DiagLinkFontSize >= wb.DiagBodyFontSize)
+                    throw new Exception("默认 24 号时卡片文字链比正文还大：" + wb.DiagLinkFontSize);
+
+                // 教师机模板保持原样：12，不能被教室机的封顶逻辑改到
+                wb.Render(new WorkbenchModel { Modules = WorkspaceModuleKeys.Normalize(null, null) });
+                if (System.Math.Abs(wb.DiagLinkFontSize - 12) > 0.01
+                    || System.Math.Abs(wb.DiagActionFontSize - 13) > 0.01)
+                    throw new Exception("教师机按钮字号被改了：" + wb.DiagLinkFontSize + "/" + wb.DiagActionFontSize);
+                return null;
+            });
+
+            Check("r230 卡片底色可统一设也可单张覆盖；字号下限放到 5 号", () =>
+            {
+                if (WorkbenchTextStyle.MinSize != 5)
+                    throw new Exception("字号下限不是 5：" + WorkbenchTextStyle.MinSize);
+                if (System.Math.Abs(new WorkbenchTextStyle { Size = 2 }.ResolveSize(12.5) - 5) > 0.001)
+                    throw new Exception("2 号没有被夹到下限 5 号");
+
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    Modules = WorkspaceModuleKeys.Normalize(null, null),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 12.5, Background = "#FFF7E6" },
+                    CardStyles = new Dictionary<string, WorkbenchCardStyle>
+                    {
+                        [WorkspaceModuleKeys.Notice] = new WorkbenchCardStyle { Background = "#EAF2FF" }
+                    }
+                });
+
+                // ① 没单设的卡继承「全部卡片（默认）」的浅黄
+                string def = wb.DiagCardBackground(WorkspaceModuleKeys.Todo);
+                if (!string.Equals(def, "#FFFFF7E6", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("「全部卡片」的底色没落到没单设的卡上：" + def);
+
+                // ② 单设过的卡：自己的浅蓝赢，不被默认盖掉
+                string own = wb.DiagCardBackground(WorkspaceModuleKeys.Notice);
+                if (!string.Equals(own, "#FFEAF2FF", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("单卡底色被默认盖掉了：" + own);
+
+                // ③ 倒计时卡的琥珀底只有在谁都没设底色时才出现
+                string cd = wb.DiagCardBackground(WorkspaceModuleKeys.Countdown);
+                if (!string.Equals(cd, "#FFFFF7E6", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("倒计时卡没跟默认底色走：" + cd);
+
+                // ④ 默认不设底色时，倒计时卡要回到琥珀底（不再是浅黄）
+                wb.Render(new WorkbenchModel
+                {
+                    Modules = WorkspaceModuleKeys.Normalize(null, null),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 12.5 },
+                    CardStyles = new Dictionary<string, WorkbenchCardStyle>()
+                });
+                string cd2 = wb.DiagCardBackground(WorkspaceModuleKeys.Countdown);
+                if (string.Equals(cd2, "#FFFFF7E6", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("没设底色时倒计时卡不该是浅黄");
+                return null;
+            });
+
+            Check("r230 科目框改成可编辑下拉后，打字仍然能回写到条目", () =>
+            {
+                var win = new HomeworkEditWindow(new ScheduleCore.Models.HomeworkBoard());
+                // 不 Show：直接把内容树量一次，让 ItemsControl 把条目容器生出来（模板里的 ComboBox 才有实例）
+                if (win.Content is System.Windows.FrameworkElement content)
+                {
+                    content.Measure(new System.Windows.Size(800, 760));
+                    content.Arrange(new System.Windows.Rect(0, 0, 800, 760));
+                    content.UpdateLayout();
+                }
+
+                System.Windows.Controls.ComboBox? combo = null;
+                void Walk(System.Windows.DependencyObject d)
+                {
+                    if (combo != null) return;
+                    // 窗里还有「主题风格」那个下拉，这里只要可编辑的那个（科目框）
+                    if (d is System.Windows.Controls.ComboBox c && c.IsEditable) { combo = c; return; }
+                    int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(d);
+                    for (int i = 0; i < n && combo == null; i++)
+                        Walk(System.Windows.Media.VisualTreeHelper.GetChild(d, i));
+                }
+                if (win.Content is System.Windows.DependencyObject root) Walk(root);
+                if (combo == null) throw new Exception("内容树里没找到可编辑的科目下拉框");
+                if (!combo.IsEditable) throw new Exception("科目框不是可编辑下拉");
+                if (combo.ItemsSource == null) throw new Exception("科目下拉没有候选清单");
+
+                combo.Text = "数学";
+                var board = win.BuildBoard();
+                if (board.Items.Count == 0)
+                    throw new Exception("条目没了");
+                if (board.Items[0].Subject != "数学")
+                    throw new Exception("打字没回写到科目：" + board.Items[0].Subject);
+                return null;
+            });
+
+            Check("r231 教师机也能把卡片字号调到 5 号（原来是全局夹在 10 号）", () =>
+            {
+                // 教师机：全局 5 号 —— 走 ApplyWorkbenchDisplay 那条路
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    Modules = WorkspaceModuleKeys.Normalize(null, null),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 5 }
+                });
+                if (System.Math.Abs(wb.DiagBodyFontSize - 5) > 0.001)
+                    throw new Exception("教师机全局 5 号被夹成了 " + wb.DiagBodyFontSize);
+                if (wb.DiagLinkFontSize > wb.DiagBodyFontSize + 0.001)
+                    throw new Exception("5 号时按钮比正文还大：" + wb.DiagLinkFontSize);
+
+                // 教师机：单卡 5 号 —— 走 ApplyCardStyles 那条路，两条都得通
+                wb.Render(new WorkbenchModel
+                {
+                    Modules = WorkspaceModuleKeys.Normalize(null, null),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 12.5 },
+                    CardStyles = new Dictionary<string, WorkbenchCardStyle>
+                    {
+                        [WorkspaceModuleKeys.Notice] = new WorkbenchCardStyle { Size = 5 }
+                    }
+                });
+                if (System.Math.Abs(wb.DiagCardFontSize(WorkspaceModuleKeys.Notice) - 5) > 0.001)
+                    throw new Exception("教师机单卡 5 号没生效：" + wb.DiagCardFontSize(WorkspaceModuleKeys.Notice));
+
+                // 教室机同一个值也要一致（默认 24，别因为基准不同又夹回 10）
+                wb.Render(new WorkbenchModel
+                {
+                    ClassroomMode = true,
+                    Modules = WorkspaceModuleKeys.ClassroomPreset(),
+                    CardTextStyle = new WorkbenchTextStyle { Size = 5 }
+                });
+                if (System.Math.Abs(wb.DiagBodyFontSize - 5) > 0.001)
+                    throw new Exception("教室机全局 5 号被夹成了 " + wb.DiagBodyFontSize);
+                return null;
+            });
+
+            Check("r231 圆角玻璃外壳默认关闭；关闭时顶栏与侧栏同色、三档窗口风格置灰", () =>
+            {
+                // ① 类型默认值必须关闭。开着等于整窗软件渲染，新装机器不能一上来就踩这个坑。
+                //   ★ 这里查 new AppSettings() 而不是 Store.LoadSettings()：后者读的是用户配置，
+                //     用户自己勾过开关就成 true 了，跟「默认值」没关系。
+                if (new AppSettings().ShellLayered)
+                    throw new Exception("ShellLayered 的默认值应该是 false");
+
+                // ② 临时把诊断目录里的配置压成「关闭」，构造一个主窗验行为，验完还原
+                bool before = Store.LoadSettings().ShellLayered;
+                try
+                {
+                    var seed = Store.LoadSettings();
+                    seed.ShellLayered = false;
+                    Store.SaveSettings(seed);
+
+                    var mw = new MainWindow();
+                    try
+                    {
+                        // 关着的时候窗口不能是分层窗口 —— 否则圆角和投影还会冒出来
+                        if (mw.DiagAllowsTransparency || mw.DiagShellLayered)
+                            throw new Exception("外壳关着却仍然开了 AllowsTransparency（分层窗口 = 软件渲染）");
+
+                        // 关闭外壳时的顶栏配色：
+                        //   · 自定义了桌面配色 → 顶栏透明透出窗体那一整块（r233 方案 A：渐变只画一次）；
+                        //   · 没自定义 → 走「资源管理器」口径（顶栏 #F6F7F9 / 窗体 #F0F2F5 差半档 + 一条 1px 细线）。
+                        bool custom = PaletteOverrides.HasDeskColor(Store.LoadSettings());
+                        if (custom && !mw.DiagTitleBarFollowsDesk)
+                            throw new Exception("自定义桌面配色后顶栏没有透出窗体那一整块（还在自己铺一遍）");
+                        if (!custom && !mw.DiagShellUsesExplorerColors)
+                            throw new Exception("关闭外壳后顶栏没有走资源管理器配色");
+
+                        // 设置页控件要如实反映「关」：开关没勾、三档整体置灰
+                        mw.DiagInitShell();
+                        if (mw.DiagShellLayeredChecked)
+                            throw new Exception("设置页「启用圆角玻璃外壳」没有反映关闭状态");
+                        if (mw.DiagShellStyleBoxEnabled)
+                            throw new Exception("外壳关着时三档「窗口风格」应当整体置灰，否则用户拉了也没用");
+                    }
+                    finally
+                    {
+                        try { mw.Close(); } catch { }
+                    }
+                }
+                finally
+                {
+                    var restore = Store.LoadSettings();
+                    restore.ShellLayered = before;
+                    Store.SaveSettings(restore);
+                }
+                return null;
+            });
+
+            Check("r232 值日便签「只看今天」：标题跟模式走，今天判据只有一处", () =>
+            {
+                var all = new DutyBoard();
+                if (all.DisplayTitle() != DutyBoard.AllDutyTitle)
+                    throw new Exception("默认标题不是「值日生名单」：" + all.DisplayTitle());
+                var today = new DutyBoard { Title = "", OnlyToday = true };
+                if (today.DisplayTitle() != DutyBoard.TodayDutyTitle)
+                    throw new Exception("只看今天时标题不是「今天值日」：" + today.DisplayTitle());
+                // 用户自己起的名字不能被模式覆盖
+                var named = new DutyBoard { Title = "三班轮值", OnlyToday = true };
+                if (named.DisplayTitle() != "三班轮值") throw new Exception("用户自定义标题被模式改掉了");
+
+                // 判据：空 / 「每天」/ 今天对应的星期 都算今天，其余不算
+                var day = new DateTime(2026, 12, 3);   // 周四
+                if (!WorkspaceCards.IsTodayDuty("", day) || !WorkspaceCards.IsTodayDuty("每天", day)
+                    || !WorkspaceCards.IsTodayDuty("周四", day))
+                    throw new Exception("空 / 每天 / 今天 没被判成今天");
+                if (WorkspaceCards.IsTodayDuty("周一", day) || WorkspaceCards.IsTodayDuty("周五", day))
+                    throw new Exception("别的星期被误判成今天");
+
+                // 过滤后条数：每天 + 周四 = 2 条
+                var b = new DutyBoard
+                {
+                    OnlyToday = true,
+                    Items = new List<DutyItem>
+                    {
+                        new() { Day = "每天", Names = "甲" },
+                        new() { Day = "周四", Names = "乙" },
+                        new() { Day = "周一", Names = "丙" }
+                    }
+                };
+                int kept = b.SortedItems().Count(x => WorkspaceCards.IsTodayDuty(x.Day, day));
+                if (kept != 2) throw new Exception("「只看今天」过滤条数不对：" + kept);
+                // ★ 数据本身一条不能少：只看今天只是显示层过滤
+                if (b.LiveCount != 3) throw new Exception("过滤把数据删了（应该只影响显示）");
+                return null;
+            });
+
+            Check("r232 教室机字体默认值迁移只动「还停在老默认」的机器", () =>
+            {
+                var fresh = new AppSettings();
+                if (fresh.WorkbenchFontDefaultsRev != 0) throw new Exception("迁移代次初始值不是 0");
+                if (fresh.ClassroomTitleStyle.Color != "#000000" || fresh.ClassroomCardTextStyle.Color != "#000000")
+                    throw new Exception("默认色没写死成黑色（颜色为空 = 跟随主题，大屏会被染掉）");
+
+                // 诊断模式本来就禁止写盘，迁移方法会主动跳过（免得代次撒谎）；
+                // 那种情况下这里只验默认值，行为验证交给真机。
+                if (!Store.EnablePersistence || Store.SuppressWrites) return null;
+
+                var old = new AppSettings
+                {
+                    ClassroomTitleStyle = new WorkbenchTextStyle { Size = 56, Bold = true, Color = "" },
+                    ClassroomCardTextStyle = new WorkbenchTextStyle { SizeLevel = 2, Size = 24 }
+                };
+                Store.UpgradeWorkbenchFontDefaults(old);
+                if (Math.Abs(old.ClassroomTitleStyle.Size - 24) > 0.01 || old.ClassroomTitleStyle.Color != "#000000")
+                    throw new Exception("老默认的标题（56 号跟随主题）没迁到 24 号黑色");
+                if (Math.Abs(old.ClassroomCardTextStyle.Size - 20) > 0.01 || old.ClassroomCardTextStyle.Color != "#000000")
+                    throw new Exception("老默认的卡片正文（24 号跟随主题）没迁到 20 号黑色");
+
+                // 用户自己调过的值一个都不许动
+                var custom = new AppSettings
+                {
+                    ClassroomTitleStyle = new WorkbenchTextStyle { Size = 40, Bold = false, Color = "#C0392B" },
+                    ClassroomCardTextStyle = new WorkbenchTextStyle { Size = 30, Color = "#2D6CDF" }
+                };
+                Store.UpgradeWorkbenchFontDefaults(custom);
+                if (Math.Abs(custom.ClassroomTitleStyle.Size - 40) > 0.01
+                    || custom.ClassroomTitleStyle.Color != "#C0392B"
+                    || Math.Abs(custom.ClassroomCardTextStyle.Size - 30) > 0.01)
+                    throw new Exception("迁移踩掉了用户自己调过的字号 / 颜色");
+                return null;
+            });
+
+            Check("r232 自定义底色：纯色 / 双色渐变 / 清空回主题", () =>
+            {
+                if (PaletteOverrides.Make("", "", 90) != null)
+                    throw new Exception("第一色为空时应该返回 null（= 不覆盖，跟随主题）");
+                if (PaletteOverrides.Make("#F1F4F9", "", 90) is not System.Windows.Media.SolidColorBrush solid
+                    || solid.Color != System.Windows.Media.Color.FromRgb(0xF1, 0xF4, 0xF9))
+                    throw new Exception("单色没生成纯色画刷");
+                if (PaletteOverrides.Make("#FFFFFF", "#E4E9EE", 90) is not System.Windows.Media.LinearGradientBrush grad)
+                    throw new Exception("两色不同没生成渐变画刷");
+                if (grad.GradientStops.Count != 2) throw new Exception("渐变端点不是两个");
+                // 90° = 上到下：起点在上、终点在下
+                if (!(grad.StartPoint.Y < grad.EndPoint.Y)) throw new Exception("90° 不是上到下");
+                // 0° = 左到右
+                var horizon = PaletteOverrides.Make("#FFFFFF", "#E4E9EE", 0) as System.Windows.Media.LinearGradientBrush;
+                if (horizon == null || !(horizon.StartPoint.X < horizon.EndPoint.X))
+                    throw new Exception("0° 不是左到右");
+                // 两色相同 = 纯色（省一层渐变渲染）
+                if (PaletteOverrides.Make("#FFFFFF", "#FFFFFF", 90) is not System.Windows.Media.SolidColorBrush)
+                    throw new Exception("同色两端没退化成纯色");
+                // 玻璃外壳用的半透明版本：alpha 必须真的压下去
+                var glass = PaletteOverrides.Make("#FFFFFF", "#E4E9EE", 90, 0xE8) as System.Windows.Media.LinearGradientBrush;
+                if (glass == null || glass.GradientStops[0].Color.A != 0xE8)
+                    throw new Exception("半透明版本没压 alpha");
+                return null;
+            });
+
+            Check("r232 卡片都有圆角描边；关闭外壳走资源管理器配色；顶栏两段标题同字号", () =>
+            {
+                if (Math.Abs(global::ClassBulletinApp.MainWindow.DiagCardEdgeThickness("AppCard") - 1) > 0.01)
+                    throw new Exception("AppCard 没有 1px 描边（浅底色时卡片会糊在页面里）");
+                if (Math.Abs(global::ClassBulletinApp.MainWindow.DiagCardEdgeThickness("GroupCard") - 1) > 0.01)
+                    throw new Exception("GroupCard 没有 1px 描边");
+
+                bool before = Store.LoadSettings().ShellLayered;
+                var deskBefore = (Store.LoadSettings().DeskColor, Store.LoadSettings().DeskColor2);
+                try
+                {
+                    var seed = Store.LoadSettings();
+                    seed.ShellLayered = false;
+                    // ★ r233：自定义桌面色会改走「顶栏透明透出」口径，这里必须清空才能验资源管理器口径
+                    seed.DeskColor = "";
+                    seed.DeskColor2 = "";
+                    Store.SaveSettings(seed);
+
+                    var mw = new MainWindow();
+                    try
+                    {
+                        if (!mw.DiagShellUsesExplorerColors)
+                            throw new Exception("关闭外壳后顶栏 / 窗体底不是资源管理器口径");
+                        if (!mw.DiagTitleBarHasBottomLine)
+                            throw new Exception("资源管理器口径下顶栏缺那条 1px 底线，两层看不出分界");
+                        if (!mw.DiagTitleBarFontsMatch)
+                            throw new Exception("顶栏「班级公布栏」和标签名不是同一字号 / 字重，看着突兀");
+
+                        // 更新状态：失败必须整块翻红 + 边框加粗，不能只改一行小字
+                        mw.DiagForceUpdateTone(3, "⚠ 更新异常");
+                        string red = (System.Windows.Application.Current?.TryFindResource("DangerSoftBrush")
+                                      as System.Windows.Media.SolidColorBrush)?.Color.ToString() ?? "";
+                        if (!string.Equals(mw.DiagUpdateStatusBackground, red, StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("更新失败时状态块没翻红：" + mw.DiagUpdateStatusBackground);
+                        if (mw.DiagUpdateStatusBorderThickness < 1.5)
+                            throw new Exception("更新失败时状态块边框没加粗");
+                    }
+                    finally
+                    {
+                        try { mw.Close(); } catch { }
+                    }
+                }
+                finally
+                {
+                    var restore = Store.LoadSettings();
+                    restore.ShellLayered = before;
+                    restore.DeskColor = deskBefore.Item1;
+                    restore.DeskColor2 = deskBefore.Item2;
+                    Store.SaveSettings(restore);
+                }
+                return null;
+            });
+
+            Check("r233 顶栏跟随桌面配色：自定义色时顶栏透明透出整窗渐变，不再自己画一遍", () =>
+            {
+                bool layeredBefore = Store.LoadSettings().ShellLayered;
+                string styleBefore = Store.LoadSettings().WindowShellStyle;
+                var deskBefore = (Store.LoadSettings().DeskColor, Store.LoadSettings().DeskColor2);
+                try
+                {
+                    // ① 非分层外壳 + 浅色渐变：顶栏透明透出窗体那一整块，也不该有 1px 底线
+                    var seed = Store.LoadSettings();
+                    seed.ShellLayered = false;
+                    seed.DeskColor = "#DDE7F3"; seed.DeskColor2 = "#FFFFFF"; seed.DeskGradientAngle = 90;
+                    Store.SaveSettings(seed);
+                    PaletteOverrides.Apply(seed);
+                    var mw = new MainWindow();
+                    try
+                    {
+                        if (!mw.DiagTitleBarFollowsDesk)
+                            throw new Exception("顶栏还在自己铺一遍桌面渐变（应该透明透出窗体那一整块）");
+                        if (mw.DiagTitleBarHasBottomLine)
+                            throw new Exception("自定义配色时顶栏不该有 1px 底线（顶栏和桌面连成一体）");
+                        if (mw.ShellFrame?.Background is not System.Windows.Media.LinearGradientBrush)
+                            throw new Exception("窗体层没有铺自定义渐变（整窗只画一次的落点没了）");
+                    }
+                    finally { try { mw.Close(); } catch { } }
+
+                    // ② 玻璃档 + 自定义色：顶栏同样透明透出半透渐变（保留上沿高光与光效）
+                    seed.ShellLayered = true;
+                    seed.WindowShellStyle = "glass";
+                    Store.SaveSettings(seed);
+                    PaletteOverrides.Apply(seed);
+                    var mw2 = new MainWindow();
+                    try
+                    {
+                        if (!mw2.DiagTitleBarFollowsDesk)
+                            throw new Exception("玻璃档自定义桌面色时顶栏没有跟随（还压着那条白蓝玻璃带）");
+                    }
+                    finally { try { mw2.Close(); } catch { } }
+                    return null;
+                }
+                finally
+                {
+                    var restore = Store.LoadSettings();
+                    restore.ShellLayered = layeredBefore;
+                    restore.WindowShellStyle = styleBefore;
+                    restore.DeskColor = deskBefore.Item1;
+                    restore.DeskColor2 = deskBefore.Item2;
+                    Store.SaveSettings(restore);
+                    PaletteOverrides.Apply(restore);
+                }
+            });
+
+            Check("r233 深色桌面自动反色：顶栏文字翻浅色，浅色 / 未自定义回落默认墨色", () =>
+            {
+                var deskBefore = (Store.LoadSettings().DeskColor, Store.LoadSettings().DeskColor2);
+                try
+                {
+                    // 明度判定：深墨算深；渐变两端有一端偏深也按深处理（保证最暗处可读）；浅蓝不算
+                    if (!PaletteOverrides.DeskIsDark(new AppSettings { DeskColor = "#2B3648" }))
+                        throw new Exception("#2B3648 深墨没被判成深色");
+                    if (!PaletteOverrides.DeskIsDark(new AppSettings { DeskColor = "#FFFFFF", DeskColor2 = "#2B3648" }))
+                        throw new Exception("渐变两端有一端偏深时应按深色处理");
+                    if (PaletteOverrides.DeskIsDark(new AppSettings { DeskColor = "#DDE7F3", DeskColor2 = "#FFFFFF" }))
+                        throw new Exception("浅蓝渐变被误判成深色");
+
+                    var seed = Store.LoadSettings();
+                    seed.DeskColor = "#2B3648"; seed.DeskColor2 = "";
+                    Store.SaveSettings(seed);
+                    PaletteOverrides.Apply(seed);
+                    if (System.Windows.Application.Current?.TryFindResource("TitleBarInkBrush")
+                            is not System.Windows.Media.SolidColorBrush ink
+                        || (ink.Color.R + ink.Color.G + ink.Color.B) <= 450)
+                        throw new Exception("深色桌面下顶栏文字没有翻成浅色系");
+
+                    // 浅色 / 清空回落默认墨色
+                    seed.DeskColor = ""; seed.DeskColor2 = "";
+                    Store.SaveSettings(seed);
+                    PaletteOverrides.Apply(seed);
+                    if (System.Windows.Application.Current?.TryFindResource("TitleBarInkBrush")
+                            is not System.Windows.Media.SolidColorBrush ink2
+                        || (ink2.Color.R + ink2.Color.G + ink2.Color.B) >= 200)
+                        throw new Exception("浅色桌面时顶栏文字应回落默认墨色");
+                    return null;
+                }
+                finally
+                {
+                    var restore = Store.LoadSettings();
+                    restore.DeskColor = deskBefore.Item1;
+                    restore.DeskColor2 = deskBefore.Item2;
+                    Store.SaveSettings(restore);
+                    PaletteOverrides.Apply(restore);
+                }
+            });
+
+            Check("r234 日程完成标记：一次性翻条目、周期按日期记（当天勾选只代表当天）", () =>
+            {
+                var once = new ScheduleCore.Models.AgendaItem { Id = "agT1", Title = "一次性", Repeat = ScheduleCore.Models.AgendaRepeat.None };
+                if (ScheduleCore.Services.PersonalAgendaService.IsDone(once, DateTime.Today))
+                    throw new Exception("一次性日程默认不应是完成态");
+                ScheduleCore.Services.PersonalAgendaService.ToggleDone(once, DateTime.Today);
+                if (!once.Done || !ScheduleCore.Services.PersonalAgendaService.IsDone(once, DateTime.Today))
+                    throw new Exception("一次性日程勾选后没记上完成");
+
+                var rep = new ScheduleCore.Models.AgendaItem { Id = "agT2", Title = "周期", Repeat = ScheduleCore.Models.AgendaRepeat.Weekly, RepeatWeekdays = "1" };
+                ScheduleCore.Services.PersonalAgendaService.ToggleDone(rep, DateTime.Today);
+                if (!ScheduleCore.Services.PersonalAgendaService.IsDone(rep, DateTime.Today))
+                    throw new Exception("周期日程当天勾选后应记完成");
+                if (ScheduleCore.Services.PersonalAgendaService.IsDone(rep, DateTime.Today.AddDays(7))
+                    || rep.Done)
+                    throw new Exception("周期日程完成不能写到别的周，也不能落在条目 Done 上");
+                ScheduleCore.Services.PersonalAgendaService.ToggleDone(rep, DateTime.Today);
+                if (rep.DoneDates.Count != 0 || ScheduleCore.Services.PersonalAgendaService.IsDone(rep, DateTime.Today))
+                    throw new Exception("周期日程再点一次应取消当天完成");
+                return null;
+            });
+
+            Check("r234 日程行接线：CustomEntriesForDate 把完成态和实例日期带进行模型", () =>
+            {
+                var board = new ScheduleCore.Models.PersonalAgendaBoard();
+                var it = new ScheduleCore.Models.AgendaItem
+                {
+                    Id = "agT3", Title = "带勾日程", Kind = ScheduleCore.Models.AgendaKind.Other,
+                    Repeat = ScheduleCore.Models.AgendaRepeat.None,
+                    Start = DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + " 09:00",
+                    End = DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + " 10:00"
+                };
+                board.Items.Add(it);
+                var rows = ScheduleCore.Services.PersonalAgendaService.CustomEntriesForDate(board, DateTime.Today);
+                if (rows.Count != 1) throw new Exception("今天的日程没有被展开出来");
+                var row = rows[0];
+                if (row.Done || row.CircleBack != "Transparent")
+                    throw new Exception("未完成的行不该显示勾圈底色");
+                if (row.InstanceDate != DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
+                    throw new Exception("行的实例日期没有带上");
+                it.Done = true;
+                var rows2 = ScheduleCore.Services.PersonalAgendaService.CustomEntriesForDate(board, DateTime.Today);
+                if (rows2[0].CircleBack != row.Color)
+                    throw new Exception("完成行的圆圈底色应为分类色");
+                return null;
+            });
+
+            Check("r234 日程时间两段式：真源隐藏、时 24 项 / 分 12 项、点时下拉回填真源", () =>
+            {
+                var dlg = new AgendaEditWindow();
+                try
+                {
+                    if (dlg.CmbStart.Visibility != Visibility.Collapsed || dlg.CmbEnd.Visibility != Visibility.Collapsed)
+                        throw new Exception("真源下拉没有隐藏");
+                    if (dlg.CbStartHour.Items.Count != 24) throw new Exception("开始小时应为 24 项");
+                    if (dlg.CbEndHour.Items.Count != 25) throw new Exception("结束小时应为 25 项（含不设结束）");
+                    if (dlg.CbStartMin.Items.Count != 12 || dlg.CbEndMin.Items.Count != 12)
+                        throw new Exception("分钟档应为 12 项（5 分钟步进）");
+                    // 点开始小时 → 真源跟着变，分钟保留原值；点结束「不设结束」→ 分钟档禁用
+                    dlg.CbStartHour.SelectedIndex = 14;
+                    if (!dlg.CmbStart.Text.StartsWith("14:", StringComparison.Ordinal))
+                        throw new Exception("点小时下拉后真源没有回填成 14 点");
+                    dlg.CbEndHour.SelectedItem = ScheduleCore.Services.AgendaTime.NoEnd;
+                    if (dlg.CmbEnd.Text != ScheduleCore.Services.AgendaTime.NoEnd || dlg.CbEndMin.IsEnabled)
+                        throw new Exception("结束选「不设结束」后真源 / 分钟档状态不对");
+                }
+                finally { try { dlg.Close(); } catch { } }
+                return null;
+            });
+
+            Check("r234 资料目录：可建顶级同级目录；改名连带索引键 / 相对路径 / 磁盘目录一起换", () =>
+            {
+                var lib = new ScheduleCore.Models.ResourceLibrary();
+                if (!ScheduleCore.Services.ResourceLibraryService.CreateSubfolder(lib, null, "诊断学科", out string top, out _))
+                    throw new Exception("parentKey=null 建不了顶级目录");
+                if (!ScheduleCore.Services.ResourceLibraryService.CreateSubfolder(lib, top, "九年级", out string k2, out _)
+                    || !ScheduleCore.Services.ResourceLibraryService.CreateSubfolder(lib, k2, "上学期", out string k3, out _))
+                    throw new Exception("子目录没建出来");
+                lib.Items.Add(new ScheduleCore.Models.ResourceItem
+                { Id = "resT1", Name = "测试.pdf", FolderKey = k3,
+                  RelativePath = string.Join("/", k3.Split('|')) + "/测试.pdf" });
+
+                if (!ScheduleCore.Services.ResourceLibraryService.RenameFolder(lib, k3, "下学期", out string k3b, out string err))
+                    throw new Exception("改名失败：" + err);
+                var moved = lib.Items[0];
+                if (!string.Equals(moved.FolderKey, k3b, StringComparison.Ordinal)
+                    || !moved.RelativePath.StartsWith(string.Join("/", k3b.Split('|')) + "/", StringComparison.Ordinal))
+                    throw new Exception("改名后资料的目录键 / 相对路径没有跟着换");
+                if (System.IO.Directory.Exists(ScheduleCore.Services.ResourceLibraryService.FolderPath(k3)))
+                    throw new Exception("旧目录还在磁盘上");
+                if (!System.IO.Directory.Exists(ScheduleCore.Services.ResourceLibraryService.FolderPath(k3b)))
+                    throw new Exception("新目录没建到磁盘上");
+                if (lib.Folders!.Any(f => f.Contains("上学期")))
+                    throw new Exception("目录注册表里还留着旧名字");
+                // 清理：删掉这棵诊断目录树
+                try { System.IO.Directory.Delete(ScheduleCore.Services.ResourceLibraryService.FolderPath(top), true); } catch { }
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
-            }
-            catch { }
+            }            catch { }
             CleanupDiagTempNote();
             Shutdown(0);
             return;
@@ -9781,7 +10745,7 @@ public partial class App : System.Windows.Application
         }
 
         // 应用用户选择的主题配色（标题栏 / 按钮 / 强调色）
-        try { ThemeManager.Apply(Store.LoadSettings().Theme); }
+        try { ThemeManager.Apply(Store.LoadSettings().Theme); PaletteOverrides.Apply(Store.LoadSettings()); }
         catch { }
 
         // 登录：优先用「自动登录账号」（只能是班主任 / 电教管理员）直接进入；
@@ -10590,20 +11554,22 @@ public partial class App : System.Windows.Application
             var custom = board.Categories.FirstOrDefault(c => c.Name == "备课组")
                          ?? PersonalAgendaService.AddCategory(board, "备课组", "#14B8A6");
             string today = DateTime.Today.ToString("yyyy-MM-dd");
-            void Add(string title, string start, string end, string kind)
+            void Add(string title, string start, string end, string kind, bool done = false)
             {
-                if (board.Items.Any(x => x.Title == title && x.Date == today)) return;
+                // 数据副本可能带着上一轮造景的条目：判重命中时把完成标记补上，别让截图丢失演示态
+                var exist = board.Items.FirstOrDefault(x => x.Title == title && x.Date == today);
+                if (exist != null) { if (done) exist.Done = true; return; }
                 board.Items.Add(new AgendaItem
                 {
                     Id = "shot_" + title, Title = title, Date = today,
                     Start = start, End = end, Kind = kind,
                     Classes = new System.Collections.Generic.List<string> { classes.FirstOrDefault() ?? "" },
-                    Note = "截图示例", RemindMinutes = 15
+                    Note = "截图示例", RemindMinutes = 15, Done = done
                 });
             }
             Add("七年级数学月考", "09:30", "10:30", AgendaKind.Exam);
             Add("教研组会议", "14:00", "15:00", AgendaKind.Teaching);
-            Add("上交本月教学小结", "16:10", "", AgendaKind.Material);
+            Add("上交本月教学小结", "16:10", "", AgendaKind.Material, done: true);   // r234 截图要能看出完成圆圈 + 划线
             if (custom != null) Add("备课组集体备课", "15:20", "16:00", custom.Key);
             Store.SavePersonalAgenda(board);
 
@@ -10850,6 +11816,91 @@ public partial class App : System.Windows.Application
         return w;
     }
 
+    /// <summary>教室机班级工作台：造本机本班数据并打开工作台页。</summary>
+    private static Window DiagClassroomWorkbenchView()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        Store.SaveSettings(st);
+        return new MainWindow { InitialTabIndex = 9, Height = 1050, Width = 1400 };
+    }
+
+    /// <summary>r222/r223 截图：教室机 + 电教管理员，大屏标题与「只看当前两节」同屏。</summary>
+    private static Window DiagClassroomAdminTitleView()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.ClassroomLessonScope = WorkspaceModuleKeys.LessonScopeFocus;
+        st.ClassroomTitleStyle = new WorkbenchTextStyle { Size = 24, Bold = true, Color = "#000000" };
+        Store.SaveSettings(st);
+        SignInClassroomAdmin(st);
+        return new MainWindow { InitialTabIndex = 9, Height = 1000, Width = 1760 };
+    }
+
+    /// <summary>电教管理员身份登录教室机（截图 / 诊断共用）。</summary>
+    private static void SignInClassroomAdmin(AppSettings st)
+    {
+        string cls = (st.SelectedClass ?? "").Trim();
+        if (cls.Length == 0) cls = "七年级(1)班";
+        UserSession.SignIn(new AppUser
+        {
+            Username = "classroom-admin",
+            DisplayName = "电教管理员",
+            Role = UserRole.Student,
+            HeadClassNames = new List<string> { cls },
+            ClassNames = new List<string> { cls }
+        }, Store.LoadUsers());
+    }
+
+    /// <summary>r230：全卡统一底色 + 单张覆盖 + 标题放大，一次同屏看三件事。</summary>
+    private static Window DiagWorkbenchUnifiedBgView()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.WorkspaceCardTextStyle = new WorkbenchTextStyle { Size = 12.5, Background = "#FFF7E6" };
+        st.WorkspaceCardStyles = new Dictionary<string, WorkbenchCardStyle>
+        {
+            // 只把「通知公告」单独刷成浅蓝，其余卡跟随上面的统一浅黄
+            [WorkspaceModuleKeys.Notice] = new WorkbenchCardStyle { Background = "#EAF2FF" }
+        };
+        // 顺带验标题格式：30 号加粗
+        st.WorkspaceTitleStyle = new WorkbenchTextStyle { Size = 30, Bold = true };
+        Store.SaveSettings(st);
+        return new MainWindow { InitialTabIndex = 9 };
+    }
+
+    /// <summary>r226：教室机卡片格式窗 —— 选中「作业公示」，已改 30 号 + 浅黄底。</summary>
+    private static Window DiagClassroomCardStyleWindow()    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        Store.SaveSettings(st);
+        var win = new WorkbenchCardStyleWindow(true);
+        win.DiagSelect(WorkspaceModuleKeys.ClassroomHomework);
+        win.DiagSetSize(30);
+        win.DiagSetBackgroundValue("#FFF7E6");
+        return win;
+    }
+
+    /// <summary>r226：教室机工作台，作业公示 30 号 + 浅黄底、缺交 30 号加粗 + 浅粉底，两卡各带「编辑 ›」。</summary>
+    private static Window DiagClassroomCardStyleView()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.ClassroomLessonScope = WorkspaceModuleKeys.LessonScopeAll;
+        st.ClassroomCardStyles = new Dictionary<string, WorkbenchCardStyle>
+        {
+            [WorkspaceModuleKeys.ClassroomHomework] = new WorkbenchCardStyle { Size = 30, Background = "#FFF7E6" },
+            [WorkspaceModuleKeys.ClassroomMissing] = new WorkbenchCardStyle { Size = 30, Bold = true, Background = "#FDECEF" }
+        };
+        Store.SaveSettings(st);
+        SignInClassroomAdmin(st);
+        return new MainWindow { InitialTabIndex = 9, Height = 1000, Width = 1760 };
+    }
+
     private static Window DiagWorkbenchView()
     {
         PrepareWorkbenchShotData();
@@ -10884,22 +11935,40 @@ public partial class App : System.Windows.Application
         return new MainWindow { InitialTabIndex = 9, Height = 1020, Width = 1400 };
     }
 
+    /// <summary>--shot 用 RenderTargetBitmap 只拍 w0.Content（不含 Window.Background）：
+    /// 给根元素铺一层不透明浅灰，玻璃弹窗的半透明区域不再拍成黑块（与放大路径的衬底同一颜色）。</summary>
+    private static void DiagOpaqueBacking(Window w)
+    {
+        var back = new System.Windows.Media.SolidColorBrush(
+            System.Windows.Media.Color.FromRgb(0xEC, 0xEF, 0xF5));
+        if (w.Content is System.Windows.Controls.Panel p) p.Background = back;
+        else if (w.Content is System.Windows.Controls.Border b) b.Background = back;
+    }
+
     private static Window DiagAgendaEditWindow()
     {
         PrepareWorkbenchShotData();
-        return new AgendaEditWindow();
+        var w = new AgendaEditWindow();
+        DiagOpaqueBacking(w);
+        return w;
     }
 
     private static Window DiagAgendaManagerWindow()
     {
         PrepareWorkbenchShotData();
-        return new AgendaManagerWindow();
+        var w = new AgendaManagerWindow();
+        // 「全部」会先列出历史造景的旧日期，今天这四条（含完成圆圈）沉到视口外 —— 截图切「今天」
+        w.CbRange.SelectedIndex = 1;
+        DiagOpaqueBacking(w);
+        return w;
     }
 
     private static Window DiagAgendaCategoryWindow()
     {
         PrepareWorkbenchShotData();
-        return new AgendaCategoryWindow();
+        var w = new AgendaCategoryWindow();
+        DiagOpaqueBacking(w);
+        return w;
     }
 
     /// <summary>r195 截图用：选中末行「添加自定义分类」，看主按钮是否变成「保存添加」。</summary>
@@ -10909,13 +11978,16 @@ public partial class App : System.Windows.Application
         var w = new AgendaCategoryWindow();
         if (w.CategoryList.Items.Count > 0)
             w.CategoryList.SelectedIndex = w.CategoryList.Items.Count - 1;
+        DiagOpaqueBacking(w);
         return w;
     }
 
     private static Window DiagResourceManagerWindow()
     {
         PrepareWorkbenchShotData();
-        return new ResourceManagerWindow();
+        var w = new ResourceManagerWindow();
+        DiagOpaqueBacking(w);
+        return w;
     }
 
     /// <summary>资料页截图：目录树一键展开后的样子，底部直接摆着打开 / 打开所在文件夹。</summary>
@@ -10923,6 +11995,7 @@ public partial class App : System.Windows.Application
     {
         PrepareWorkbenchShotData();
         var w = new ResourceManagerWindow();
+        DiagOpaqueBacking(w);
         w.DiagExpandAll();
         w.DiagSelectFirstFile();
         return w;
@@ -10955,6 +12028,27 @@ public partial class App : System.Windows.Application
     {
         PrepareWorkbenchShotData(admin);
         return new WorkbenchSettingsWindow();
+    }
+
+    /// <summary>r225 截图：教室机 + 电教管理员看到的设置页（卡片列数应默认 2 列）。</summary>
+    private static Window DiagClassroomSettingsWindow()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.ClassroomColumnCount = 2;
+        Store.SaveSettings(st);
+        string cls = (st.SelectedClass ?? "").Trim();
+        if (cls.Length == 0) cls = "七年级(1)班";
+        UserSession.SignIn(new AppUser
+        {
+            Username = "classroom-admin",
+            DisplayName = "电教管理员",
+            Role = UserRole.Student,
+            HeadClassNames = new List<string> { cls },
+            ClassNames = new List<string> { cls }
+        }, Store.LoadUsers());
+        return new WorkbenchSettingsWindow { Height = 720, Width = 640 };
     }
 
     /// <summary>

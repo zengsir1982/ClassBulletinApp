@@ -102,6 +102,8 @@ public partial class ResourceManagerWindow : Window
             menu.Items.Add(item);
         }
         Add("新建子目录…", (_, _) => CreateFolderUnder(key));
+        Add("新建同级目录…", (_, _) => CreateSiblingFolder(key));
+        Add("重命名…", (_, _) => RenameFolderNode(key));
         Add("删除目录…", (_, _) => DeleteFolderNode(key));
         menu.Items.Add(new Separator());
         Add("移动到…", (_, _) => MoveFolderNode(key));
@@ -116,6 +118,39 @@ public partial class ResourceManagerWindow : Window
                 out string newKey, out string error))
         {
             MessageBox.Show(error, "新建子目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        Store.SaveResourceLibrary(_lib);
+        Reload();
+        SelectFolder(newKey);
+    }
+
+    /// <summary>在选中目录的同层再建一个目录；顶级节点（parentKey=null）就建一个新的顶级目录。</summary>
+    private void CreateSiblingFolder(string key)
+    {
+        var dlg = new SimpleNameDialog("新建同级目录", "", "写下目录名，建在「" + FolderName(key) + "」旁边") { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (!ResourceLibraryService.CreateSubfolder(_lib, ParentKeyOf(key), dlg.EnteredName,
+                out string newKey, out string error))
+        {
+            MessageBox.Show(error, "新建同级目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        Store.SaveResourceLibrary(_lib);
+        Reload();
+        SelectFolder(newKey);
+    }
+
+    /// <summary>只改这一层的目录名，里面的资料和子目录原地不动。</summary>
+    private void RenameFolderNode(string key)
+    {
+        var dlg = new SimpleNameDialog("目录改名", FolderName(key),
+            "改这一层的名字，里面的资料和子目录不动") { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (!ResourceLibraryService.RenameFolder(_lib, key, dlg.EnteredName,
+                out string newKey, out string error))
+        {
+            MessageBox.Show(error, "目录改名", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         Store.SaveResourceLibrary(_lib);
@@ -449,6 +484,110 @@ public partial class ResourceManagerWindow : Window
     }
 
     private void BtnOpen_Click(object sender, RoutedEventArgs e) => OpenSelected();
+
+    /// <summary>导入目录不再手敲竖线：弹已有目录清单挑一个，或在框里写一次新目录。</summary>
+    private void BtnBrowseFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new ResourceFolderDialog(ResourceLibraryService.FolderKeys(_lib), (TxtFolderKey.Text ?? "").Trim())
+        { Owner = this };
+        dlg.Title = "选择导入目录";
+        if (dlg.ShowDialog() != true) return;
+        TxtFolderKey.Text = dlg.FolderKey;
+    }
+
+    /// <summary>整文件夹导入：含所有子文件夹，子目录名追加到导入目录键后面，一一对应建目录。</summary>
+    private void BtnImportFolder_Click(object sender, RoutedEventArgs e)
+    {
+        string folderKey = (TxtFolderKey.Text ?? "").Trim();
+        if (!ResourceLibraryService.TryFolderSegments(folderKey, out _))
+        {
+            MessageBox.Show("请先选好导入目录（点「浏览…」或点左侧目录树）。\n目录至少写到第 3 层：学科|年级|学期",
+                "导入文件夹", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        var dlg = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "选择要导入的文件夹（子文件夹会一起导入）",
+            Multiselect = false
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        List<string> all;
+        try { all = Directory.EnumerateFiles(dlg.FolderName, "*", SearchOption.AllDirectories).ToList(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show("读文件夹失败：" + ex.Message, "导入文件夹", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        if (all.Count == 0)
+        {
+            MessageBox.Show("这个文件夹里没有文件。", "导入文件夹", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (all.Count > 200 &&
+            MessageBox.Show("将要导入 " + all.Count + " 份文件，每份都会复制一个本机副本，可能要等一会儿。继续？",
+                "导入文件夹", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+            != MessageBoxResult.Yes) return;
+
+        var tags = (TxtTags.Text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Trim()).Where(t => t.Length > 0).ToList();
+
+        // 按相对子目录分堆：直接在根下的进 folderKey 本身，子文件夹的进 folderKey|子目录…
+        var groups = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
+        var errors = new List<string>();
+        string root = dlg.FolderName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        foreach (var file in all)
+        {
+            string relDir = Path.GetDirectoryName(Path.GetRelativePath(root, file)) ?? "";
+            string key = folderKey;
+            if (relDir.Length > 0)
+            {
+                var segs = relDir.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    .Where(s => s.Length > 0).ToList();
+                if (segs.Count > 0 && !ResourceLibraryService.TryFolderKey(folderKey + "|" + string.Join("|", segs), out _))
+                {
+                    errors.Add(relDir + "\\：子文件夹名含非法字符或层级太深，这堆文件没导入");
+                    continue;
+                }
+                key = folderKey + "|" + string.Join("|", segs);
+            }
+            if (!groups.TryGetValue(key, out var bucket)) groups[key] = bucket = new List<string>();
+            bucket.Add(file);
+        }
+
+        // 先把会用到的新目录注册进注册表（空目录下次打开还在）
+        foreach (string key in groups.Keys)
+        {
+            if ((_lib.Folders ?? new List<string>()).Any(x => string.Equals(x, key, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            try { Directory.CreateDirectory(ResourceLibraryService.FolderPath(key)); _lib.Folders ??= new List<string>(); _lib.Folders.Add(key); }
+            catch { }   // 建不出来也没关系，Import 里还会再建一次
+        }
+
+        int added = 0;
+        var skipped = new List<string>();
+        foreach (var (key, files) in groups)
+        {
+            added += ResourceLibraryService.Import(_lib, files, key, tags, "",
+                out var groupErrors, out var groupSkipped);
+            errors.AddRange(groupErrors);
+            skipped.AddRange(groupSkipped);
+        }
+        if (added > 0) Store.SaveResourceLibrary(_lib);
+        Reload();
+
+        var lines = new List<string> { "成功导入 " + added + " 份。" };
+        if (skipped.Count > 0) lines.Add("已跳过 " + skipped.Count + " 份之前导入过的文件。");
+        if (errors.Count > 0)
+        {
+            lines.Add("失败 / 未导入 " + errors.Count + " 条：");
+            lines.AddRange(errors.Take(6));
+            if (errors.Count > 6) lines.Add("……");
+        }
+        MessageBox.Show(string.Join("\n", lines),
+            "导入文件夹", MessageBoxButton.OK,
+            errors.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+    }
 
     private void OpenSelected()
     {

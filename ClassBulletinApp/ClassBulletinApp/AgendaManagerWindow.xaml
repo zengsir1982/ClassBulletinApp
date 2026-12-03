@@ -36,6 +36,18 @@
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <DockPanel Margin="10,8" LastChildFill="True">
+                                <!-- r234 行首圆圈：点一下标记完成 / 恢复（周期日程按日期记，别的周 / 天照旧） -->
+                                <Border Tag="agenda-circle" Width="16" Height="16" CornerRadius="8"
+                                        DockPanel.Dock="Left" Margin="0,4,10,0" VerticalAlignment="Top"
+                                        Background="{Binding CircleBack}" BorderBrush="{Binding KindColor}"
+                                        BorderThickness="1.5" Cursor="Hand"
+                                        MouseLeftButtonUp="AgendaCircle_Click"
+                                        ToolTip="点一下标记完成 / 恢复">
+                                    <TextBlock Text="✓" FontSize="10" FontWeight="Bold"
+                                               Foreground="White" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" Margin="0,-1,0,0"
+                                               Visibility="Collapsed" x:Name="AgendaCheck"/>
+                                </Border>
                                 <StackPanel DockPanel.Dock="Left" Width="92">
                                     <TextBlock Text="{Binding DateText}" FontSize="13"
                                                Foreground="{DynamicResource InkBrush}"/>
@@ -47,13 +59,20 @@
                                     <TextBlock Text="{Binding KindName}" FontSize="11" Foreground="White"/>
                                 </Border>
                                 <StackPanel Margin="8,0,12,0">
-                                    <TextBlock Text="{Binding Title}" FontSize="14"
+                                    <TextBlock x:Name="AgendaTitle" Text="{Binding Title}" FontSize="14"
                                                Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding Detail}" FontSize="11"
                                                Foreground="{DynamicResource MutedBrush}"
                                                TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </DockPanel>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Done}" Value="True">
+                                    <Setter TargetName="AgendaCheck" Property="Visibility" Value="Visible"/>
+                                    <Setter TargetName="AgendaTitle" Property="TextDecorations" Value="Strikethrough"/>
+                                    <Setter TargetName="AgendaTitle" Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
@@ -67,10 +86,14 @@
         <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="False">
             <TextBlock x:Name="TxtCount" Text="共 0 条" FontSize="12"
                        Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-            <TextBlock Text="双击一行可编辑；Delete 键可删除。" FontSize="12"
+            <TextBlock Text="点行首圆圈标记完成；双击一行可编辑；Delete 键可删除。" FontSize="12"
                        Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0"/>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="＋ 新增" Click="BtnAdd_Click" Padding="14,6" FontSize="13"/>
+                <Button Content="导出…" Click="BtnExport_Click" Padding="12,6" FontSize="13"
+                        ToolTip="把分类和全部日程导出为 JSON，可用于备份或迁移到另一台机器"/>
+                <Button Content="导入…" Click="BtnImport_Click" Padding="12,6" FontSize="13" Margin="8,0,0,0"
+                        ToolTip="从 JSON 导入；同 Id 的日程可选保留本机或整包覆盖"/>
+                <Button Content="＋ 新增" Click="BtnAdd_Click" Padding="14,6" FontSize="13" Margin="16,0,0,0"/>
                 <Button Content="编辑" Click="BtnEdit_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
                 <Button Content="删除" Click="BtnDelete_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
                 <Button Content="关闭" Click="BtnClose_Click" Padding="16,6" FontSize="13" Margin="16,0,0,0"/>

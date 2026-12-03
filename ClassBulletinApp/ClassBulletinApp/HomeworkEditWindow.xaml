@@ -22,8 +22,9 @@
             </Style.Triggers>
         </Style>
 
-        <!-- 科目输入框：字号 / 颜色 / 粗细跟着科目样式走，改完立刻能看出效果 -->
-        <Style x:Key="HwSubjectBox" TargetType="TextBox">
+        <!-- 科目输入：可编辑下拉（常用科目只是候选，照样能自己打），改完立刻能看出效果 -->
+        <Style x:Key="HwSubjectCombo" TargetType="ComboBox" BasedOn="{StaticResource AppCombo}">
+            <Setter Property="MinHeight" Value="40"/>
             <Setter Property="FontSize" Value="{Binding SubjectStyle.SizeLevel, Converter={StaticResource LevelToFont}}"/>
             <Setter Property="Foreground" Value="{Binding SubjectStyle.Color, Converter={StaticResource HexToBrush}}"/>
             <Style.Triggers>
@@ -31,6 +32,19 @@
                     <Setter Property="FontWeight" Value="Bold"/>
                 </DataTrigger>
             </Style.Triggers>
+        </Style>
+
+        <!-- r230：输入框的浅灰提示语。压在输入控件上层、IsHitTestVisible=False 不吃点击，
+             下面各自用 ElementName 绑本格的 Text，空了才显形。
+             ★ 不能靠 TextBox 自己的 Foreground 画：这里输入框的 Foreground 绑的是内容颜色，
+               提示会跟着染成主题强调色，所以必须单独一层。 -->
+        <Style x:Key="PhBase" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="{DynamicResource HintBrush}"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
         </Style>
     </Window.Resources>
 
@@ -108,16 +122,45 @@
                             <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,0,8">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="150"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0" Style="{StaticResource HwSubjectBox}"
-                                             Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                             Padding="8" MinHeight="40" Margin="0,0,6,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="科目"
-                                             GotFocus="HwSubject_GotFocus"/>
-                                    <TextBox Grid.Column="1" Style="{StaticResource HwStyledBox}" Text="{Binding Content, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="8" Margin="0,0,6,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" AcceptsReturn="True" Height="58" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" ToolTip="作业内容"
-                                             GotFocus="HwContent_GotFocus"/>
+                                    <!-- r230 科目：可编辑下拉 + 浅灰提示 -->
+                                    <Grid Grid.Column="0" Margin="0,0,6,0">
+                                        <ComboBox x:Name="HwSubj" Style="{StaticResource HwSubjectCombo}" IsEditable="True"
+                                                  ItemsSource="{x:Static local:SubjectHints.Common}"
+                                                  Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  ToolTip="科目；可以从右边箭头里挑，也可以直接打字"
+                                                  GotFocus="HwSubject_GotFocus"/>
+                                        <TextBlock Text="输入科目" Margin="12,0,40,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource PhBase}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Text, ElementName=HwSubj}" Value="">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
+                                    <Grid Grid.Column="1" Margin="0,0,6,0">
+                                        <TextBox x:Name="HwBody" Style="{StaticResource HwStyledBox}" Text="{Binding Content, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="8" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" AcceptsReturn="True" Height="58" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" ToolTip="作业内容"
+                                                 GotFocus="HwContent_GotFocus"/>
+                                        <!-- r230 内容：多行框，提示固定在左上角 -->
+                                        <TextBlock Text="请输入作业内容" Margin="10,9,10,0" VerticalAlignment="Top">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource PhBase}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Text, ElementName=HwBody}" Value="">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
                                     <Button Grid.Column="2" Content="删除" Padding="10,6" FontSize="13" MinHeight="38" Click="BtnDelHw_Click" Tag="{Binding}" Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBorderBrush}"/>
                                 </Grid>
                                 <!-- r71：上方已有整窗格式条，这里不再重复一套紧凑工具条 -->

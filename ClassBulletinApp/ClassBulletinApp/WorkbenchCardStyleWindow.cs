@@ -1,0 +1,721 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using ColorConverter = System.Windows.Media.ColorConverter;
+using SolidColorBrush = System.Windows.Media.SolidColorBrush;
+// 项目同时引用 WinForms（托盘），ListBox / CheckBox 同名，这里明确指向 WPF 控件
+using ListBox = System.Windows.Controls.ListBox;
+using CheckBox = System.Windows.Controls.CheckBox;
+using ScheduleCore.Models;
+using ScheduleCore.Services;
+
+namespace ClassBulletinApp;
+
+/// <summary>
+/// 工作台卡片格式：<b>教师机与教室机各一套</b>。
+/// <para>左边选「全部卡片（默认）」或某一张卡，右边调字号（5–96，1 号步进）、加粗、
+/// 文字颜色、<b>卡片底色</b>。改一张卡就只影响那一张，别的卡仍跟随默认。</para>
+/// <para>★ 字号用精确磅值（不再受 13/18/24/32… 八档限制）：老师想 26 号就是 26 号。
+/// 存进 <see cref="AppSettings.WorkspaceCardTextStyle"/> / <c>ClassroomCardTextStyle</c>
+/// 与两张逐卡字典，只在本机生效，不随数据包下发。</para>
+/// </summary>
+public sealed class WorkbenchCardStyleWindow : Window
+{
+    /// <summary>卡片清单：键 → 标题 → 出现范围（B 两边都有 / C 只在教室机 / T 只在教师机）。</summary>
+    private static readonly (string Key, string Title, char Scope)[] CardTable =
+    {
+        (WorkspaceModuleKeys.Todo, "需要你处理", 'B'),
+        (WorkspaceModuleKeys.ClassroomHomework, "作业公示", 'C'),
+        (WorkspaceModuleKeys.ClassroomMissing, "缺交名单", 'C'),
+        (WorkspaceModuleKeys.Classes, "我的任教班", 'T'),
+        (WorkspaceModuleKeys.Schedule, "课程表", 'B'),
+        (WorkspaceModuleKeys.Duty, "今日值日", 'B'),
+        (WorkspaceModuleKeys.Notice, "通知公告", 'B'),
+        (WorkspaceModuleKeys.Ledger, "消息台账", 'B'),
+        (WorkspaceModuleKeys.Countdown, "倒计时", 'B'),
+        (WorkspaceModuleKeys.Agenda, "个人日程", 'T'),
+        (WorkspaceModuleKeys.Resources, "资料管理", 'T'),
+        (WorkspaceModuleKeys.Admin, "管理员工具", 'T')
+    };
+
+    /// <summary>底色预设：浅色系为主，压在深色主题上也不至于看不清字。</summary>
+    private static readonly (string Name, string Hex)[] BackgroundPresets =
+    {
+        ("白色", "#FFFFFF"),
+        ("浅灰", "#F4F6F9"),
+        ("浅蓝", "#EAF2FF"),
+        ("浅绿", "#EAF7EE"),
+        ("浅黄", "#FFF7E6"),
+        ("浅粉", "#FDECEF"),
+        ("浅紫", "#F1ECFF"),
+        ("深蓝灰", "#2B3440")
+    };
+
+    private readonly bool _classroom;
+    private readonly WorkbenchTextStyle _global = new();
+    private readonly Dictionary<string, WorkbenchCardStyle> _cards = new(StringComparer.Ordinal);
+    private readonly List<CardStyleItem> _items = new();
+
+    private readonly ListBox _list = new();
+    private readonly TextBlock _head = new();
+    private readonly CheckBox _chkFollow = new();
+    private readonly Slider _slider = new();
+    private readonly TextBlock _sizeText = new();
+    private readonly TextBlock _sizeHint = new();
+    private readonly CheckBox _chkBold = new();
+    private readonly Border _previewCard = new();
+    private readonly TextBlock _pvTitle = new();
+    private readonly TextBlock _pvMeta = new();
+    private readonly List<TextBlock> _pvRows = new();
+
+    private SwatchPicker? _inkPicker;
+    private SwatchPicker? _bgPicker;
+    private CardStyleItem? _current;
+    private bool _sync;
+
+    public WorkbenchCardStyleWindow() : this(false) { }
+
+    public WorkbenchCardStyleWindow(bool classroom)
+    {
+        _classroom = classroom;
+        var src = Store.LoadSettings();
+        var global = classroom ? src.ClassroomCardTextStyle : src.WorkspaceCardTextStyle;
+        _global.CopyWorkFrom(global ?? new WorkbenchTextStyle());
+        if (_global.Size <= 0 && _global.SizeLevel <= 0) _global.Size = DefaultSize;
+        foreach (var kv in (classroom ? src.ClassroomCardStyles : src.WorkspaceCardStyles) ?? new())
+            if (kv.Value != null) _cards[kv.Key] = kv.Value.Clone();
+
+        Title = classroom ? "教室机工作台卡片格式" : "我的工作台卡片格式";
+        Width = 960;
+        Height = 700;
+        MinWidth = 780;
+        MinHeight = 560;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Background = TryBrush("BarSurfaceBrush", Brushes.White);
+
+        var root = new Grid { Margin = new Thickness(16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var intro = new TextBlock
+        {
+            Text = classroom
+                ? "左边选一张卡，右边只改这一张：字号（5–96，可 1 号微调）、加粗、文字颜色、卡片底色。"
+                  + "没单独设过的卡跟随「全部卡片（默认）」。只影响这台教室机，不改教师机和数据包。"
+                : "左边选一张卡，右边只改这一张：字号（5–48，可 1 号微调）、加粗、文字颜色、卡片底色。"
+                  + "没单独设过的卡跟随「全部卡片（默认）」，默认 12.5 号和原来一模一样。",
+            FontSize = 12,
+            Foreground = TryBrush("MutedBrush", Brushes.Gray),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        Grid.SetRow(intro, 0);
+        root.Children.Add(intro);
+
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(212) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        _list.BorderThickness = new Thickness(0);
+        _list.Background = TryBrush("CardBrush", Brushes.White);
+        _list.DisplayMemberPath = "Display";
+        _list.SelectionChanged += (_, _) =>
+        {
+            if (_list.SelectedItem is CardStyleItem item) Select(item);
+        };
+        var listHost = new Border
+        {
+            Background = TryBrush("CardBrush", Brushes.White),
+            BorderBrush = TryBrush("LineBrush", Brushes.LightGray),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(4),
+            Margin = new Thickness(0, 0, 12, 0),
+            Child = _list
+        };
+        Grid.SetColumn(listHost, 0);
+        body.Children.Add(listHost);
+
+        var right = BuildRightPanel();
+        Grid.SetColumn(right, 1);
+        body.Children.Add(right);
+
+        Grid.SetRow(body, 1);
+        root.Children.Add(body);
+
+        var buttons = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 16, 0, 0) };
+        var restore = new Button { Content = "全部恢复默认", Padding = new Thickness(12, 6, 12, 6), FontSize = 13 };
+        restore.Click += (_, _) => RestoreDefaults();
+        DockPanel.SetDock(restore, Dock.Left);
+        buttons.Children.Add(restore);
+
+        var save = new Button { Content = "保存", Padding = new Thickness(20, 6, 20, 6), FontSize = 13, Margin = new Thickness(8, 0, 0, 0) };
+        save.Click += (_, _) => SaveAndClose();
+        DockPanel.SetDock(save, Dock.Right);
+        buttons.Children.Add(save);
+
+        var cancel = new Button { Content = "取消", Padding = new Thickness(16, 6, 16, 6), FontSize = 13, Margin = new Thickness(8, 0, 0, 0) };
+        cancel.Click += (_, _) => { DialogResult = false; Close(); };
+        DockPanel.SetDock(cancel, Dock.Right);
+        buttons.Children.Add(cancel);
+
+        Grid.SetRow(buttons, 2);
+        root.Children.Add(buttons);
+        Content = root;
+
+        BuildItems();
+        Loaded += (_, _) =>
+        {
+            // 截图 / 诊断会先选好某张卡再 Show：已经选过就别抢回「全部卡片」
+            if (_list.SelectedIndex < 0) _list.SelectedIndex = 0;
+            UpdatePreview();
+        };
+    }
+
+    /// <summary>教室机默认 20 号黑色（r232 起，原为 24 号跟随主题），教师机默认 12.5 号（和原来一致）。</summary>
+    private double DefaultSize => _classroom ? 20 : 12.5;
+
+    // r230：下限从 12 放到 5。老师会拿它当"小字备注"，卡在 12 号反而挡路。
+    private double MinSize => WorkbenchTextStyle.MinSize;
+    private double MaxSize => _classroom ? 96 : 48;
+
+    // ---------------- 右侧面板 ----------------
+
+    private UIElement BuildRightPanel()
+    {
+        var panel = new StackPanel { Margin = new Thickness(2, 0, 0, 0) };
+
+        _head.FontSize = 15;
+        _head.FontWeight = FontWeights.SemiBold;
+        _head.Foreground = TryBrush("InkBrush", Brushes.Black);
+        _head.Margin = new Thickness(0, 0, 0, 8);
+        panel.Children.Add(_head);
+
+        _chkFollow.Content = "跟随默认（这张卡不单独设置）";
+        _chkFollow.FontSize = 13;
+        _chkFollow.Margin = new Thickness(0, 0, 0, 12);
+        _chkFollow.Checked += (_, _) => SetFollow(true);
+        _chkFollow.Unchecked += (_, _) => SetFollow(false);
+        panel.Children.Add(_chkFollow);
+
+        // 字号：滑杆 1 号步进 + 左右各一个微调按钮（鼠标好按，不用瞄滑杆）
+        var sizeRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
+        var sizeLabel = new TextBlock
+        {
+            Text = "字号", Width = 64, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = TryBrush("BodyBrush", Brushes.Black)
+        };
+        DockPanel.SetDock(sizeLabel, Dock.Left);
+        sizeRow.Children.Add(sizeLabel);
+
+        var down = new Button { Content = "−1", Padding = new Thickness(10, 4, 10, 4), FontSize = 13 };
+        down.Click += (_, _) => NudgeSize(-1);
+        DockPanel.SetDock(down, Dock.Left);
+        sizeRow.Children.Add(down);
+
+        _sizeText.FontSize = 13;
+        _sizeText.MinWidth = 56;
+        _sizeText.TextAlignment = TextAlignment.Center;
+        _sizeText.VerticalAlignment = VerticalAlignment.Center;
+        _sizeText.FontWeight = FontWeights.SemiBold;
+        _sizeText.Foreground = TryBrush("InkBrush", Brushes.Black);
+        DockPanel.SetDock(_sizeText, Dock.Left);
+        sizeRow.Children.Add(_sizeText);
+
+        var up = new Button { Content = "+1", Padding = new Thickness(10, 4, 10, 4), FontSize = 13, Margin = new Thickness(0, 0, 12, 0) };
+        up.Click += (_, _) => NudgeSize(+1);
+        DockPanel.SetDock(up, Dock.Left);
+        sizeRow.Children.Add(up);
+
+        _slider.Minimum = MinSize;
+        _slider.Maximum = MaxSize;
+        _slider.TickFrequency = 1;
+        // ★ 不吸附刻度：教师机默认 12.5 号，吸附会把它顶成 12 或 13，一打开就和实际字号不一致
+        _slider.IsSnapToTickEnabled = false;
+        _slider.SmallChange = 1;
+        _slider.LargeChange = 4;
+        // DockPanel 里不给宽度会缩成一条竖线（Slider 的 DesiredSize 是 0）
+        _slider.Width = 300;
+        _slider.Height = 24;
+        _slider.VerticalAlignment = VerticalAlignment.Center;
+        _slider.IsMoveToPointEnabled = true;
+        _slider.ValueChanged += (_, _) => OnSizeChanged();
+        DockPanel.SetDock(_slider, Dock.Right);
+        sizeRow.Children.Add(_slider);
+        panel.Children.Add(sizeRow);
+
+        _sizeHint.Text = _classroom
+            ? "5–96 号，拖动或点 −1/+1 都能改；卡片标题会跟着一起放大，按钮只放大一半。"
+            : "5–48 号；拖动或点 −1/+1 都能改，相邻一级就是 1 号。";
+        _sizeHint.FontSize = 11.5;
+        _sizeHint.Foreground = TryBrush("HintBrush", Brushes.Gray);
+        _sizeHint.TextWrapping = TextWrapping.Wrap;
+        _sizeHint.Margin = new Thickness(64, 0, 0, 12);
+        panel.Children.Add(_sizeHint);
+
+        _chkBold.Content = "文字加粗";
+        _chkBold.FontSize = 13;
+        _chkBold.Margin = new Thickness(0, 0, 0, 12);
+        _chkBold.Checked += (_, _) => OnFormatChanged();
+        _chkBold.Unchecked += (_, _) => OnFormatChanged();
+        panel.Children.Add(_chkBold);
+
+        var inkOptions = EditorStyleOptions.Colors()
+            .Select(c => (Name: c.Name, Hex: c.Value))
+            .ToList();
+        panel.Children.Add(BuildSwatchRow("文字颜色", inkOptions, OnInkPicked, out _inkPicker));
+
+        var bgOptions = BackgroundPresets.ToList();
+        panel.Children.Add(BuildSwatchRow("卡片底色", bgOptions, OnBackgroundPicked, out _bgPicker));
+
+        // 预览：拿「作业公示」举例，标题 + 条数 + 三行正文，颜色和字号所见即所得
+        _previewCard.BorderBrush = TryBrush("LineBrush", Brushes.LightGray);
+        _previewCard.BorderThickness = new Thickness(1);
+        _previewCard.CornerRadius = new CornerRadius(10);
+        _previewCard.Padding = new Thickness(14, 11, 14, 11);
+        _previewCard.Margin = new Thickness(0, 4, 0, 0);
+
+        var previewStack = new StackPanel();
+        _pvTitle.Text = "作业公示";
+        _pvMeta.Text = "今天 · 3 条";
+        _pvMeta.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
+        var headRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        DockPanel.SetDock(_pvTitle, Dock.Left);
+        headRow.Children.Add(_pvTitle);
+        headRow.Children.Add(_pvMeta);
+        previewStack.Children.Add(headRow);
+
+        foreach (string text in new[]
+                 {
+                     "语文：背诵课文第 3 段",
+                     "数学：练习册 P32–P35",
+                     "缺交名单 · 英语：王小明、李小红"
+                 })
+        {
+            var row = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
+            _pvRows.Add(row);
+            previewStack.Children.Add(row);
+        }
+        _previewCard.Child = previewStack;
+
+        var previewHost = new Border
+        {
+            Background = TryBrush("SurfaceBrush", Brushes.WhiteSmoke),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = _previewCard
+        };
+        panel.Children.Add(previewHost);
+
+        return new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = panel
+        };
+    }
+
+    /// <summary>一行色块：预设色 + 「更多颜色…」（系统取色器）+ 「跟随主题」。</summary>
+    private UIElement BuildSwatchRow(string label, IReadOnlyList<(string Name, string Hex)> options,
+        Action<string> onPick, out SwatchPicker picker)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 0, 0, 10), LastChildFill = true };
+        var title = new TextBlock
+        {
+            Text = label, Width = 64, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = TryBrush("BodyBrush", Brushes.Black)
+        };
+        DockPanel.SetDock(title, Dock.Left);
+        row.Children.Add(title);
+
+        picker = new SwatchPicker(options, onPick);
+        row.Children.Add(picker);
+        return row;
+    }
+
+    /// <summary>色块托盘：点一下就把十六进制串交给回调，选中项加粗描边。</summary>
+    private sealed class SwatchPicker : WrapPanel
+    {
+        private readonly List<(Border Box, string Value)> _boxes = new();
+        private readonly Action<string> _onPick;
+        private string _value = "";
+
+        public SwatchPicker(IReadOnlyList<(string Name, string Hex)> options, Action<string> onPick)
+        {
+            _onPick = onPick;
+            foreach (var opt in options)
+            {
+                var box = new Border
+                {
+                    Width = 22,
+                    Height = 22,
+                    CornerRadius = new CornerRadius(5),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    ToolTip = opt.Name,
+                    Background = Parse(opt.Hex),
+                    BorderBrush = TryBrushStatic("LineBrush", Brushes.LightGray),
+                    BorderThickness = new Thickness(1)
+                };
+                string hex = opt.Hex;
+                box.MouseLeftButtonUp += (_, _) => Pick(hex);
+                _boxes.Add((box, hex));
+                Children.Add(box);
+            }
+
+            var more = new Button
+            {
+                Content = "更多…", FontSize = 12, Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(2, 0, 6, 6)
+            };
+            more.Click += (_, _) =>
+            {
+                if (EditorStyleOptions.TryPickColor(_value, out var hex)) Pick(hex);
+            };
+            Children.Add(more);
+
+            var theme = new Button
+            {
+                Content = "跟随主题", FontSize = 12, Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            theme.Click += (_, _) => Pick("");
+            Children.Add(theme);
+        }
+
+        public void SetValue(string? hex)
+        {
+            _value = (hex ?? "").Trim();
+            foreach (var (box, value) in _boxes)
+            {
+                bool on = string.Equals(value, _value, StringComparison.OrdinalIgnoreCase);
+                box.BorderThickness = new Thickness(on ? 2 : 1);
+                box.BorderBrush = on
+                    ? new SolidColorBrush(Color.FromRgb(0x1E, 0x4F, 0xA3))
+                    : TryBrushStatic("LineBrush", Brushes.LightGray);
+            }
+        }
+
+        private void Pick(string hex)
+        {
+            _value = hex ?? "";
+            SetValue(_value);
+            _onPick(_value);
+        }
+
+        private static System.Windows.Media.Brush Parse(string? hex)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(hex))
+                    return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)!);
+            }
+            catch { /* 坏颜色值当"跟随主题"处理 */ }
+            // 空值 = 跟随主题：色块用主题墨色示意，留个透明块会让人以为这一格坏了
+            return TryBrushStatic("InkBrush", Brushes.Black);
+        }
+
+        private static System.Windows.Media.Brush TryBrushStatic(string key, System.Windows.Media.Brush fallback)
+            => System.Windows.Application.Current?.TryFindResource(key) as System.Windows.Media.Brush ?? fallback;
+    }
+
+    // ---------------- 状态与联动 ----------------
+
+    private void BuildItems()
+    {
+        _items.Clear();
+        _items.Add(new CardStyleItem { Key = "", IsGlobal = true, Title = "全部卡片（默认）" });
+        foreach (var (key, title, scope) in CardTable)
+        {
+            // 教室机专用卡（作业公示 / 缺交名单）不出现在教师机清单里，反之亦然
+            if (scope == 'C' && !_classroom) continue;
+            if (scope == 'T' && _classroom) continue;
+            _items.Add(new CardStyleItem { Key = key, IsGlobal = false, Title = title });
+        }
+        RefreshList();
+        _list.ItemsSource = _items;
+    }
+
+    private void RefreshList()
+    {
+        foreach (var item in _items)
+        {
+            if (item.IsGlobal)
+            {
+                item.Display = item.Title + " · " + ShowSize(_global.ResolveSize(DefaultSize)) + " 号";
+                continue;
+            }
+            bool custom = _cards.TryGetValue(item.Key, out var s) && s != null;
+            string tail = custom
+                ? ShowSize(s!.ResolveSize(_global.ResolveSize(DefaultSize))) + " 号"
+                  + (string.IsNullOrWhiteSpace(s.Background) ? "" : " · 自定义底色")
+                : "跟随默认";
+            item.Display = item.Title + " · " + tail;
+        }
+    }
+
+    private static string ShowSize(double v)
+        => Math.Abs(v - Math.Round(v)) < 0.05 ? Math.Round(v).ToString("0") : v.ToString("0.#");
+
+    private void Select(CardStyleItem item)
+    {
+        _current = item;
+        bool isCard = !item.IsGlobal;
+        _chkFollow.Visibility = isCard ? Visibility.Visible : Visibility.Collapsed;
+        _head.Text = item.IsGlobal ? "全部卡片（默认）" : item.Title;
+        SyncControls();
+    }
+
+    /// <summary>把当前卡（或默认）的值灌进右侧控件。★ 全程 <c>_sync</c> 守卫，不然赋值会反写回去。</summary>
+    private void SyncControls()
+    {
+        if (_current == null) return;
+        bool custom = !_current.IsGlobal && _cards.ContainsKey(_current.Key);
+        var style = _current.IsGlobal
+            ? _global
+            : custom ? _cards[_current.Key] : _global;
+
+        _sync = true;
+        try
+        {
+            _chkFollow.IsChecked = !_current.IsGlobal && !custom;
+            _chkBold.IsChecked = style.Bold;
+            _slider.Value = Math.Clamp(style.ResolveSize(DefaultSize), MinSize, MaxSize);
+            _sizeText.Text = ShowSize(_slider.Value) + " 号";
+        }
+        finally { _sync = false; }
+
+        _inkPicker?.SetValue(style.Color);
+        // r230：底色提到基类了，「全部卡片（默认）」也要能回显自己设的底色
+        _bgPicker?.SetValue(style.Background);
+        UpdatePreview();
+    }
+
+    /// <summary>当前要写的样式对象；卡片选了「跟随默认」时返回 null（不写）。</summary>
+    private WorkbenchTextStyle? Target()
+    {
+        if (_current == null) return null;
+        if (_current.IsGlobal) return _global;
+        if (_cards.TryGetValue(_current.Key, out var s)) return s;
+        // 还在「跟随默认」却动了控件：说明用户就是想单独设这张卡，自动取消跟随，
+        // 而不是把改动吃掉（吃掉的话滑块动、卡片不变，看着像坏了）
+        if (_chkFollow.IsChecked == true)
+        {
+            _sync = true;
+            try { _chkFollow.IsChecked = false; }
+            finally { _sync = false; }
+        }
+        // 从默认值拷贝一份完整覆盖，之后四项都跟着这张卡走
+        var copy = new WorkbenchCardStyle
+        {
+            Size = _global.ResolveSize(DefaultSize),
+            SizeLevel = _global.SizeLevel,
+            Bold = _global.Bold,
+            Color = _global.Color
+        };
+        _cards[_current.Key] = copy;
+        return copy;
+    }
+
+    private void OnSizeChanged()
+    {
+        if (_sync) return;
+        // 拖动给的是连续值，统一收敛成整号（1 号步进）
+        double v = Math.Round(_slider.Value);
+        if (Math.Abs(v - _slider.Value) > 0.001)
+        {
+            _sync = true;
+            try { _slider.Value = v; }
+            finally { _sync = false; }
+        }
+        _sizeText.Text = ShowSize(v) + " 号";
+        if (Target() is { } t) t.Size = v;
+        AfterEdit();
+    }
+
+    private void NudgeSize(int delta)
+    {
+        _slider.Value = Math.Clamp(Math.Round(_slider.Value) + delta, MinSize, MaxSize);
+    }
+
+    private void OnFormatChanged()
+    {
+        if (_sync) return;
+        if (Target() is { } t) t.Bold = _chkBold.IsChecked == true;
+        AfterEdit();
+    }
+
+    private void OnInkPicked(string hex)
+    {
+        if (Target() is { } t) t.Color = hex ?? "";
+        AfterEdit();
+    }
+
+    private void OnBackgroundPicked(string hex)
+    {
+        // r230：Target() 可能是「全部卡片（默认）」的 WorkbenchTextStyle，也可能是单卡；
+        // 底色现在两支都有，统一按基类写。
+        if (Target() is { } t) t.Background = hex ?? "";
+        AfterEdit();
+    }
+
+    private void SetFollow(bool follow)
+    {
+        if (_sync || _current == null || _current.IsGlobal) return;
+        if (follow) _cards.Remove(_current.Key);
+        else Target();   // 取消「跟随默认」→ 以当前默认值建一份覆盖，界面上不会突然跳档
+        SyncControls();
+        RefreshList();
+    }
+
+    private void AfterEdit()
+    {
+        RefreshList();
+        UpdatePreview();
+    }
+
+    private void UpdatePreview()
+    {
+        if (_current == null) return;
+        bool custom = !_current.IsGlobal && _cards.TryGetValue(_current.Key, out var c) && c != null;
+        var style = _current.IsGlobal ? _global : custom ? _cards[_current.Key] : _global;
+        double body = Math.Clamp(style.ResolveSize(DefaultSize), 10, 96);
+        double k = Math.Max(0.8, body / 12.5);
+
+        _previewCard.Padding = new Thickness(14 * Math.Min(k, 2.4), 11 * Math.Min(k, 2.4),
+            14 * Math.Min(k, 2.4), 11 * Math.Min(k, 2.4));
+        _pvTitle.FontSize = Math.Min(12 * k, body * 0.95);
+        _pvMeta.FontSize = Math.Min(12 * k, body * 0.95);
+
+        var ink = TryBrush("BodyBrush", Brushes.Black);
+        if (!string.IsNullOrWhiteSpace(style.Color)) ink = ParseBrush(style.Color, ink);
+        var titleInk = string.IsNullOrWhiteSpace(style.Color) ? TryBrush("MutedBrush", Brushes.Gray) : ink;
+        _pvTitle.Foreground = titleInk;
+        _pvMeta.Foreground = titleInk;
+
+        foreach (var row in _pvRows)
+        {
+            row.FontSize = body;
+            row.FontWeight = style.Bold ? FontWeights.Bold : FontWeights.Normal;
+            row.Foreground = ink;
+            row.Margin = new Thickness(0, 0, 0, Math.Min(5 * k, 12));
+        }
+
+        var bg = TryBrush("CardBrush", Brushes.White);
+        if (custom && !string.IsNullOrWhiteSpace(_cards[_current.Key].Background))
+            bg = ParseBrush(_cards[_current.Key].Background, bg);
+        _previewCard.Background = bg;
+    }
+
+    private void RestoreDefaults()
+    {
+        _global.CopyWorkFrom(new WorkbenchTextStyle { Size = DefaultSize });
+        _cards.Clear();
+        SyncControls();
+        RefreshList();
+    }
+
+    private void SaveAndClose()
+    {
+        var st = Store.LoadSettings();
+        if (_classroom)
+        {
+            st.ClassroomCardTextStyle = _global.Clone();
+            st.ClassroomCardStyles = _cards.ToDictionary(kv => kv.Key, kv => kv.Value.Clone());
+        }
+        else
+        {
+            st.WorkspaceCardTextStyle = _global.Clone();
+            st.WorkspaceCardStyles = _cards.ToDictionary(kv => kv.Key, kv => kv.Value.Clone());
+        }
+        Store.SaveSettings(st);
+        // 诊断（--ui-check）里窗口没 ShowDialog 过，直接赋 DialogResult 会抛
+        // InvalidOperationException；保存本身已经落盘，这里不该把整条检查带崩。
+        try { DialogResult = true; }
+        catch (InvalidOperationException) { }
+        Close();
+    }
+
+    // ---------------- 诊断（--ui-check）用 ----------------
+
+    /// <summary>切到某张卡（空串 = 全部卡片默认）。</summary>
+    internal void DiagSelect(string key)
+    {
+        var hit = _items.FirstOrDefault(i => string.Equals(i.Key, key ?? "", StringComparison.Ordinal));
+        if (hit == null) throw new InvalidOperationException("卡片清单里没有：" + key);
+        _list.SelectedItem = hit;
+        Select(hit);
+    }
+
+    internal void DiagSetSize(double size)
+    {
+        _slider.Value = Math.Clamp(size, MinSize, MaxSize);
+    }
+
+    internal void DiagSetFollow(bool follow) => _chkFollow.IsChecked = follow;
+    internal void DiagSetInk(string hex) => _inkPicker!.SetValue(hex);
+
+    internal void DiagSetInkValue(string hex)
+    {
+        _inkPicker!.SetValue(hex);
+        OnInkPicked(hex);
+    }
+
+    internal void DiagSetBackgroundValue(string hex)
+    {
+        _bgPicker!.SetValue(hex);
+        OnBackgroundPicked(hex);
+    }
+
+    internal void DiagSave() => SaveAndClose();
+
+    internal WorkbenchTextStyle DiagGlobal => _global;
+    internal WorkbenchCardStyle? DiagCard(string key) => _cards.TryGetValue(key, out var s) ? s : null;
+    internal double DiagSliderValue => _slider.Value;
+    internal int DiagCardItemCount => _items.Count(i => !i.IsGlobal);
+
+    // ---------------- 小工具 ----------------
+
+    private static System.Windows.Media.Brush ParseBrush(string hex, System.Windows.Media.Brush fallback)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(hex))
+                return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)!);
+        }
+        catch { /* 存了坏颜色串时退回主题色，不能让整张卡的字看不见 */ }
+        return fallback;
+    }
+
+    private static System.Windows.Media.Brush TryBrush(string key, System.Windows.Media.Brush fallback)
+        => System.Windows.Application.Current?.TryFindResource(key) as System.Windows.Media.Brush ?? fallback;
+
+    /// <summary>左侧清单项：显示「卡片名 · 24 号 / 跟随默认」。</summary>
+    private sealed class CardStyleItem : INotifyPropertyChanged
+    {
+        private string _display = "";
+        public string Key { get; init; } = "";
+        public bool IsGlobal { get; init; }
+        public string Title { get; init; } = "";
+
+        public string Display
+        {
+            get => _display;
+            set
+            {
+                if (string.Equals(_display, value, StringComparison.Ordinal)) return;
+                _display = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Display)));
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+}

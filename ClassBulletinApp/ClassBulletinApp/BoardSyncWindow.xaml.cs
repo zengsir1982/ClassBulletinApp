@@ -1330,8 +1330,16 @@ public class BoardSnapshotViewWindow : Window
             .Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.Ordinal).ToList();
         if (options.Count > 1 && loader != null)
         {
-            foreach (var c in options) _classBox.Items.Add(new Wpf.ComboBoxItem { Content = c, Tag = c });
+            // ★ r234：当前班不在任教班列表里（账号班名与快照班名口径不一致时 IndexOf 落空）
+            //   也要把当前班插进候选并选中 —— 否则下拉会停在第一个班，
+            //   老师一眼看到的班和正在看的班对不上。
             int at = options.IndexOf(ClassKey);
+            if (at < 0 && ClassKey.Length > 0)
+            {
+                options.Insert(0, ClassKey);
+                at = 0;
+            }
+            foreach (var c in options) _classBox.Items.Add(new Wpf.ComboBoxItem { Content = c, Tag = c });
             _classBox.SelectedIndex = at >= 0 ? at : 0;
             _classBox.SelectionChanged += ClassBox_SelectionChanged;
             var hint = new Wpf.TextBlock

@@ -296,7 +296,7 @@ public static class WorkspaceCards
     /// <para>★ 过期的不显示（已过去的天数摆在最显眼的位置只会误导人），
     /// 全部过期 / 没设日期时返回 null，横幅整块不出现。</para>
     /// </summary>
-    public static CountdownLead? CountdownBanner(CountdownBoard? board, DateTime today)
+    public static CountdownLead? CountdownBanner(CountdownBoard? board, DateTime today, string? semesterStart = null)
     {
         var live = (board?.Items ?? new List<CountdownItem>())
             .Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name) && x.Target() != null)
@@ -309,12 +309,16 @@ public static class WorkspaceCards
         var first = live[0];
         int days = first.DaysLeft();
         var target = first.Target() ?? today;
+        // ★ r234：左上是「距离 日期」、左下是「第 N 周 · 星期几」（星期从上一行挪下来）——
+        //   事件名夹在中间，上下对称；第几周按开学日算，老师不用心算这事在第几教学周。
         string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
-        // ★ 只写「距离 12月20日 星期日」：右边已经有一个大号天数，
-        // 再写一句「还有 51 天」就是同一个信息说两遍，卡片反而显乱。
-        // 跨年的目标补上年份，否则明年 3 月的事看着像今年。
         string dateText = (target.Year == today.Year ? "" : target.Year + "年")
-                          + target.Month + "月" + target.Day + "日 星期" + weeks[(int)target.DayOfWeek];
+                          + target.Month + "月" + target.Day + "日";
+        string weekText = (semesterStart ?? "").Trim().Length > 0
+            ? (WeekHelper.WeekLabel(target, semesterStart) ?? "").Trim()
+            : "";
+        if (weekText.Length > 0) weekText += " · 星期" + weeks[(int)target.DayOfWeek];
+        else weekText = "星期" + weeks[(int)target.DayOfWeek];
         return new CountdownLead
         {
             Name = first.Name.Trim(),
@@ -322,6 +326,7 @@ public static class WorkspaceCards
             Number = days == 0 ? "今天" : days.ToString(),
             Unit = days == 0 ? "" : "天",
             WhenText = "距离 " + dateText,
+            WeekText = weekText,
             Note = (first.Note ?? "").Trim(),
             MoreCount = live.Count - 1
         };
@@ -332,8 +337,11 @@ public static class WorkspaceCards
     {
         public string Name { get; init; } = "";
 
-        /// <summary>左上角那一句：「距离 12月20日 星期日」。</summary>
+        /// <summary>左上角那一句：「距离 12月20日」（r234 起星期挪到下面一行）。</summary>
         public string WhenText { get; init; } = "";
+
+        /// <summary>左下角那一句：「第 17 周 · 星期日」（r234 对称布局的新增行）。</summary>
+        public string WeekText { get; init; } = "";
 
         public string Number { get; init; } = "";
         public string Unit { get; init; } = "";

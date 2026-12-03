@@ -482,20 +482,22 @@ public static class ResourceLibraryService
     public static List<string> FolderKeys(ResourceLibrary lib)
         => CollectFolderKeys(lib).Where(k => TryFolderSegments(k, out _)).ToList();
 
-    /// <summary>在指定目录下新建一层子目录，同时把空目录建在磁盘上（下次打开还在）。</summary>
+    /// <summary>在指定目录下新建一层子目录，同时把空目录建在磁盘上（下次打开还在）。
+    /// parentKey 传 null 表示建顶级目录（例如给「数学」再添一个同级学科）。</summary>
     public static bool CreateSubfolder(ResourceLibrary lib, string? parentKey, string? name,
         out string newKey, out string error)
     {
         newKey = "";
         error = "";
-        if (!TryFolderKey(parentKey, out var parent))
+        var parent = Array.Empty<string>();
+        if (parentKey != null && !TryFolderKey(parentKey, out parent))
         {
             error = "父目录无效。";
             return false;
         }
         string child = (name ?? "").Trim();
         if (child.Length == 0) { error = "请填写子目录名。"; return false; }
-        newKey = string.Join("|", parent) + "|" + child;
+        newKey = parent.Length == 0 ? child : string.Join("|", parent) + "|" + child;
         if (!TryFolderKey(newKey, out _))
         {
             error = "目录名不能含 \\ / : * ? \" < > |，也不能是 . 或 ..";
@@ -512,6 +514,75 @@ public static class ResourceLibraryService
 
         lib.Folders ??= new List<string>();
         lib.Folders.Add(newKey);
+        lib.UpdatedAt = DateTime.Now;
+        return true;
+    }
+
+    /// <summary>
+    /// 目录改名：只改这一层的名字，里面的资料和子目录原地不动。
+    /// 磁盘目录、注册表、资料索引键、相对路径一起重写；磁盘上目录不存在时只改索引。
+    /// </summary>
+    public static bool RenameFolder(ResourceLibrary lib, string? key, string? newName,
+        out string newKey, out string error)
+    {
+        newKey = "";
+        error = "";
+        if (!TryFolderKey(key, out var seg))
+        {
+            error = "目录无效。";
+            return false;
+        }
+        string name = (newName ?? "").Trim();
+        if (name.Length == 0) { error = "请填写新目录名。"; return false; }
+        string from = string.Join("|", seg);
+        var parentSeg = seg.Take(seg.Length - 1).ToArray();
+        newKey = parentSeg.Length == 0 ? name : string.Join("|", parentSeg) + "|" + name;
+        if (!TryFolderKey(newKey, out var newSeg))
+        {
+            error = "目录名不能含 \\ / : * ? \" < > |，也不能是 . 或 ..";
+            return false;
+        }
+        if (string.Equals(newKey, from, StringComparison.OrdinalIgnoreCase)) return true; // 名字没变
+        string target = newKey;   // out 参数不能进 lambda，拷给局部变量再用
+        if (CollectFolderKeys(lib).Any(x => string.Equals(x, target, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = "这层已经有同名目录了。";
+            return false;
+        }
+
+        string fromPath = FolderPath(from);
+        if (Directory.Exists(fromPath))
+        {
+            try { Directory.Move(fromPath, FolderPath(newKey)); }
+            catch (Exception ex) { error = "改名失败：" + ex.Message; return false; }
+        }
+
+        string fromPrefix = from + "|";
+        foreach (var it in lib.Items ?? new List<ResourceItem>())
+        {
+            bool self = string.Equals(it.FolderKey, from, StringComparison.OrdinalIgnoreCase);
+            bool child = (it.FolderKey ?? "").StartsWith(fromPrefix, StringComparison.OrdinalIgnoreCase);
+            if (!self && !child) continue;
+            if (TryFolderKey(it.FolderKey, out var itSeg))
+            {
+                string[] next = newSeg.Concat(itSeg.Skip(seg.Length)).ToArray();
+                it.FolderKey = string.Join("|", next);
+                string relPrefix = string.Join("/", seg) + "/";
+                if (!string.IsNullOrEmpty(it.RelativePath) && it.RelativePath.StartsWith(relPrefix, StringComparison.Ordinal))
+                    it.RelativePath = string.Join("/", next) + "/" + it.RelativePath.Substring(relPrefix.Length);
+            }
+            else it.FolderKey = newKey;
+        }
+
+        var folders = new List<string>();
+        foreach (var f in lib.Folders ?? new List<string>())
+        {
+            string next = string.Equals(f, from, StringComparison.OrdinalIgnoreCase) || f.StartsWith(fromPrefix, StringComparison.OrdinalIgnoreCase)
+                ? newKey + f.Substring(from.Length)
+                : f;
+            if (!folders.Any(x => string.Equals(x, next, StringComparison.OrdinalIgnoreCase))) folders.Add(next);
+        }
+        lib.Folders = folders;
         lib.UpdatedAt = DateTime.Now;
         return true;
     }

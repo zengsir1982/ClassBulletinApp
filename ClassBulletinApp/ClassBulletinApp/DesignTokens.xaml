@@ -16,12 +16,67 @@
     <SolidColorBrush x:Key="MutedBrush" Color="#667085"/>
     <SolidColorBrush x:Key="HintBrush" Color="#98A2B3"/>
     <SolidColorBrush x:Key="LineBrush" Color="#E1E6EE"/>
+    <!-- r232：卡片描边。Layer(1) 线是用来「切分区」的，压在浅底色（#F4F7FA / 自定义浅色）上
+         几乎看不见；卡片需要一条比 Line 略深一档的独立线，才谈得上「浅底也能区分开」。
+         ★ 别拿 LineBrush 顶替：那样设置页的分隔线和卡片边会挤成同一种弱线，层级反而更糊。 -->
+    <SolidColorBrush x:Key="CardEdgeBrush" Color="#DCE3ED"/>
     <SolidColorBrush x:Key="SurfaceBrush" Color="#F4F6FA"/>
     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="HoverBrush" Color="#EDF1F7"/>
     <SolidColorBrush x:Key="SuccessBrush" Color="#2E7D4F"/>
     <SolidColorBrush x:Key="WarningBrush" Color="#B45309"/>
     <SolidColorBrush x:Key="DangerBrush" Color="#C0392B"/>
+
+    <!-- ═══ r229 X 守·玻璃外壳 ═══
+         病根：原来顶栏 / 侧栏 / 二级条 / 卡片四层全是 #FFFFFF，只有内容区是浅灰，
+         层级全靠 1px 灰线硬切，所以读成「格子铺」。正确解法是「减层」不是「调淡白」。
+         三档明度拉开：桌面(#E4E9EE) ← 顶栏/侧栏/二级条 → 纸(#FFF) → 卡片(#F4F7FA)。
+         旧键 SurfaceBrush / CardBrush 一个没改，其余窗口照旧，只有主窗外壳换这几支。 -->
+    <SolidColorBrush x:Key="DeskBrush" Color="#E4E9EE"/>
+    <!-- r232：关闭圆角玻璃外壳时用的「资源管理器」口径。
+         Win10 / Win11 的资源管理器都是「窗口底近白、导航窗格同色」，靠内容区白纸分层，
+         而不是拿一块灰色当桌面 —— 原来的 #E4E9EE 铺满顶栏 + 侧栏，看着像没上完色的半成品。
+         三支都取中性微冷（Hue 215 同族），和 LineBrush / CardBrush 不打架。 -->
+    <SolidColorBrush x:Key="ExplorerTopBarBrush" Color="#F6F7F9"/>
+    <SolidColorBrush x:Key="ExplorerRailBrush" Color="#F0F2F5"/>
+    <SolidColorBrush x:Key="ExplorerLineBrush" Color="#E3E6EB"/>
+    <SolidColorBrush x:Key="PaperBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="HairBrush" Color="#EDF1F4"/>
+    <SolidColorBrush x:Key="CardSoftBrush" Color="#F4F7FA"/>
+
+    <!-- 顶栏玻璃：上白下微冷的三段渐变。
+         ★ 为什么不做真毛玻璃：窗口最大化时顶栏后面只有一张白纸，没有可透的东西；
+           Win11 Mica 能透桌面壁纸，但 Win10 全版本没有（机房老机器都是 Win10），
+           而且顶栏颜色会跟着壁纸走、文字对比度不可控。所以玻璃感靠「高光 + 内阴影 + 底部投影」装。 -->
+    <LinearGradientBrush x:Key="TitleBarBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#F8FFFFFF" Offset="0"/>
+        <GradientStop Color="#ECF5F8FB" Offset="0.62"/>
+        <GradientStop Color="#E6F0F4F9" Offset="1"/>
+    </LinearGradientBrush>
+    <!-- 顶栏顶部 1px 纯白高光（玻璃的上边缘反光） -->
+    <LinearGradientBrush x:Key="TitleBarEdgeBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#FFFFFFFF" Offset="0"/>
+        <GradientStop Color="#00FFFFFF" Offset="1"/>
+    </LinearGradientBrush>
+    <!-- 顶栏下方 6px 投影：用渐变条画，不用 DropShadowEffect —— 全屏宽的阴影效果器渲染太贵 -->
+    <LinearGradientBrush x:Key="TitleBarShadowBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#14000F1A" Offset="0"/>
+        <GradientStop Color="#06000F1A" Offset="0.55"/>
+        <GradientStop Color="#00000F1A" Offset="1"/>
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="CaptionGlyphBrush" Color="#3D4A58"/>
+    <SolidColorBrush x:Key="CaptionHoverBrush" Color="#E1E7EE"/>
+    <SolidColorBrush x:Key="CaptionCloseHoverBrush" Color="#C42B1C"/>
+    <SolidColorBrush x:Key="CaptionCloseGlyphHoverBrush" Color="#FFFFFF"/>
+
+    <!-- r233：顶栏专属前景色。默认 = 全局墨色系；自定义桌面配色偏暗时由 PaletteOverrides
+         直挂 Application.Resources 覆盖成浅色系（深底黑字会看不见）。
+         ★ 只给顶栏 / 侧栏导航用，绝不引用到白纸内容区 —— 内容区必须始终深字浅底。 -->
+    <SolidColorBrush x:Key="TitleBarInkBrush" Color="#1B2836"/>
+    <SolidColorBrush x:Key="TitleBarBodyBrush" Color="#475467"/>
+    <SolidColorBrush x:Key="TitleBarMutedBrush" Color="#667085"/>
+    <SolidColorBrush x:Key="TitleBarGlyphBrush" Color="#3D4A58"/>
+    <SolidColorBrush x:Key="TitleBarAccentBrush" Color="#1E4FA3"/>
 
     <!-- r75：补语义色。原来各页内联写 #4B5563 / #D1D5DB / #EEF3FF / #EEF5FF 各写各的，
          同一含义三种深浅，拼在一起就显得「配色不协调」。新页面只用这些键 -->
@@ -187,9 +242,14 @@
     </Style>
 
     <!-- 卡片容器 -->
+    <!-- r229：卡片改成「淡填充 + 零描边」。
+         原来「白底 + 1px 灰框」在白色纸上就等于没有任何区别，只剩一圈线在切格子；
+         现在靠 #F4F7FA 与纸的 1.06 明度差浮起来，去掉线。 -->
     <Style x:Key="AppCard" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource CardSoftBrush}"/>
+        <!-- r232：卡片一律带 1px 描边。原来 BorderThickness=0，卡片底色 #F4F7FA 铺在
+             页面底 #F4F6FA 上基本没边界，换成自定义浅色底更是全糊在一起。 -->
+        <Setter Property="BorderBrush" Value="{DynamicResource CardEdgeBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="{DynamicResource CrCard}"/>
         <Setter Property="Padding" Value="16"/>
@@ -422,6 +482,22 @@
     </Style>
 
     <!-- 左侧一级导航按钮：选中态由代码设置 Background，故模板只用 TemplateBinding -->
+    <!-- r231：一级导航前面的线框图标。只用一支 Style：
+         ★ 描边颜色绑到按钮自己的 Foreground —— 选中态是 MainWindow 在代码里改 Foreground 的，
+           绑上去图标才会跟着一起变主色，不用在五处各写一遍触发器。
+         ★ 几何坐标都按 18×18 画，Stretch 保持默认，1.6 的描边在 100% / 125% 缩放下都不糊。 -->
+    <Style x:Key="NavIcon" TargetType="Path">
+        <Setter Property="Width" Value="18"/>
+        <Setter Property="Height" Value="18"/>
+        <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+        <Setter Property="StrokeThickness" Value="1.6"/>
+        <Setter Property="StrokeLineJoin" Value="Round"/>
+        <Setter Property="StrokeStartLineCap" Value="Round"/>
+        <Setter Property="StrokeEndLineCap" Value="Round"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Margin" Value="0,0,10,0"/>
+    </Style>
+
     <Style x:Key="AppNavButton" TargetType="Button">
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
@@ -460,10 +536,12 @@
         ★ BorderThickness 恒为 1、未选中 BorderBrush 透明：不是装饰，
           是为了选中时只换颜色不换尺寸，否则白块出现的一瞬间文字会横跳 1px。
     -->
+    <!-- r229：分段条的槽要「比纸深一档」才看得出是个槽。
+         原来 #F1F4F9 在白纸上只有 1.03，等于没有；描边又切回一格一块。现在 #E9EEF3 + 零描边。 -->
     <Style x:Key="SegBar" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource BarSurfaceBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
-        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Background" Value="#E9EEF3"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="CornerRadius" Value="9"/>
         <Setter Property="Padding" Value="3"/>
         <Setter Property="HorizontalAlignment" Value="Left"/>
@@ -564,6 +642,14 @@
         <Setter Property="Foreground" Value="White"/>
         <Setter Property="BorderBrush" Value="#66FFFFFF"/>
     </Style>
+    <!-- r231：表头改成浅色玻璃带后，原来那套「白字 + 白半透明底」在白底上直接看不见。
+         这里给表头三颗按钮换成主色字 + 淡主色底；板书区顶栏（深色）继续用上面那支，
+         所以不能直接改 FloatScheduleButton 本体。 -->
+    <Style x:Key="FloatScheduleButtonInk" TargetType="Button" BasedOn="{StaticResource FloatScheduleButton}">
+        <Setter Property="Background" Value="#141E4FA3"/>
+        <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+        <Setter Property="BorderBrush" Value="#4D1E4FA3"/>
+    </Style>
 
     <!--
         ===== P5 悬浮便签共用底栏 =====
@@ -592,8 +678,10 @@
         卡片底色用 DynamicResource 主色键，切主题时跟随 ThemeManager。
     -->
     <Style x:Key="ReminderCard" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource PrimaryLightBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBorderBrush}"/>
+        <!-- r234：底色跟随「设置卡片底色」（CardBrush），和设置页 / 工作台卡片同一支笔；
+             自定义深浅都看得见 —— 描边用 CardEdgeBrush（比 LineBrush 深一档，浅底也能分界）。 -->
+        <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource CardEdgeBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="10"/>
         <Setter Property="Padding" Value="14"/>
@@ -754,10 +842,11 @@
         <Setter Property="Margin" Value="0,2,0,0"/>
     </Style>
 
-    <!-- 白卡（信息管理 / 显示设置的分组）：12 圆角 + 1px 线，和今日四卡同一套 -->
+    <!-- 白卡（信息管理 / 显示设置的分组）：12 圆角 + 1px 线，和今日四卡同一套。
+         r232：描边换成 CardEdgeBrush（比 LineBrush 深一档），浅底 / 自定义底色时也能分出边界。 -->
     <Style x:Key="GroupCard" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource CardEdgeBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="{DynamicResource CrCard}"/>
         <Setter Property="Padding" Value="16,14"/>
@@ -885,11 +974,16 @@
                                           ClipToBounds="True"/>
 
                         <!-- 名字不能改：ComboBox 内部按 PART_EditableTextBox 找它 -->
+                        <!-- r230：补 FontWeight / FontFamily 的 TemplateBinding。
+                             编辑窗的科目框要按「科目样式」即时预览加粗，少了 FontWeight
+                             就只剩字号和颜色跟着变，加粗点了没反应。 -->
                         <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed"
                                  Margin="{TemplateBinding Padding}" Padding="0"
                                  Background="Transparent" BorderThickness="0"
                                  Foreground="{TemplateBinding Foreground}"
                                  FontSize="{TemplateBinding FontSize}"
+                                 FontWeight="{TemplateBinding FontWeight}"
+                                 FontFamily="{TemplateBinding FontFamily}"
                                  VerticalContentAlignment="Center"
                                  IsReadOnly="{TemplateBinding IsReadOnly}"/>
 
@@ -951,6 +1045,96 @@
         <Setter Property="Padding" Value="12,6"/>
         <Setter Property="FontSize" Value="13"/>
         <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+    </Style>
+
+    <!-- ═══ r231 窗口外壳：玻璃 ═══
+         窗体外壳（ShellFrame）不再用实色「桌面」，改成极浅的半透明玻璃：
+         上方偏亮、下方略带蓝，配合 AllowsTransparency 能透出桌面，但纸里的白仍是不透明的。
+         ★ 只给外壳和顶栏用，卡片正文区一律不透明 —— 壁纸再花也不能影响读题。 -->
+    <LinearGradientBrush x:Key="GlassShellBrush" StartPoint="0.05,0" EndPoint="0.35,1">
+        <GradientStop Color="#F4FFFFFF" Offset="0"/>
+        <GradientStop Color="#EDF1F8FE" Offset="0.46"/>
+        <GradientStop Color="#E6E6F0FA" Offset="1"/>
+    </LinearGradientBrush>
+    <!-- 顶栏玻璃带：上沿最亮，往下压一档，最后一道极淡的冷色 -->
+    <LinearGradientBrush x:Key="GlassTopBarBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#FBFFFFFF" Offset="0"/>
+        <GradientStop Color="#F2EDF5FC" Offset="0.58"/>
+        <GradientStop Color="#E9E1EEF9" Offset="1"/>
+    </LinearGradientBrush>
+    <!-- 顶栏上沿那道高光：两头透明的白线，玻璃「厚度」全靠它 -->
+    <LinearGradientBrush x:Key="GlassEdgeBrush" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#00FFFFFF" Offset="0"/>
+        <GradientStop Color="#F0FFFFFF" Offset="0.18"/>
+        <GradientStop Color="#F0FFFFFF" Offset="0.82"/>
+        <GradientStop Color="#00FFFFFF" Offset="1"/>
+    </LinearGradientBrush>
+    <!-- 动态光效：一道斜向柔光，靠 TranslateTransform 平移扫过顶栏。
+         ★ 必须是「带色的光」而不是白光：顶栏底色本身已经是 #FBFFFFFF 起的白蓝渐变，
+           再叠一层白等于什么也没加（试过，85% 强度也看不见）。
+           这里换成淡青蓝，在白底上能读出一道冷光慢慢流过。 -->
+    <LinearGradientBrush x:Key="GlassGlowBrush" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#00B7DFFF" Offset="0"/>
+        <GradientStop Color="#3DB7DFFF" Offset="0.34"/>
+        <GradientStop Color="#8CD9F0FF" Offset="0.50"/>
+        <GradientStop Color="#52C2E4FF" Offset="0.66"/>
+        <GradientStop Color="#00B7DFFF" Offset="1"/>
+    </LinearGradientBrush>
+
+    <!-- ═══ r229 顶栏窗口按钮（最小化 / 最大化 / 关闭） ═══
+         47×52 贴顶栏右端。图标用 Path 画（10×10 描线），不用字符 ——
+         "—" "□" "✕" 在雅黑下字面宽度不一致，三个按钮的图标会左右不齐。
+         关闭按钮单独一支 Style：只有它悬浮时变红（#C42B1C，Windows 原生口径）。 -->
+    <Style x:Key="CaptionButton" TargetType="Button">
+        <Setter Property="Width" Value="47"/>
+        <Setter Property="Height" Value="52"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TitleBarGlyphBrush}"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Cursor" Value="Arrow"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CaptionHoverBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CaptionHoverBrush}"/>
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.82"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="CaptionCloseButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CaptionCloseHoverBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource CaptionCloseGlyphHoverBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CaptionCloseHoverBrush}"/>
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.82"/>
+                            <Setter Property="Foreground" Value="{DynamicResource CaptionCloseGlyphHoverBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!--

@@ -65,6 +65,76 @@ public class TextStyle : INotifyPropertyChanged
 }
 
 /// <summary>
+/// 工作台文字样式：在 <see cref="TextStyle"/> 的 8 档口径之外，多一个<b>精确磅值</b>。
+/// <para>★ <see cref="Size"/> = 0 时按 <see cref="TextStyle.SizeLevel"/> 的档位回落，
+/// 这样 v1.0.35 及以前只存了档位的配置（教室机默认档位 2 = 24 号）读出来一字不差。</para>
+/// <para>★ 只在工作台用：便签 / 黑板 / 发布窗仍走原来的档位口径，别把精确磅值混进去。</para>
+/// </summary>
+public class WorkbenchTextStyle : TextStyle
+{
+    /// <summary>精确字号（10–96，1 号步进）；0 = 未设置，按 <see cref="TextStyle.SizeLevel"/> 的档位算。</summary>
+    public double Size { get; set; }
+
+    /// <summary>精确字号允许的最小值。r230：卡片字体和页标题都放到 5 号 ——
+    /// 老师会拿它当"小字备注"用，卡到 12 号反而挡路。</summary>
+    public const double MinSize = 5;
+
+    /// <summary>
+    /// 默认卡片底色（#RRGGBB）；空 = 跟随主题。
+    /// <para>r230：原来只有单卡 <see cref="WorkbenchCardStyle"/> 能设底色，改一次要逐张点；
+    /// 把这一项提到基类以后，「全部卡片（默认）」也能统一设，单卡再覆盖。</para>
+    /// </summary>
+    public string Background { get; set; } = "";
+
+    /// <summary>算出实际字号：精确值优先，其次档位，最后回调用方给的默认值。</summary>
+    public double ResolveSize(double fallback)
+    {
+        if (Size > 0) return Math.Clamp(Size, MinSize, 96);
+        if (SizeLevel > 0) return DoodleStyle.BigSizeOf(SizeLevel);
+        return fallback;
+    }
+
+    /// <summary>把另一份样式复制过来（保留对象引用，绑定不会断）。</summary>
+    public void CopyWorkFrom(WorkbenchTextStyle? other)
+    {
+        if (other == null) return;
+        Bold = other.Bold;
+        Color = other.Color;
+        SizeLevel = other.SizeLevel;
+        Size = other.Size;
+        Background = other.Background;
+    }
+
+    /// <summary>深拷贝（用于「取消」时丢弃改动）。</summary>
+    public new WorkbenchTextStyle Clone() => new()
+    {
+        Bold = Bold,
+        Color = Color,
+        SizeLevel = SizeLevel,
+        Size = Size,
+        Background = Background
+    };
+}
+
+/// <summary>
+/// 单张工作台卡片的样式覆盖：字号 / 加粗 / 文字色 / <b>卡片底色</b>。
+/// <para>★ 字典里没有这个键 = 这张卡跟随全局默认；有键就按这里的四项走，
+/// 即使某一项是空串（空 = 跟随主题的那一项）。</para>
+/// </summary>
+public class WorkbenchCardStyle : WorkbenchTextStyle
+{
+    /// <summary>深拷贝。底色来自基类（r230 起统一默认也能设）。</summary>
+    public new WorkbenchCardStyle Clone() => new()
+    {
+        Bold = Bold,
+        Color = Color,
+        SizeLevel = SizeLevel,
+        Size = Size,
+        Background = Background
+    };
+}
+
+/// <summary>
 /// 便签文字的取用口径：标题 / 科目 / 正文各有一套基准偏移，保证"默认档位"渲染出来和加功能之前一模一样。
 /// <para>正文沿用历史口径 <c>SizeOf(level) - 4</c>；科目与正文同口径（默认 15 号）；
 /// 标题比标准档小 2（默认 17 号）。</para>

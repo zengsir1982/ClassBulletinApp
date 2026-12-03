@@ -22,8 +22,9 @@
             </Style.Triggers>
         </Style>
 
-        <!-- 科目输入框：字号 / 颜色 / 粗细跟着科目样式走 -->
-        <Style x:Key="MsSubjectBox" TargetType="TextBox">
+        <!-- 科目输入：可编辑下拉（常用科目只是候选，照样能自己打），字号 / 颜色 / 粗细跟着科目样式走 -->
+        <Style x:Key="MsSubjectCombo" TargetType="ComboBox" BasedOn="{StaticResource AppCombo}">
+            <Setter Property="MinHeight" Value="40"/>
             <Setter Property="FontSize" Value="{Binding SubjectStyle.SizeLevel, Converter={StaticResource LevelToFont}}"/>
             <Setter Property="Foreground" Value="{Binding SubjectStyle.Color, Converter={StaticResource HexToBrush}}"/>
             <Style.Triggers>
@@ -31,6 +32,19 @@
                     <Setter Property="FontWeight" Value="Bold"/>
                 </DataTrigger>
             </Style.Triggers>
+        </Style>
+
+        <!-- r230：输入框的浅灰提示语。压在输入控件上层、IsHitTestVisible=False 不吃点击，
+             下面各自用 ElementName 绑本格的 Text，空了才显形。
+             ★ 提示语不能靠 TextBox 自己的 Foreground 画：这两个窗的输入框 Foreground 绑的是
+               内容颜色（科目样式 / 正文样式），提示会跟着染成蓝的粉的，所以必须单独一层。 -->
+        <Style x:Key="PhBase" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="{DynamicResource HintBrush}"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
         </Style>
     </Window.Resources>
 
@@ -108,11 +122,42 @@
                                 <StackPanel>
                                     <DockPanel LastChildFill="True">
                                         <Button DockPanel.Dock="Right" Content="删除" Padding="10,6" FontSize="13" MinHeight="38" Click="BtnDelMiss_Click" Tag="{Binding}" Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBorderBrush}"/>
-                                        <TextBox Style="{StaticResource MsSubjectBox}" Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="8" MinHeight="40" Margin="0,0,6,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="科目（留空表示通用）"
-                                                 GotFocus="MsSubject_GotFocus"/>
+                                        <!-- r230 科目：可编辑下拉 + 浅灰提示 -->
+                                        <Grid Margin="0,0,6,0">
+                                            <ComboBox x:Name="MsSubj" Style="{StaticResource MsSubjectCombo}" IsEditable="True"
+                                                      ItemsSource="{x:Static local:SubjectHints.Common}"
+                                                      Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      ToolTip="科目（留空表示通用）；可以从右边箭头里挑，也可以直接打字"
+                                                      GotFocus="MsSubject_GotFocus"/>
+                                            <TextBlock Text="输入科目" Margin="12,0,40,0">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource PhBase}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Text, ElementName=MsSubj}" Value="">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Grid>
                                     </DockPanel>
-                                    <TextBox Style="{StaticResource MsStyledBox}" Text="{Binding Students, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="8" Margin="0,6,0,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" AcceptsReturn="True" Height="64" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" ToolTip="缺交学生姓名：每行一个或用逗号 / 顿号分隔"
-                                             GotFocus="MsStudents_GotFocus"/>
+                                    <Grid Margin="0,6,0,0">
+                                        <TextBox x:Name="MsNames" Style="{StaticResource MsStyledBox}" Text="{Binding Students, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="8" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" AcceptsReturn="True" Height="64" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" ToolTip="缺交学生姓名：每行一个或用逗号 / 顿号分隔"
+                                                 GotFocus="MsStudents_GotFocus"/>
+                                        <!-- r230 姓名：多行框，提示固定在左上角，写法沿用「每行一个或逗号分隔」 -->
+                                        <TextBlock Text="请输入姓名" Margin="10,9,10,0" VerticalAlignment="Top">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource PhBase}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Text, ElementName=MsNames}" Value="">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
                                     <!-- r71：上方已有整窗格式条，这里不再重复一套紧凑工具条 -->
                                 </StackPanel>
                             </Border>

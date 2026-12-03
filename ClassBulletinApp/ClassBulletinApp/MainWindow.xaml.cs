@@ -1,16 +1,24 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using ScheduleCore.Models;
 using ScheduleCore.Services;
+// UseWindowsForms=true 会把 System.Drawing 带进隐式 using，Brush/Brushes 于是和
+// System.Windows.Media 撞名（CS0104）。这里钉死用 WPF 那套；System.Drawing 的 Icon
+// 本来就是全限定写法，不受影响。
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
 
 namespace ClassBulletinApp;
 
@@ -57,6 +65,9 @@ public partial class MainWindow : Window
     // 桌面最大化窗口自动隐藏
     private readonly DispatcherTimer _winTimer;
     private bool _maxActive;
+    /// <summary>教室机课程卡按作息自动翻页用的「上次刷新的分钟」，避免 2 秒轮询反复重画。</summary>
+    private int _lastLessonMinute = -1;
+    private bool _lessonScopeRefreshing;
 
     /// <summary>提醒设置控件是否已就绪（避免 XAML 加载期 TextChanged 触发保存）。</summary>
     private bool _remindReady;
@@ -87,14 +98,22 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        // ★ 顺序要紧：AllowsTransparency 只能在窗口句柄创建前设一次（Show 之后就抛异常），
+        //   所以「要不要分层窗口」这一项必须在 InitializeComponent 之前读出来。
+        //   默认关闭 —— 开着等于整窗软件渲染，机房老机器 / 投屏会发钝。
+        _layeredShell = Store.LoadSettings().ShellLayered;
+
         InitializeComponent();
+        ApplyShellChromeMode();
         FitToWorkArea();
+        // r231：在显示之前就把外壳换好，否则会先闪一下别的底色再变
+        ApplyShellStyle();
         CbClass.ItemsSource = ClassNames;
         NotificationsPanel.ItemsSource = Notifications;
 
         // 桌面最大化窗口监视（2 秒轮询，开销极小）
         _winTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _winTimer.Tick += (_, _) => CheckMaxWindow();
+        _winTimer.Tick += (_, _) => { CheckMaxWindow(); RefreshLessonScopeOnMinute(); };
         _winTimer.Start();
 
         // 悬浮课表底部的快捷按钮在这里落地。
@@ -476,6 +495,680 @@ public partial class MainWindow : Window
         }
     }
 
+    // ══════════════════ r229：自绘标题栏（玻璃顶栏）══════════════════
+    // 系统标题栏让给顶栏：最小化 / 最大化 / 关闭搬进顶栏右端，拖窗由 TitleBar 自己接鼠标。
+
+    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // 双击顶栏空白处 = 最大化 / 还原（Windows 惯例）。
+        // ★ 只接自己身上：按钮、下拉框、日期框会先吃掉 MouseLeftButtonDown，不会冒泡到这里，
+        //   所以「在教师下拉上按下鼠标」不会变成拖窗。
+        if (e.ClickCount == 2)
+        {
+            ToggleMaximize();
+            e.Handled = true;
+            return;
+        }
+        try { DragMove(); } catch { /* 快速连点 / 已经松开时 DragMove 会抛，忽略 */ }
+    }
+
+    private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void BtnMaximize_Click(object sender, RoutedEventArgs e) => ToggleMaximize();
+    private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void ToggleMaximize()
+        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void Window_StateChanged(object sender, EventArgs e)
+    {
+        bool max = WindowState == WindowState.Maximized;
+        if (IcoMaximize != null) IcoMaximize.Visibility = max ? Visibility.Collapsed : Visibility.Visible;
+        if (IcoRestore != null) IcoRestore.Visibility = max ? Visibility.Visible : Visibility.Collapsed;
+        if (BtnMaximize != null) BtnMaximize.ToolTip = max ? "向下还原" : "最大化";
+        // r231：先夹一次边界，再换皮 —— ApplyShellStyle 要读 WindowState 决定直角还是圆角
+        ApplyMaximizedWorkAreaClamp();
+        // r231：最大化时四角切平、投影收起（系统规矩：贴边贴屏的窗口不该有圆角和外阴影）
+        ApplyShellStyle();
+    }
+
+    /// <summary>
+    /// r231：开了 AllowsTransparency 之后，窗口是 WS_POPUP 的 layered window，系统给它的
+    /// 「最大化」是整块显示器而不是工作区 —— 底部那 48px 会把任务栏盖掉。
+    /// WM_GETMINMAXINFO 那条路在「自绘边框 + 分层窗口」下不保证轮得到我们，所以这里自己补：
+    /// 最大化后等系统摆完，再用 SetWindowPos 把窗口钉到当前显示器的工作区。
+    /// ★ MaxWidth/MaxHeight 只是顺手设一下（它们在 Normal 状态才起作用），
+    ///   最大化状态下 WPF 不认，真正生效的是下面那次 SetWindowPos。
+    /// ★ 全屏展示（_isFull）不夹 —— 那时就是要盖住任务栏。
+    /// </summary>
+    private void ApplyMaximizedWorkAreaClamp()
+    {
+        if (WindowState != WindowState.Maximized || _isFull)
+        {
+            MaxWidth = double.PositiveInfinity;
+            MaxHeight = double.PositiveInfinity;
+            return;
+        }
+
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            IntPtr mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (!GetMonitorInfo(mon, ref mi)) return;
+
+            // GetMonitorInfo 给的是物理像素，MaxWidth/MaxHeight 吃 DIP
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
+            double sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
+            MaxWidth = Math.Max(320, (mi.rcWork.Right - mi.rcWork.Left) / sx);
+            MaxHeight = Math.Max(240, (mi.rcWork.Bottom - mi.rcWork.Top) / sy);
+        }
+        catch { /* 拿不到工作区就退回系统默认（最多盖住任务栏，不影响功能） */ }
+    }
+
+    // ---------- r231 窗口外壳：圆角玻璃 / 标准 ----------
+    /// <summary>
+    /// 是否走分层窗口（<c>AllowsTransparency=true</c>）。只有它为 true，圆角 / 自绘投影 / 顶栏光效
+    /// 这一整套才成立；false 就是 r230 那套直角窗（顶栏与侧栏同色，一整块「桌面」压一张白纸）。
+    /// ★ 构造期定死，运行中不再变 —— <c>AllowsTransparency</c> 过了 Show 就改不动了。
+    /// </summary>
+    private bool _layeredShell;
+
+    /// <summary>把「窗口是不是分层的」落实到窗口本体：透明与否 + 窗体底层色。只在构造期调一次。</summary>
+    private void ApplyShellChromeMode()
+    {
+        try
+        {
+            AllowsTransparency = _layeredShell;
+        }
+        catch (InvalidOperationException)
+        {
+            // 极少数情况（句柄已经建好）不让改 —— 那就退回不透明，至少窗口能正常显示
+            _layeredShell = false;
+        }
+        // 分层窗口底下必须是透明（露出桌面 + 自绘投影）；不透明窗口则自己铺「桌面」色，
+        // 否则 Window.Background=Transparent 会让整窗变黑。
+        Background = _layeredShell
+            ? Brushes.Transparent
+            : (TryFindResource("DeskBrush") as Brush ?? Brushes.White);
+    }
+
+    // 投影只做一个实例，反复挂到 ShellShadow 上。★ 绝不能用「每次都 new 一个 Effect」——
+    // 每换一次窗口风格就多一个 Effect 对象，切几次就明显发钝。
+    private readonly System.Windows.Media.Effects.DropShadowEffect _shellShadow = new()
+    {
+        Color = System.Windows.Media.Color.FromRgb(0x0F, 0x1A, 0x2B),
+        BlurRadius = 26,
+        ShadowDepth = 0,
+        Direction = 270,
+        Opacity = 0.30
+    };
+
+    /// <summary>按「界面主题 → 窗口风格」给外壳换皮。最大化 / 全屏时自动切直角、收投影。</summary>
+    private void ApplyShellStyle()
+    {
+        if (ShellFrame == null || ShellShadow == null) return;
+
+        var st = Store.LoadSettings();
+
+        // 非分层窗口（默认）：没有自绘投影，三档「窗口风格」全部失效。
+        // ★ r232（第 3 项）：关掉外壳时不再拿一块灰色（DeskBrush #E4E9EE）铺满顶栏 + 侧栏 ——
+        //   那样看着像没上完色。改成「和 Windows 资源管理器窗口同一套配置」：
+        //   顶栏近白（#F6F7F9）、侧栏同族再深半档（#F0F2F5）、两者之间一条 1px 细线，
+        //   靠中间那张白纸分层。这也是资源管理器自己的分层办法。
+        // ★ r233（方案 A）：自定义了桌面配色就整窗只画一次渐变 —— 窗体层铺 DeskBrush，
+        //   顶栏透明透上来。原来顶栏自己也铺一份 DeskBrush，而 LinearGradientBrush 默认
+        //   RelativeToBoundingBox 会在 52px 高的顶栏里把渐变重新走一遍，和窗体上那一整块
+        //   对不上（像素量测：顶栏 #E4ECF5 vs 同高度侧栏 #E8EFF7），交界处一条明显的色阶缝，
+        //   这就是「设了桌面底色、顶栏却不跟随」的根因。
+        // ★ 圆角还在：走 SetWindowRgn 裁窗口区域，硬件渲染不受影响（代价是边缘没抗锯齿）。
+        if (!_layeredShell)
+        {
+            ShellShadow.Visibility = Visibility.Collapsed;
+            ShellShadow.Effect = null;
+            ShellShadow.Margin = new Thickness(0);
+            ShellFrame.Margin = new Thickness(0);
+            ShellFrame.CornerRadius = new CornerRadius(0);
+            ShellFrame.BorderThickness = new Thickness(0);
+            ShellFrame.BorderBrush = null;
+            ShellFrame.Clip = null;
+
+            bool customDesk = PaletteOverrides.HasDeskColor(st);
+            Brush desk, topBar;
+            if (customDesk)
+            {
+                desk = TryFindResource("DeskBrush") as Brush ?? System.Windows.Media.Brushes.White;
+                topBar = System.Windows.Media.Brushes.Transparent;   // 透出窗体那一整块，渐变连续
+            }
+            else
+            {
+                desk = TryFindResource("ExplorerRailBrush") as Brush ?? System.Windows.Media.Brushes.White;
+                topBar = TryFindResource("ExplorerTopBarBrush") as Brush ?? System.Windows.Media.Brushes.White;
+            }
+
+            // 窗体底层 = 桌面色（顶栏 / 侧栏透的就是它这一块）
+            ShellFrame.Background = desk;
+            ShellShadow.Background = desk;
+            // Window.Background 也得跟着换：非分层时窗口自己铺底色，
+            // 否则 Window.Background=Transparent 会把整窗渲染成黑的。
+            Background = desk;
+            if (TitleBar != null)
+            {
+                TitleBar.Background = topBar;
+                // 资源管理器口径必须有那条 1px 细线（顶栏 #F6F7F9 和侧栏 #F0F2F5 只差半档，
+                // 没线看不出两层）；自定义配色时顶栏和桌面连成一体，线反而碍事。
+                TitleBar.BorderThickness = customDesk ? new Thickness(0) : new Thickness(0, 0, 0, 1);
+                TitleBar.BorderBrush = customDesk
+                    ? null
+                    : TryFindResource("ExplorerLineBrush") as Brush;
+            }
+            if (NavRail != null) NavRail.Background = System.Windows.Media.Brushes.Transparent;
+            ApplyGlowSweep(0);
+            RefreshNavForeground();
+
+            _shellRadiusDip = (int)Math.Round(Math.Clamp(st.ShellCornerRadius, 0, 18));
+            ApplyWindowRegion(_shellRadiusDip);
+            return;
+        }
+
+        string style = WindowShellStyles.Normalize(st.WindowShellStyle);
+        bool glass = style != WindowShellStyles.Standard;
+        bool edge = _isFull || WindowState == WindowState.Maximized;
+
+        double radius = 0;
+        if (glass && !edge)
+            // 0 就是直角（圆角滑杆最小 0）。★ 以前这里把 <=0 兜成 14，
+            // 现在圆角滑杆能拉到 0，再兜就变成「拉了没反应」。
+            radius = Math.Clamp(st.ShellCornerRadius, 0, 18);
+        // 留白 = 投影要落的地方；直角档不留，否则窗口边上会多一圈透明缝
+        double gutter = radius > 0 ? 18 : 0;
+
+        ShellShadow.Margin = new Thickness(gutter);
+        ShellFrame.Margin = new Thickness(gutter);
+        ShellShadow.CornerRadius = new CornerRadius(radius);
+        ShellFrame.CornerRadius = new CornerRadius(radius);
+
+        ShellShadow.Visibility = glass ? Visibility.Visible : Visibility.Collapsed;
+        ShellShadow.Effect = glass && !edge ? _shellShadow : null;
+
+        // 标准档没有投影（也没了 r230 那圈系统窗影），补一条 1px 边线当边界，
+        // 否则窗口会「糊」在桌面上，拖到哪儿都看不出边。
+        ShellFrame.BorderThickness = glass ? new Thickness(0) : new Thickness(1);
+        ShellFrame.BorderBrush = glass ? null : TryFindResource("LineBrush") as Brush;
+
+        // r232：自定义桌面配色在玻璃档也要看得见 —— 外壳底色换成「同一套色相 + 0xE8 半透」，
+        // 底下透出来的才是桌面，顶栏那条半透明玻璃带也不会糊在一块实色上。
+        var customShell = glass
+            ? PaletteOverrides.Make(st.DeskColor, st.DeskColor2, st.DeskGradientAngle, 0xE8)
+            : null;
+        var shellBrush = customShell ?? (glass
+            ? TryFindResource("GlassShellBrush") as Brush
+            : TryFindResource("DeskBrush") as Brush);
+        ShellFrame.Background = shellBrush ?? Brushes.White;
+        ShellShadow.Background = ShellFrame.Background;
+
+        if (TitleBar != null)
+        {
+            // ★ r233（方案 A）：顶栏不再自己铺桌面渐变 —— 同一支渐变画刷赋给 52px 的顶栏和
+            //   900px 的窗体，会各按自己的 bounding box 映射一次，交界处颜色对不上。
+            //   自定义桌面色 / 标准档：顶栏透明，透出窗体上那一整块连续渐变；
+            //   玻璃档未自定义：保留那条白蓝玻璃带（r231 的原设计，光效也有地方落）。
+            TitleBar.Background = (!glass || customShell != null)
+                ? Brushes.Transparent
+                : (TryFindResource("GlassTopBarBrush") as Brush ?? Brushes.White);
+            // 玻璃档要那条 1px 底线，不然玻璃带和白纸糊在一起；标准档顶栏与桌面连成一体，不要线。
+            TitleBar.BorderThickness = glass ? new Thickness(0, 0, 0, 1) : new Thickness(0);
+        }
+        if (NavRail != null)
+        {
+            // ★ r233：侧栏永远透明透出窗体那一块 —— 原来标准档给侧栏也铺 DeskBrush，
+            //   又是一处双重映射，顶栏 / 侧栏 / 窗体三块渐变各画各的。
+            NavRail.Background = Brushes.Transparent;
+        }
+
+        UpdateShellClip();
+        ApplyGlowSweep(glass && style == WindowShellStyles.Glow && !edge
+            ? Math.Clamp(st.ShellGlowStrength, 0, 100) : 0);
+        RefreshNavForeground();
+    }
+
+    /// <summary>
+    /// r233：侧栏导航的「未选中」文字色跟着桌面配色深浅翻（选中项是白底深字，不动）。
+    /// <para>配色变化会先跑 PaletteOverrides.Apply（改 TitleBarInkBrush 覆盖）再进来，
+    /// 这里只负责把还没被下次导航刷新的按钮补上。</para>
+    /// </summary>
+    private void RefreshNavForeground()
+    {
+        var fg = TryFindResource("TitleBarInkBrush") as Brush;
+        if (fg == null) return;
+        var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnContent, NavBtnMessage, NavBtnSetting };
+        foreach (var b in buttons)
+            // 选中项 Background 是共享的白画刷（ApplyNavGroup），未选中是共享的透明画刷
+            if (b != null && ReferenceEquals(b.Background, Brushes.Transparent))
+                b.Foreground = fg;
+    }
+
+    /// <summary>Border 的 CornerRadius 不会裁子元素，圆角得自己上 Clip，否则白纸的直角会顶出圆角外面。</summary>
+    private void UpdateShellClip()
+    {
+        if (ShellFrame == null) return;
+        double r = ShellFrame.CornerRadius.TopLeft;
+        if (r <= 0.1)
+        {
+            ShellFrame.Clip = null;
+            return;
+        }
+        ShellFrame.Clip = new RectangleGeometry(
+            new Rect(0, 0, Math.Max(0, ShellFrame.ActualWidth), Math.Max(0, ShellFrame.ActualHeight)), r, r);
+    }
+
+    // ---------- r231 不开分层窗口也要圆角：窗口区域裁切 ----------
+    private int _shellRadiusDip;
+
+    /// <summary>
+    /// 用 <c>SetWindowRgn</c> 把窗口裁成圆角。这是「关掉软件渲染还想要圆角」的唯一办法 ——
+    /// 区域由合成器裁，窗口本身的硬件渲染不受影响。
+    /// <para>★ 代价一：区域裁切没有抗锯齿，圆角边缘是 1px 台阶。小圆角（4~8）反而比大圆角更明显。</para>
+    /// <para>★ 代价二：没法在窗口外面画投影（外面已经被裁掉了），只能靠系统给的那层窗口阴影。</para>
+    /// <para>★ 圆角值 0 / 最大化 / 全屏 → 传 IntPtr.Zero 取消区域，窗口回到普通矩形。</para>
+    /// </summary>
+    private void ApplyWindowRegion(int radiusDip)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        if (radiusDip <= 0 || _isFull || WindowState == WindowState.Maximized)
+        {
+            SetWindowRgn(hwnd, IntPtr.Zero, true);   // 取消区域 = 恢复矩形
+            return;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
+        double sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
+        int w = (int)Math.Round(ActualWidth * sx);
+        int h = (int)Math.Round(ActualHeight * sy);
+        if (w <= 0 || h <= 0) return;
+        int r = Math.Max(1, (int)Math.Round(radiusDip * sx));
+
+        // CreateRoundRectRgn 的 w/h 是「椭圆」的宽高，所以要 2r；
+        // 右下角 +1 是把最后一行 / 一列包进去（区域矩形是左闭右开）。
+        IntPtr rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+        if (rgn == IntPtr.Zero) return;
+        // ★ SetWindowRgn 成功之后区域归系统所有，绝不能再 DeleteObject；只有失败时才自己删，否则泄漏 GDI 句柄。
+        if (SetWindowRgn(hwnd, rgn, true) == 0) DeleteObject(rgn);
+    }
+
+    private void ShellFrame_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateShellClip();
+        // 非分层时窗口区域要跟着尺寸重算，否则拉伸完圆角还留在原来的位置
+        if (!_layeredShell) ApplyWindowRegion(_shellRadiusDip);
+    }
+
+    // ---------- r231 外壳诊断接口（--ui-check 用，不参与运行时逻辑） ----------
+    internal bool DiagAllowsTransparency => AllowsTransparency;
+    internal bool DiagShellLayered => _layeredShell;
+    /// <summary>设置页那几个控件平时由 Loaded 里的 InitShellControls 装载；诊断不 Show 窗口，得手动叫一次。</summary>
+    internal void DiagInitShell() => InitShellControls();
+    internal bool DiagShellLayeredChecked => ChkShellLayered?.IsChecked == true;
+    internal bool DiagShellStyleBoxEnabled => PnlShellStyleBox?.IsEnabled ?? true;
+    /// <summary>顶栏和外壳（= 侧栏透出来的那块色）是不是同一个颜色。
+    /// <para>★ r232 起<b>只有自定义桌面配色时</b>才要求完全同色；用内置资源管理器口径时
+    /// 顶栏 #F6F7F9 / 窗体 #F0F2F5 是故意差半档的（资源管理器自己就是这么分层的），
+    /// 那时候看的是 <see cref="DiagShellUsesExplorerColors"/>。</para></summary>
+    internal bool DiagTitleBarSameAsRail
+        => TitleBar?.Background is SolidColorBrush a
+           && ShellFrame?.Background is SolidColorBrush b
+           && a.Color == b.Color;
+
+    /// <summary>非分层外壳是否落在「资源管理器」那套配色上（顶栏 / 窗体底分别取两支 token）。</summary>
+    internal bool DiagShellUsesExplorerColors
+    {
+        get
+        {
+            var top = TryFindResource("ExplorerTopBarBrush") as SolidColorBrush;
+            var rail = TryFindResource("ExplorerRailBrush") as SolidColorBrush;
+            if (top == null || rail == null) return false;
+            return TitleBar?.Background is SolidColorBrush t && t.Color == top.Color
+                   && ShellFrame?.Background is SolidColorBrush f && f.Color == rail.Color;
+        }
+    }
+
+    /// <summary>顶栏那条 1px 底线是不是在（资源管理器口径必须有，自定义配色时故意不要）。</summary>
+    internal bool DiagTitleBarHasBottomLine
+        => TitleBar != null && TitleBar.BorderThickness.Bottom > 0.5;
+
+    /// <summary>
+    /// r233（方案 A）：自定义桌面色时，顶栏是否「透出窗体那一整块」——
+    /// 不再自己铺一遍渐变（同一支 LinearGradientBrush 赋给 52px 顶栏和 900px 窗体，
+    /// RelativeToBoundingBox 会各映射一次，交界处颜色对不上）。
+    /// </summary>
+    internal bool DiagTitleBarFollowsDesk
+    {
+        get
+        {
+            if (TitleBar == null || ShellFrame == null) return false;
+            // 顶栏透明 = 让窗体那一整块透上来；纯色兜底口径 = 与窗体同支画刷
+            if (TitleBar.Background is SolidColorBrush t && t.Color.A == 0) return true;
+            return ReferenceEquals(TitleBar.Background, ShellFrame.Background);
+        }
+    }
+
+    /// <summary>r233：顶栏主文字色是否已经是浅色系（深色桌面自适应之后）。</summary>
+    internal bool DiagTopBarInkIsLight
+        => TryFindResource("TitleBarInkBrush") is SolidColorBrush b
+           && (b.Color.R + b.Color.G + b.Color.B) > 450;
+
+    /// <summary>把更新状态块按「检查失败」翻红一次（诊断用，验完自动还原）。</summary>
+    internal void DiagForceUpdateTone(int tone, string badge) => SetUpdateTone(badge, tone);
+
+    /// <summary>更新状态块的底色 / 边框厚度（诊断断言用）。</summary>
+    internal string DiagUpdateStatusBackground
+        => (BdUpdateStatus?.Background as SolidColorBrush)?.Color.ToString() ?? "";
+
+    internal double DiagUpdateStatusBorderThickness => BdUpdateStatus?.BorderThickness.Left ?? 0;
+
+    /// <summary>顶栏「班级公布栏」与「标签名」两段文字的字号 / 字重是否一致（r232 第 4 项）。</summary>
+    internal bool DiagTitleBarFontsMatch
+    {
+        get
+        {
+            if (TxtPageTitle?.Parent is not StackPanel host) return false;
+            TextBlock? appName = null;
+            foreach (var c in host.Children)
+                if (c is TextBlock tb && tb != TxtPageTitle) { appName = tb; break; }
+            if (appName == null) return false;
+            return Math.Abs(appName.FontSize - TxtPageTitle.FontSize) < 0.01
+                   && appName.FontWeight == TxtPageTitle.FontWeight;
+        }
+    }
+
+    /// <summary>卡片描边 token 的厚度（设置卡片 / 工作台内容卡片都用它）。</summary>
+    internal static double DiagCardEdgeThickness(string styleKey)
+    {
+        var st = System.Windows.Application.Current?.TryFindResource(styleKey) as Style;
+        var setter = st?.Setters.OfType<Setter>()
+            .FirstOrDefault(x => x.Property == System.Windows.Controls.Border.BorderThicknessProperty);
+        return setter?.Value is Thickness t ? t.Left : -1;
+    }
+
+    // ---------- r231 界面主题 → 窗口风格（三选卡 + 圆角 + 光效强度） ----------
+    private bool _shellWired;
+
+    /// <summary>从设置读出外壳控件并挂事件（只在窗口构造时调一次，和 InitGlassControls 一样）。</summary>
+    private void InitShellControls()
+    {
+        if (_shellWired || RbShellGlass == null) return;
+
+        var s = Store.LoadSettings();
+        // ★ 这些赋值都发生在 _shellWired 置位之前：XAML 里挂好的 Checked / ValueChanged
+        //   会在这几行触发，靠那个标志挡住，免得一开设置页就先落一次盘。
+        if (ChkShellLayered != null) ChkShellLayered.IsChecked = s.ShellLayered;
+        SlShellRadius.Value = Math.Clamp(s.ShellCornerRadius, SlShellRadius.Minimum, SlShellRadius.Maximum);
+        SlShellGlow.Value = Math.Clamp(s.ShellGlowStrength, SlShellGlow.Minimum, SlShellGlow.Maximum);
+
+        // ★ 先写滑杆再勾单选框：Checked 事件里会读一遍滑杆值落盘，
+        //   反过来做会把刚读出来的圆角 / 强度写成滑杆的默认值。
+        string style = WindowShellStyles.Normalize(s.WindowShellStyle);
+        if (style == WindowShellStyles.Standard) RbShellStandard.IsChecked = true;
+        else if (style == WindowShellStyles.Glow) RbShellGlow.IsChecked = true;
+        else RbShellGlass.IsChecked = true;
+
+        _shellWired = true;
+        SyncShellUi(style);
+        SyncShellLayeredUi(s.ShellLayered);
+    }
+
+    /// <summary>
+    /// 总开关「启用圆角玻璃外壳」。它决定的是窗口**有没有**分层窗口（也就是有没有圆角 / 投影），
+    /// 而 <c>AllowsTransparency</c> 过了 Show 就改不动 —— 所以这里只存值 + 提示重启，
+    /// 不像其它外壳控件那样即时生效。下面三档「窗口风格」在关着的时候整体置灰。
+    /// </summary>
+    private void ChkShellLayered_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_shellWired) return;
+        bool on = ChkShellLayered.IsChecked == true;
+        try
+        {
+            var s = Store.LoadSettings();
+            s.ShellLayered = on;
+            Store.SaveSettings(s);
+            SyncShellLayeredUi(on);
+            TxtStatus.Text = on
+                ? "已开启圆角玻璃外壳，重启程序后生效（窗口会改用软件渲染，老机器留意是否变钝）。"
+                : "已关闭圆角玻璃外壳，重启程序后生效（窗口恢复直角，顶栏与侧栏同色）。";
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "保存窗口外壳设置失败：" + ex.Message;
+        }
+    }
+
+    private void SyncShellLayeredUi(bool on)
+    {
+        if (PnlShellStyleBox != null)
+        {
+            PnlShellStyleBox.IsEnabled = on;
+            // ★ 三档卡片是自定义 ControlTemplate，模板里没有 IsEnabled 触发器，
+            //   只设 IsEnabled 的话画面一点变化都没有 —— 必须自己压透明度才看得出「现在不生效」。
+            PnlShellStyleBox.Opacity = on ? 1.0 : 0.45;
+        }
+        if (TxtShellLayeredHint != null)
+            TxtShellLayeredHint.Text = on
+                ? "已开启：窗口走分层窗口（软件渲染），圆角 / 投影 / 光效才有效。老机器、投屏、远程桌面觉得发钝就关掉，重启程序生效。"
+                : "默认关闭：窗口为直角、无投影，顶栏与侧栏同色。打开后重启程序生效。";
+    }
+
+    private void ShellStyle_Checked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioButton rb || rb.Tag is not string style) return;
+        style = WindowShellStyles.Normalize(style);
+        try
+        {
+            var s = Store.LoadSettings();
+            s.WindowShellStyle = style;
+            Store.SaveSettings(s);
+            SyncShellUi(style);
+            ApplyShellStyle();
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "切换窗口风格失败：" + ex.Message;
+        }
+    }
+
+    private void ShellSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_shellWired) return;
+        try
+        {
+            var s = Store.LoadSettings();
+            // 滑杆都是整数值，四舍五入后存；圆角读回时 <=0 会被 ApplyShellStyle 兜成 14
+            s.ShellCornerRadius = Math.Round(SlShellRadius.Value);
+            s.ShellGlowStrength = (int)Math.Round(SlShellGlow.Value);
+            Store.SaveSettings(s);
+            SyncShellUi(WindowShellStyles.Normalize(s.WindowShellStyle));
+            ApplyShellStyle();
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "调整窗口外壳失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>刷新说明文字与「光效强度」这一行的显隐。只在动态光效档可调。</summary>
+    private void SyncShellUi(string style)
+    {
+        if (TxtShellRadius != null)
+            TxtShellRadius.Text = $"{Math.Round(SlShellRadius.Value)} px";
+        if (TxtShellGlow != null)
+            TxtShellGlow.Text = $"{(int)Math.Round(SlShellGlow.Value)} %";
+        // 圆角滑杆：两种外壳都吃它（分层时管 Border，非分层时管 SetWindowRgn），
+        // 只有「分层 + 标准档」那一档它没意义 —— 那档本来就是直角。
+        if (PnlShellRadius != null)
+            PnlShellRadius.IsEnabled = !_layeredShell || style != WindowShellStyles.Standard;
+        if (PnlShellGlow != null)
+            PnlShellGlow.Visibility = style == WindowShellStyles.Glow ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 动态光效：一道斜向柔光在顶栏上缓慢来回扫。强度 0 就停掉动画并隐藏，
+    /// 免得看不见的东西还在 60fps 空转（软件渲染下这是实打实的 CPU）。
+    /// </summary>
+    private void ApplyGlowSweep(int strength)
+    {
+        if (GlowSweep == null || GlowShift == null) return;
+        if (strength <= 0)
+        {
+            GlowShift.BeginAnimation(TranslateTransform.XProperty, null);
+            GlowSweep.Opacity = 0;
+            return;
+        }
+        GlowSweep.Opacity = strength / 100.0;
+        double w = Math.Max(600, TitleBarHost?.ActualWidth ?? 1200);
+        var anim = new System.Windows.Media.Animation.DoubleAnimation
+        {
+            From = -460,
+            To = w + 40,
+            Duration = TimeSpan.FromSeconds(7),
+            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+            EasingFunction = new System.Windows.Media.Animation.SineEase
+            {
+                EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut
+            }
+        };
+        GlowShift.BeginAnimation(TranslateTransform.XProperty, anim);
+    }
+
+    // ---- WM_GETMINMAXINFO：修「最大化后被屏幕切掉一圈」----
+    // WindowStyle=None + WindowChrome 时，最大化窗口会按「工作区 + 一圈缩放边框」铺开，
+    // 而 WindowChrome 又把客户区顶到窗口边 → 顶栏顶部、左侧会被屏幕吃掉 7~8px。
+    // 直接把最大化尺寸钉成显示器工作区，比事后给根容器加 Margin 干净（加 Margin 在没裁的时候会多出一条缝）。
+    private const int WM_GETMINMAXINFO = 0x0024;
+    private const int MONITOR_DEFAULTTONEAREST = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MINMAXINFO
+    {
+        public POINT ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    // r231：WM_WINDOWPOSCHANGING 的载荷
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x, y, cx, cy;
+        public int flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor, rcWork;
+        public int dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    // r231：窗口最大化后自己把它钉回工作区（AllowsTransparency 下系统给的是整块显示器）
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
+        int X, int Y, int cx, int cy, uint uFlags);
+
+    // r231：不开分层窗口也要圆角 —— 用窗口区域裁切（硬件渲染不受影响）
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const int WM_WINDOWPOSCHANGING = 0x0046;
+    private const int SWP_NOSIZE = 0x0001;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        try
+        {
+            var src = PresentationSource.FromVisual(this) as HwndSource;
+            src?.AddHook(MaximizeBoundsHook);
+        }
+        catch { /* 拿不到句柄就退回系统默认边界，最坏是最大化时差几个像素 */ }
+    }
+
+    private IntPtr MaximizeBoundsHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        // ① 用户拖到屏幕顶 / Snap 时系统问「最大化能占多大」——回答工作区
+        if (msg == WM_GETMINMAXINFO)
+        {
+            try
+            {
+                var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+                IntPtr mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(mon, ref mi))
+                {
+                    RECT w = mi.rcWork, m = mi.rcMonitor;
+                    mmi.ptMaxPosition.X = w.Left - m.Left;
+                    mmi.ptMaxPosition.Y = w.Top - m.Top;
+                    mmi.ptMaxSize.X = w.Right - w.Left;
+                    mmi.ptMaxSize.Y = w.Bottom - w.Top;
+                    Marshal.StructureToPtr(mmi, lParam, false);
+                    handled = true;
+                }
+            }
+            catch { }
+            return IntPtr.Zero;
+        }
+
+        // ② 程序里设 WindowState=Maximized 走的是 WPF 自己算矩形 + SetWindowPos，
+        //    根本不发 WM_GETMINMAXINFO —— 所以还得在 WINDOWPOSCHANGING 上拦一道。
+        if (msg != WM_WINDOWPOSCHANGING) return IntPtr.Zero;
+        if (_isFull || WindowState != WindowState.Maximized) return IntPtr.Zero;
+        try
+        {
+            var wp = Marshal.PtrToStructure<WINDOWPOS>(lParam);
+            if ((wp.flags & SWP_NOSIZE) != 0) return IntPtr.Zero;
+
+            IntPtr mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (!GetMonitorInfo(mon, ref mi)) return IntPtr.Zero;
+
+            int monW = mi.rcMonitor.Right - mi.rcMonitor.Left;
+            int monH = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+            // 只认「系统这次要铺满整个显示器」的那一下；还原、拖动、改尺寸都别的尺寸，放过去
+            if (wp.cx < monW - 1 || wp.cy < monH - 1) return IntPtr.Zero;
+
+            wp.x = mi.rcWork.Left;
+            wp.y = mi.rcWork.Top;
+            wp.cx = mi.rcWork.Right - mi.rcWork.Left;
+            wp.cy = mi.rcWork.Bottom - mi.rcWork.Top;
+            Marshal.StructureToPtr(wp, lParam, false);
+            // ★ 不要设 handled：WPF 之后还要读这个结构同步它自己的 Left/Top/Width/Height
+        }
+        catch { }
+        return IntPtr.Zero;
+    }
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         var settings = Store.LoadSettings();
@@ -565,6 +1258,8 @@ public partial class MainWindow : Window
             PopulateThemeCombo(settings.Theme);
             PopulateClockCombo(settings.ScheduleClockMode);
             InitGlassControls();
+            InitShellControls();
+            InitCustomColorControls();
             // r157：教师个人课表可能落后于底表（二一缓存启动 / 别人直接换 data 目录都没走导入链路），
             // 老师登录会看到上周的课、提醒也跟着错。这里比一次时间戳，旧了就重建（10 毫秒级）。
             EnsureTeacherScheduleFresh();
@@ -2002,7 +2697,10 @@ public partial class MainWindow : Window
         UpdateMsWpButton();
     }
 
-    private void BtnEditMs_Click(object sender, RoutedEventArgs e)
+    private void BtnEditMs_Click(object sender, RoutedEventArgs e) => EditMissingLocal();
+
+    /// <summary>编辑本班缺交名单：内容页按钮与教室机工作台「缺交名单」卡头「编辑 ›」共用。</summary>
+    private void EditMissingLocal()
     {
         string showClass = CurrentDisplayClass();
         if (!UserSession.CanEditBoardFor(showClass))
@@ -2262,6 +2960,12 @@ public partial class MainWindow : Window
             var s = Store.LoadSettings();
             s.Theme = key;
             Store.SaveSettings(s);
+            // 自定义底色是直挂在 Application.Resources 上的覆盖项，换主色不影响它，
+            // 这里补一次纯粹是为了「先主色后底色」的顺序永远一致（幂等，代价可忽略）。
+            PaletteOverrides.Apply(s);
+            // r231：外壳的画刷（DeskBrush / GlassShellBrush / GlassTopBarBrush）都是 DynamicResource，
+            // 换主题时字典里的对象全换了，外壳得重刷一遍，否则顶栏和侧栏会停在旧配色上。
+            ApplyShellStyle();
         }
         catch (Exception ex)
         {
@@ -2277,12 +2981,68 @@ public partial class MainWindow : Window
             var s = Store.LoadSettings();
             s.Theme = "ClassicBlue";
             Store.SaveSettings(s);
+            PaletteOverrides.Apply(s);
             if (CbTheme != null) CbTheme.SelectedValue = "ClassicBlue";
             TxtStatus.Text = "已恢复默认配色（经典蓝）。";
         }
         catch (Exception ex)
         {
             TxtStatus.Text = "恢复默认主题失败：" + ex.Message;
+        }
+    }
+
+    // ---------- r232 自定义底色：桌面配色 / 设置卡片底色 ----------
+    private bool _colorWired;
+
+    /// <summary>
+    /// 搭出「桌面配色」「设置卡片底色」两行选色器（各含预设色块 / 自定义取色 / 渐变第二色 / 方向 / 预览）。
+    /// <para>★ 只在窗口构造时调一次：控件是纯代码拼的，重复调会叠出第二份。</para>
+    /// </summary>
+    private void InitCustomColorControls()
+    {
+        if (_colorWired || HostDeskColor == null || HostCardColor == null) return;
+        _colorWired = true;
+
+        var s = Store.LoadSettings();
+
+        var desk = new Controls.ColorPairPicker("桌面配色", s.DeskColor, s.DeskColor2, s.DeskGradientAngle,
+            (c1, c2, ang) => SaveCustomColors(true, c1, c2, ang));
+        HostDeskColor.Children.Add(desk.Root);
+
+        var card = new Controls.ColorPairPicker("卡片底色", s.CardColor, s.CardColor2, s.CardGradientAngle,
+            (c1, c2, ang) => SaveCustomColors(false, c1, c2, ang));
+        HostCardColor.Children.Add(card.Root);
+    }
+
+    /// <summary>写盘 + 立刻重刷（外壳画刷是 DynamicResource，覆盖 Application.Resources 后必须重跑 ApplyShellStyle）。</summary>
+    private void SaveCustomColors(bool desk, string c1, string c2, double angle)
+    {
+        try
+        {
+            var s = Store.LoadSettings();
+            if (desk)
+            {
+                s.DeskColor = c1 ?? "";
+                s.DeskColor2 = c2 ?? "";
+                s.DeskGradientAngle = angle;
+            }
+            else
+            {
+                s.CardColor = c1 ?? "";
+                s.CardColor2 = c2 ?? "";
+                s.CardGradientAngle = angle;
+            }
+            if (Store.EnablePersistence) Store.SaveSettings(s);
+            PaletteOverrides.Apply(s);
+            ApplyShellStyle();
+            if (TxtStatus != null)
+                TxtStatus.Text = desk
+                    ? (string.IsNullOrWhiteSpace(s.DeskColor) ? "桌面配色已恢复跟随主题。" : "桌面配色已更新。")
+                    : (string.IsNullOrWhiteSpace(s.CardColor) ? "卡片底色已恢复跟随主题。" : "卡片底色已更新。");
+        }
+        catch (Exception ex)
+        {
+            if (TxtStatus != null) TxtStatus.Text = "保存配色失败：" + ex.Message;
         }
     }
 
@@ -3083,6 +3843,24 @@ public partial class MainWindow : Window
     /// <summary>
     /// r148：今日页四卡刷新。只读本机状态与既有台账，不在这里写盘、不另算口径。
     /// </summary>
+    /// <summary>
+    /// 教室机大屏长时间开着，课程卡「只看当前」要随时间自己往前走。
+    /// 复用 2 秒轮询但只在分钟变化时重画一次，且只在工作台页可见时做。
+    /// </summary>
+    private void RefreshLessonScopeOnMinute()
+    {
+        if (!WorkspacePolicy.ShouldShowClassroomWorkbench(BoardSyncService.IsClassroomMachine)) return;
+        if (MainTabs == null || MainTabs.SelectedIndex != 9) return;
+        int minute = DateTime.Now.Hour * 60 + DateTime.Now.Minute;
+        if (minute == _lastLessonMinute) return;
+        _lastLessonMinute = minute;
+        if (_lessonScopeRefreshing) return;
+        _lessonScopeRefreshing = true;
+        try { RefreshTodayPage(); }
+        catch { }
+        finally { _lessonScopeRefreshing = false; }
+    }
+
     private void RefreshTodayPage()
     {
         if (TxtTodaySubtitle == null || TxtTodayTodoValue == null) return;
@@ -3091,12 +3869,25 @@ public partial class MainWindow : Window
             var st = Store.LoadSettings();
             var today = DateTime.Today;
 
-            // r182：教师机「今日」页切个人工作台；教室机 / 管理员 / 学生仍走原四卡，一行不改。
-            // ★ 判据只看 IsClassroomMachine + 教师角色，不新增任何“工作台开关”给教室机。
-            bool workbench = ShouldShowWorkbench(st);
+            // r182：教师机看个人工作台；r220：教室机看本班工作台；其余账号仍是原四卡。
+            bool classroomWorkbench = WorkspacePolicy.ShouldShowClassroomWorkbench(BoardSyncService.IsClassroomMachine);
+            bool workbench = classroomWorkbench || ShouldShowWorkbench(st);
+            bool classroomAdmin = classroomWorkbench && IsClassroomAdmin;
             if (WorkbenchRoot != null) WorkbenchRoot.Visibility = workbench ? Visibility.Visible : Visibility.Collapsed;
             if (LegacyTodayCards != null) LegacyTodayCards.Visibility = workbench ? Visibility.Collapsed : Visibility.Visible;
             if (TxtTodayFooterHint != null) TxtTodayFooterHint.Visibility = workbench ? Visibility.Collapsed : Visibility.Visible;
+            if (TxtTodayPageTitle != null)
+            {
+                string pageTitle = classroomWorkbench
+                    ? ClassroomWorkbenchTitle(CurrentDisplayClass(), classroomAdmin)
+                    : workbench ? OwnWorkbenchTitle() : "今日";
+                TxtTodayPageTitle.Text = pageTitle;
+
+                // r230：页内大标题回来了（顶栏只写「班级公布栏 | 工作台」），
+                // 两台机器各有自己的字号设置：教师机精确 5–48 号，教室机走大屏档位。
+                TxtTodayPageTitle.Visibility = Visibility.Visible;
+                ApplyPageTitleStyle(classroomWorkbench, classroomAdmin);
+            }
             if (workbench) { RefreshWorkbench(st, today); return; }
 
             // r157：今日页跟随顶栏的「显示对象」—— 教师模式看自己的课表，不再永远拿某个班的课。
@@ -3163,17 +3954,117 @@ public partial class MainWindow : Window
     /// 教师工作台首屏。★ 只做聚合呈现：课表仍走 BuildTeacherOverrides + BoardBuilder，
     /// 待办仍走 PendingTodoService，绝不在这里另算口径或写班级数据。
     /// </summary>
+    /// <summary>
+    /// <summary>教师工作台页标题：认得出人就叫「某某老师工作台」，认不出退回「我的工作台」。</summary>
+    private static string OwnWorkbenchTitle()
+    {
+        var teachers = Store.LoadTeacherSchedule();
+        string me = ResolveOwnTeacherName(UserSession.Current, teachers, false) ?? "";
+        string name = me.Length > 0 ? me : (UserSession.Current?.Caption ?? "").Trim();
+        return (name.Length > 0 ? name : "我") + "老师工作台";
+    }
+
+    /// <summary>教室机页标题：电教管理员看到「某班工作台」，其余账号仍是原来的「某班班级工作台」。</summary>
+    internal static string ClassroomWorkbenchTitle(string className, bool isClassroomAdmin)
+        => (className ?? "").Trim() + (isClassroomAdmin ? "工作台" : "班级工作台");
+
+    /// <summary>当前是不是「教室机 + 电教管理员」：本轮大屏标题与格式编辑只对这个组合生效。</summary>
+    internal static bool IsClassroomAdmin
+        => WorkspacePolicy.ShouldShowClassroomWorkbench(BoardSyncService.IsClassroomMachine)
+           && WorkspacePolicy.CanEditClassroomModules(true, UserSession.Role);
+
+    /// <summary>
+    /// r231：页内大标题的样式入口。<b>两台机器同一套算法</b>，只有取值范围不同：
+    /// 教室机走 <see cref="AppSettings.ClassroomTitleStyle"/>（5–96，默认 24 号黑色加粗），
+    /// 教师机走 <see cref="AppSettings.WorkspaceTitleStyle"/>（5–48，默认 20 常规）。
+    /// <para>★ 两台机器分开存：老师在自己电脑上把标题调到 14 号，不该把教室大屏也调小。</para>
+    /// </summary>
+    private void ApplyPageTitleStyle(bool classroom, bool classroomAdmin)
+    {
+        if (TxtTodayPageTitle == null) return;
+
+        // 教室机上「不是电教管理员」= 不套大屏标题，整支回落到主题样式
+        if (classroom && !classroomAdmin)
+        {
+            ClearPageTitleStyle();
+            return;
+        }
+
+        var st = Store.LoadSettings();
+        var s = classroom
+            ? st.ClassroomTitleStyle ?? WorkbenchTitleStyleWindow.DefaultStyle()
+            : st.WorkspaceTitleStyle ?? WorkbenchTitleStyleWindow.WorkspaceDefault();
+        double def = classroom ? 24 : 20;
+        double max = classroom ? 96 : 48;
+
+        TxtTodayPageTitle.FontSize = Math.Clamp(s.ResolveSize(def), WorkbenchTextStyle.MinSize, max);
+        TxtTodayPageTitle.FontWeight = s.Bold ? FontWeights.Bold : FontWeights.Normal;
+        if (string.IsNullOrWhiteSpace(s.Color))
+        {
+            TxtTodayPageTitle.ClearValue(TextBlock.ForegroundProperty);
+            return;
+        }
+        try
+        {
+            TxtTodayPageTitle.Foreground = new SolidColorBrush(
+                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(s.Color));
+        }
+        catch
+        {
+            TxtTodayPageTitle.ClearValue(TextBlock.ForegroundProperty);
+        }
+    }
+
+    /// <summary>把页标题交回主题样式（切账号 / 换机器时用）。</summary>
+    private void ClearPageTitleStyle()
+    {
+        if (TxtTodayPageTitle == null) return;
+        TxtTodayPageTitle.ClearValue(TextBlock.FontSizeProperty);
+        TxtTodayPageTitle.ClearValue(TextBlock.FontWeightProperty);
+        TxtTodayPageTitle.ClearValue(TextBlock.ForegroundProperty);
+    }
+
+    /// r218：工作台<b>永远看账号本人的课表</b>，与顶栏「显示对象」彻底解耦。
+    /// 老师在顶栏切到别的班 / 别的老师，只是改悬浮课表看谁，不能把工作台的
+    /// 「我的任教班 / 今日我的课」也换成别人的数据；切回来自然还是自己的。
+    /// </summary>
+    internal static (string Who, bool TeacherMode, ScheduleFile? Schedule) OwnWorkbenchSchedule()
+    {
+        var teachers = Store.LoadTeacherSchedule();
+        string me = ResolveOwnTeacherName(UserSession.Current, teachers, false) ?? "";
+        if (!string.IsNullOrWhiteSpace(me) && teachers?.Classes?.Any(c => c.ClassName == me) == true)
+            return (me, true, teachers);
+
+        // 账号在教师表里认不出人（例如还没整理教师课表）：退回本人的班级课表，
+        // 绝不退回顶栏当前选中的那个班 —— 那正是本次要修的串班问题。
+        var schedule = Store.LoadSchedule();
+        string own = UserSession.Current?.HeadClassNames?
+            .FirstOrDefault(c => !string.IsNullOrWhiteSpace(c) && (schedule?.Classes?.Any(x => x.ClassName == c) ?? false))
+            ?? "";
+        if (own.Length == 0)
+            own = (UserSession.Current?.ClassNames ?? new List<string>())
+                .FirstOrDefault(c => !string.IsNullOrWhiteSpace(c) && (schedule?.Classes?.Any(x => x.ClassName == c) ?? false))
+                ?? "";
+        return (own, false, schedule);
+    }
+
+    /// <summary>节次时间：课表行没带 TimeRange 时从作息表 Bell 按节次补（教师表导入常见空值）。</summary>
+    internal static string WorkbenchPeriodTime(ScheduleFile? schedule, PeriodRow row)
+    {
+        string s = (row.TimeRange ?? "").Trim().Replace('-', '–');
+        if (s.Length > 0) return s;
+        string bell = schedule?.Bell?.Periods?.FirstOrDefault(p => p.Index == row.Period)?.TimeRange ?? "";
+        return (bell.Trim().Length > 0 ? bell.Trim().Replace('-', '–') : (row.PeriodText ?? ""));
+    }
+
     private void RefreshWorkbench(AppSettings st, DateTime today)
     {
-        bool teacherMode = string.Equals(st.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
-        string who = teacherMode ? (st.SelectedTeacher ?? "") : CurrentDisplayClass();
-        var schedule = teacherMode ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
-        if (teacherMode && (schedule == null || !schedule.Classes.Any(c => c.ClassName == who)))
+        if (WorkspacePolicy.ShouldShowClassroomWorkbench(BoardSyncService.IsClassroomMachine))
         {
-            teacherMode = false;
-            schedule = Store.LoadSchedule();
-            who = CurrentDisplayClass();
+            RefreshClassroomWorkbench(st, today);
+            return;
         }
+        var (who, teacherMode, schedule) = OwnWorkbenchSchedule();
         List<LessonOverride>? viewOverrides = null;
         if (teacherMode && schedule != null)
             viewOverrides = TeacherOverrideApplier.BuildTeacherOverrides(schedule, who, Store.LoadOverrides());
@@ -3192,16 +4083,19 @@ public partial class MainWindow : Window
                                     .OrderBy(x => x.Period))
         {
             var lesson = r.Lessons.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l.DisplaySubject)) ?? r.Lessons[0];
-            bool changed = lesson.IsOverridden || lesson.OverrideType == "代";
+            // ★ r234：调代标记细分 —— OverrideType 只有「调」「代」两种，笼统写「调代」看不出这节到底是被调走了还是别人代上
+            bool isSub = lesson.OverrideType == "代";
+            bool changed = lesson.IsOverridden || isSub;
             if (changed) changedCount++;
             timeline.Add(new AgendaEntry
             {
-                Time = string.IsNullOrWhiteSpace(r.TimeRange) ? r.PeriodText : r.TimeRange.Replace("-", "–"),
+                Time = WorkbenchPeriodTime(schedule, r),
                 Title = lesson.DisplaySubject,
-                Detail = (changed ? lesson.OverrideType + "课 · " : "")
-                         + (string.IsNullOrWhiteSpace(lesson.Teacher) ? "" : "任课 " + lesson.Teacher),
+                // ★ r234：说明只留班级 —— 教师课表的 Teacher 字段装的就是班级名（TeacherPrefix=「班级：」），
+                //   右上角已有调课 / 代课标记，再来一句「调课 · 任课 初二(3)班」就是同一个信息说两遍。
+                Detail = (lesson.Teacher ?? "").Trim(),
                 Kind = changed ? "course-change" : "course",
-                KindName = changed ? "调代" : "课程",
+                KindName = isSub ? "代课" : changed ? "调课" : "课程",
                 Color = changed ? "#F59E0B" : "#3B82F6",
                 Source = "课表",
                 SortKey = r.Period * 100
@@ -3236,8 +4130,14 @@ public partial class MainWindow : Window
             RecentResources = recent,
             ResourceCount = lib.Items?.Count ?? 0,
             Modules = modules,
+            // 教师机现在也能调字号：默认 12.5 号 = 和以前一模一样，逐卡覆盖存在 WorkspaceCardStyles
+            CardTextStyle = st.WorkspaceCardTextStyle,
+            CardStyles = st.WorkspaceCardStyles,
             CardOrder = st.WorkspaceCardOrder,
-            Columns = new WorkbenchColumns { A = st.WorkspaceColARatio, C = st.WorkspaceColCRatio }
+            ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
+            Columns = ColumnsFrom(st.WorkspaceColRatios,
+                WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
+                st.WorkspaceColARatio, st.WorkspaceColCRatio)
         };
 
         // ① 我的任教班：一行一个班，行内带今天的节次 + 作业 / 缺交 ——
@@ -3350,8 +4250,8 @@ public partial class MainWindow : Window
             catch { model.AdminRows = new List<string> { "管理信息暂时读不到。" }; }
         }
 
-        // ⑤ 倒计时横幅：本机倒计时便签里最近一个还没过期的事件
-        try { model.Countdown = WorkspaceCards.CountdownBanner(Store.LoadCountdown(), today); }
+        // ⑤ 倒计时横幅：本机倒计时便签里最近一个还没过期的事件（带「第 N 周 · 星期几」）
+        try { model.Countdown = WorkspaceCards.CountdownBanner(Store.LoadCountdown(), today, st.SemesterStartMonday); }
         catch { model.Countdown = null; }
 
         // ⑥ 通知：只取还在有效期的（已撤下 / 已过期的通知不该占工作台的位置）
@@ -3369,17 +4269,162 @@ public partial class MainWindow : Window
 
         WorkbenchRoot.Render(model);
         // 顶栏副标题保持与四卡一致，切回原视图时不会出现旧文案
+        TxtTodaySubtitle.ClearValue(TextBlock.FontSizeProperty);
         TxtTodaySubtitle.Text = subtitle;
 
         // ⑧ 后台补读各班现场（缓存过期 / 第一次打开才真的读盘）
         KickClassBoardProbe(boardClasses, periods, sentByClass, ownSubjects);
 
-        // ★ 隐藏的四卡仍照常刷新：一是诊断 r157 要验教师视图口径，
-        //   二是换账号 / 关工作台后切回原四卡时不能看到过期数据。只多算几张卡，不碰数据源。
+        // ★ 隐藏的四卡仍照常刷新，但它们<b>跟随顶栏显示对象</b>（与工作台解耦）：
+        //   关掉工作台后切回原四卡时不能看到过期数据；诊断 r157 也按这个口径验。
+        RefreshLegacyCards(st, today);
+    }
+
+    /// <summary>原四卡（隐藏时也在刷）的取数口径：完全跟随顶栏的显示对象。</summary>
+    private void RefreshLegacyCards(AppSettings st, DateTime today)
+    {
+        bool teacherMode = string.Equals(st.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
+        string who = teacherMode ? (st.SelectedTeacher ?? "") : CurrentDisplayClass();
+        var schedule = teacherMode ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
+        if (teacherMode && (schedule == null || !schedule.Classes.Any(c => c.ClassName == who)))
+        {
+            teacherMode = false;
+            schedule = Store.LoadSchedule();
+            who = CurrentDisplayClass();
+        }
+        List<LessonOverride>? viewOverrides = null;
+        if (teacherMode && schedule != null)
+            viewOverrides = TeacherOverrideApplier.BuildTeacherOverrides(schedule, who, Store.LoadOverrides());
+        var board = BoardBuilder.Build(who, st.SemesterStartMonday, schedule, today, viewOverrides, false);
         RefreshTodayTodoCard();
         RefreshTodayLessonCard(board, who, schedule == null, teacherMode);
         RefreshTodayUpdateCard(st);
         if (teacherMode) RefreshTodayClassesCard(board, who); else RefreshTodayStatusCard(st);
+    }
+
+    /// <summary>
+    /// r220：教室机班级工作台。数据源全是<b>本机本班</b>：作业 / 缺交 / 值日便签、课表、通知、台账。
+    /// ★ 不碰共享目录的写入口径 —— 教室机仍是板书唯一写者，这里只读呈现。
+    /// </summary>
+    private void RefreshClassroomWorkbench(AppSettings st, DateTime today)
+    {
+        string cls = CurrentDisplayClass();
+        var schedule = Store.LoadSchedule();
+        var board = BoardBuilder.Build(cls, st.SemesterStartMonday, schedule, today, Store.LoadOverrides(), false);
+
+        var timeline = new List<AgendaEntry>();
+        int changed = 0;
+        foreach (var r in board.Rows.Where(x => !x.IsFixed && x.Period > 0 && x.Lessons.Count > 0)
+                                    .OrderBy(x => x.Period))
+        {
+            var lesson = r.Lessons.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l.DisplaySubject)) ?? r.Lessons[0];
+            // ★ r234：调代标记同样细分（教室机大屏与教师机同一口径）
+            bool isSub = lesson.OverrideType == "代";
+            bool isChanged = lesson.IsOverridden || isSub;
+            if (isChanged) changed++;
+            timeline.Add(new AgendaEntry
+            {
+                Time = WorkbenchPeriodTime(schedule, r),
+                Title = lesson.DisplaySubject,
+                Detail = (isChanged ? lesson.OverrideType + "课 · " : "")
+                         + (string.IsNullOrWhiteSpace(lesson.Teacher) ? "" : "任课 " + lesson.Teacher),
+                Kind = isChanged ? "course-change" : "course",
+                KindName = isSub ? "代课" : isChanged ? "调课" : "课程",
+                Color = isChanged ? "#F59E0B" : "#3B82F6",
+                Source = "课表",
+                SortKey = r.Period * 100
+            });
+        }
+
+        // 本班作业公示 / 缺交名单：★ 分成两张独立卡，后排一眼分清「要做什么」和「谁没交」
+        var homework = new List<WorkspaceCards.ClassBoardLine>();
+        var hw = Store.LoadHomework();
+        foreach (var h in hw?.LiveItems ?? Enumerable.Empty<HomeworkItem>())
+            homework.Add(new WorkspaceCards.ClassBoardLine
+            {
+                ClassKey = cls, Text = (h.Subject ?? "").Trim() + "：" + (h.Content ?? "").Trim(),
+                Tip = "作业公示 · " + (h.Subject ?? "").Trim(), HasSnapshot = true
+            });
+        var missing = new List<WorkspaceCards.ClassBoardLine>();
+        var miss = Store.PeekMissingBoard();
+        foreach (var m in miss.LiveItems)
+            missing.Add(new WorkspaceCards.ClassBoardLine
+            {
+                ClassKey = cls, Text = (m.Subject ?? "").Trim() + "：" + (m.Students ?? "").Trim(),
+                Tip = "缺交名单 · " + (m.Subject ?? "").Trim(), HasSnapshot = true
+            });
+
+        var duty = new List<WorkspaceCards.ClassBoardLine>();
+        string day = TodayDutyDayName();
+        var dutyBoard = Store.LoadDuty();
+        foreach (var d in dutyBoard.LiveItems.Where(x => x.Day == day || x.Day == "每天")
+                                             .OrderBy(x => x.DayOrder()))
+            duty.Add(new WorkspaceCards.ClassBoardLine
+            {
+                ClassKey = cls,
+                Text = (d.Duty ?? "").Trim() + (string.IsNullOrWhiteSpace(d.Names) ? "" : " · " + d.Names),
+                Tip = d.DayText(), HasSnapshot = true
+            });
+
+        List<Notification> notices;
+        try { notices = Store.LoadNotifications(); }
+        catch { notices = new List<Notification>(); }
+        var noticeRows = WorkspaceCards.NoticeRows(notices, 3);
+        string ledger;
+        try { ledger = WorkspaceCards.LedgerToday(BoardSyncService.LoadState(), today).Text; }
+        catch { ledger = "台账暂时读不到。"; }
+
+        string lessonScope = WorkspaceModuleKeys.NormalizeLessonScope(st.ClassroomLessonScope);
+        string scopeNote = "";
+        List<AgendaEntry> shownLessons = timeline;
+        if (lessonScope == WorkspaceModuleKeys.LessonScopeFocus)
+            shownLessons = FocusLessonEntries(timeline, DateTime.Now, out scopeNote);
+        var model = new WorkbenchModel
+        {
+            ClassroomMode = true,
+            LessonMeta = lessonScope == WorkspaceModuleKeys.LessonScopeFocus
+                ? "当前 " + shownLessons.Count + " 节"
+                : timeline.Count + " 节 · 调代 " + changed + " 处",
+            Timeline = shownLessons,
+            LessonCount = timeline.Count,
+            ChangedCount = changed,
+            LessonScope = lessonScope,
+            LessonScopeNote = scopeNote,
+            ClassWorkRows = homework.Concat(missing).ToList(),
+            ClassesMeta = cls + " · 作业 " + (hw?.LiveCount ?? 0) + " 条 · 缺交 " + miss.LiveCount + " 条",
+            ClassesNote = "取自本机板书便签；点「编辑值日」可改今天的安排。",
+            HomeworkRows = homework,
+            HomeworkMeta = cls + " · " + homework.Count + " 条",
+            MissingRows = missing,
+            MissingMeta = cls + " · " + missing.Count + " 条",
+            CardTextStyle = st.ClassroomCardTextStyle,
+            CardStyles = st.ClassroomCardStyles,
+            DutyRows = duty,
+            DutyMeta = day + " " + duty.Count + " 条",
+            NoticeRows = noticeRows,
+            NoticeMeta = notices.Count + " 条",
+            LedgerText = ledger,
+            Modules = WorkspaceModuleKeys.NormalizeClassroom(st.ClassroomWorkspaceModules),
+            CardOrder = st.ClassroomCardOrder,
+            ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2),
+            Columns = ColumnsFrom(st.ClassroomColRatios,
+                WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2),
+                0, 0),
+            QuickLaunch = st.QuickLaunchers ?? new List<QuickLaunchItem>()
+        };
+        try { model.Countdown = WorkspaceCards.CountdownBanner(Store.LoadCountdown(), today, st.SemesterStartMonday); }
+        catch { model.Countdown = null; }
+
+        string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
+        TxtTodaySubtitle.Text = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}"
+            + " · " + cls + " · 本班现场";
+        // 大屏上标题下面那行日期/班级也不要太小，和卡片正文保持同一档视觉
+        double subSize = Math.Clamp(
+            (st.ClassroomCardTextStyle ?? new WorkbenchTextStyle { SizeLevel = 2, Size = 20 }).ResolveSize(20) * 0.9, 14, 24);
+        TxtTodaySubtitle.FontSize = subSize;
+        WorkbenchRoot.Render(model);
+        // 隐藏的四卡仍按顶栏口径刷新，切回旧视图时不出现过期数据
+        RefreshLegacyCards(st, today);
     }
 
     /// <summary>工作台按钮：日程 / 资料 / 设置开独立窗，其余复用原导航动作，不新写发布逻辑。</summary>
@@ -3408,14 +4453,39 @@ public partial class MainWindow : Window
                 RefreshTodayPage();
                 return;
             }
+            // r234 点行首圆圈切换完成状态：一次性翻转条目标记，周期日程按日期记（当天勾选只代表当天完成）
+            if (action.StartsWith("agendatoggle|", StringComparison.Ordinal))
+            {
+                var parts = action.Split('|');
+                string tid = parts.Length > 1 ? parts[1] : "";
+                var board = Store.LoadPersonalAgenda();
+                var item = board.Items.FirstOrDefault(x => string.Equals(x.Id, tid, StringComparison.Ordinal));
+                if (item != null)
+                {
+                    DateTime day = parts.Length > 2
+                        && DateTime.TryParseExact(parts[2], "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out var dd) ? dd : DateTime.Today;
+                    PersonalAgendaService.ToggleDone(item, day, board);
+                    Store.SavePersonalAgenda(board);
+                    if (!string.IsNullOrWhiteSpace(Store.LastWriteError))
+                        TxtStatus.Text = "完成标记没存上：" + Store.LastWriteError;
+                    else
+                        RefreshTodayPage();
+                }
+                return;
+            }
             // 双击日程项：直接打开那条事项的编辑窗，不用先去「管理日程」里翻。
             if (action == "agendaedit")
             {
                 string id = WorkbenchRoot.TakeAgendaEditId();
                 var board = Store.LoadPersonalAgenda();
-                var item = board.Items.FirstOrDefault(x => x.Id == id);
+                // 双击的是「今天这一格」：周期 / 跨天日程要把实例日期带过去，
+                // 编辑窗才能问「仅这一次 / 整条系列」，而不是直接改母版。
+                var occ = PersonalAgendaService.OccurrencesForDate(board, DateTime.Today)
+                    .FirstOrDefault(o => string.Equals(o.Item.Id, id, StringComparison.Ordinal));
+                var item = occ?.Item ?? board.Items.FirstOrDefault(x => x.Id == id);
                 if (item == null) { TxtStatus.Text = "这条日程已经不在了，可能刚被删掉。"; return; }
-                new AgendaEditWindow(item) { Owner = this }.ShowDialog();
+                new AgendaEditWindow(item, occ?.Date) { Owner = this }.ShowDialog();
                 RefreshTodayPage();
                 return;
             }
@@ -3428,22 +4498,87 @@ public partial class MainWindow : Window
             }
             if (action == "settings")
             {
+                // 教室机的卡片摆法属于电教管理员的本机展示权限，其他账号在大屏上只读
+                if (BoardSyncService.IsClassroomMachine
+                    && !WorkspacePolicy.CanEditClassroomModules(true, UserSession.Role))
+                {
+                    TxtStatus.Text = "教室机模块设置只有电教管理员账号可以修改。";
+                    return;
+                }
                 var dlg = new WorkbenchSettingsWindow { Owner = this };
                 dlg.ShowDialog();
                 RefreshTodayPage();
                 return;
             }
-            // 任教班卡右上「教室机当前内容」：目标是当前选中的那个班
-            if (action == "snapshot")
+            if (action == "quicklaunch")
             {
-                ShowClassroomSnapshot(WorkbenchRoot.SelectedClassKey);
+                var dlg = new QuickLaunchWindow { Owner = this };
+                dlg.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
+            // 教室机课程卡：「整天 / 正在上+接下来两节」切换，只改这台机器的展示偏好
+            if (action == "lessonscope" && WorkbenchRoot.ClassroomMode)
+            {
+                var st = Store.LoadSettings();
+                st.ClassroomLessonScope = WorkspaceModuleKeys.NormalizeLessonScope(st.ClassroomLessonScope)
+                    == WorkspaceModuleKeys.LessonScopeFocus
+                        ? WorkspaceModuleKeys.LessonScopeAll
+                        : WorkspaceModuleKeys.LessonScopeFocus;
+                Store.SaveSettings(st);
+                RefreshTodayPage();
+                return;
+            }
+            if (action.StartsWith("status|", StringComparison.Ordinal))
+            {
+                TxtStatus.Text = action.Substring("status|".Length);
+                return;
+            }
+            // 任教班卡右上「教室机当前内容」：目标是当前选中的那个班。
+            // ★ r234：双击行现在带显式班号（"snapshot|班号"）—— 点哪个班就看哪个班，
+            //   不再从列表选中态里猜（选中态会被异步刷新打回第一个班）。
+            if (action == "snapshot" || action.StartsWith("snapshot|", StringComparison.Ordinal))
+            {
+                // 教室机没有「看另一间教室的现场」这回事：双击本班作业行直接去内容页维护板书
+                if (WorkbenchRoot.ClassroomMode) { ApplyNavGroup(2, true); return; }
+                ShowClassroomSnapshot(action.Length > "snapshot|".Length
+                    ? action.Substring("snapshot|".Length)
+                    : WorkbenchRoot.SelectedClassKey);
                 return;
             }
             // 今日值日卡「安排值日」：不是跳到便签管理，而是直接开发布值日安排的窗口 ——
             // 老师在卡上看到今天谁扫地，接着要做的就是改这一条，多跳一页只是多一次点击。
+            // ★ r234：点倒计时卡直接进倒计时编辑页（卡片显示的就是本机倒计时便签最近的事件，
+            //   老师接着要做的十有八九是改日期 —— 便签管理 Tab 还留在原位，入口没丢）
+            if (action == "countdownedit")
+            {
+                new CountdownEditWindow { Owner = this }.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
             if (action == "duty")
             {
                 PublishDutyFromWorkbench();
+                return;
+            }
+            // 教室机是本班板书的唯一写者：这里直接编辑本机值日便签，不发变更单
+            if (action == "dutylocal")
+            {
+                new DutyEditWindow { Owner = this }.ShowDialog();
+                RefreshTodayPage();
+                return;
+            }
+            // 教室机作业公示 / 缺交名单卡头的「编辑 ›」：同上，直接改本机板书再回填大屏
+            if (action == "homeworklocal")
+            {
+                EditHomeworkLocal();
+                RefreshTodayPage();
+                return;
+            }
+            if (action == "missinglocal")
+            {
+                EditMissingLocal();
+                RefreshTodayPage();
                 return;
             }
             // 双击值日行 = 改这一行那个班的值日，不用再从发布窗里重挑班级
@@ -3528,27 +4663,73 @@ public partial class MainWindow : Window
         RefreshTodayPage();
     }
 
-    /// <summary>拖动工作台分隔条结束 → 把三列比例记在本机设置里（不下发教室机）。</summary>
+    /// <summary>
+    /// 把本机存的比例串（<c>0.25,0.5,0.25</c>）解析成列宽；空 / 段数不对 / 坏值返回空，
+    /// 由 <see cref="WorkbenchView"/> 回该列数的默认比例。
+    /// <para>★ 兼容 v1.0.34 及以前只存过三列的 <c>WorkspaceColARatio / WorkspaceColCRatio</c>。</para>
+    /// </summary>
+    private static WorkbenchColumns ColumnsFrom(string? raw, int cols, double legacyA, double legacyC)
+    {
+        var list = new List<double>();
+        if (!string.IsNullOrWhiteSpace(raw))
+            foreach (var part in raw.Split(','))
+                if (double.TryParse(part.Trim(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double v) && v > 0)
+                    list.Add(v);
+
+        if (list.Count == 0 && cols == 3 && legacyA > 0 && legacyC > 0 && legacyA + legacyC < 0.95)
+            list = new List<double> { legacyA, Math.Max(0.12, 1 - legacyA - legacyC), legacyC };
+
+        return new WorkbenchColumns
+        {
+            Ratios = list.Count == cols ? list.ToArray() : System.Array.Empty<double>()
+        };
+    }
+
+    /// <summary>拖动工作台分隔条结束 → 把当前列数下的各列比例记在本机（教师机 / 教室机分开存）。</summary>
     private void WorkbenchRoot_SplitRatioChanged(object sender, WorkbenchColumns cols)
     {
         try
         {
+            var ratios = cols?.Ratios ?? System.Array.Empty<double>();
+            if (ratios.Length < 2) return;
+            string text = string.Join(",", ratios
+                .Where(v => v > 0 && !double.IsNaN(v) && !double.IsInfinity(v))
+                .Select(v => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+            if (text.Length == 0) return;
+
             var s = Store.LoadSettings();
-            s.WorkspaceColARatio = cols.A;
-            s.WorkspaceColCRatio = cols.C;
+            if (WorkbenchRoot.ClassroomMode)
+            {
+                if (string.Equals(s.ClassroomColRatios, text, StringComparison.Ordinal)) return;
+                s.ClassroomColRatios = text;
+            }
+            else
+            {
+                if (string.Equals(s.WorkspaceColRatios, text, StringComparison.Ordinal)) return;
+                s.WorkspaceColRatios = text;
+            }
             Store.SaveSettings(s);
         }
-        catch { /* 记不住比例不影响使用，下次回默认 1:2:1 */ }
+        catch { /* 记不住比例不影响使用，下次回该列数的默认比例 */ }
     }
 
-    /// <summary>拖动卡片换位置 → 把新的摆放记在本机设置里（每位老师自己的摆法，不下发教室机）。</summary>
+    /// <summary>拖动卡片换位置 → 把新的摆放记在本机设置里（教师机 / 教室机各存一份，互不冲掉）。</summary>
     private void WorkbenchRoot_CardLayoutChanged(object sender, string layout)
     {
         try
         {
             var s = Store.LoadSettings();
-            if (string.Equals(s.WorkspaceCardOrder, layout, StringComparison.Ordinal)) return;
-            s.WorkspaceCardOrder = layout;
+            if (WorkbenchRoot.ClassroomMode)
+            {
+                if (string.Equals(s.ClassroomCardOrder, layout, StringComparison.Ordinal)) return;
+                s.ClassroomCardOrder = layout;
+            }
+            else
+            {
+                if (string.Equals(s.WorkspaceCardOrder, layout, StringComparison.Ordinal)) return;
+                s.WorkspaceCardOrder = layout;
+            }
             Store.SaveSettings(s);
         }
         catch { /* 记不住摆放不影响使用，下次回默认布局 */ }
@@ -4237,6 +5418,37 @@ public partial class MainWindow : Window
         return s.Length <= max ? s : s[..max] + "…";
     }
 
+    /// <summary>
+    /// 教室机课程卡的「正在上 + 接下来两节」：按作息时间取最多三节。
+    /// <para>★ 没配时间时不猜节次，退回整天并说明；全天已上完时返回空并说明，
+    /// 而不是把早上的课又摆回大屏上。</para>
+    /// </summary>
+    internal static List<AgendaEntry> FocusLessonEntries(List<AgendaEntry> all, DateTime now, out string note)
+    {
+        note = "";
+        if (all == null || all.Count == 0) return new List<AgendaEntry>();
+        var parsed = new List<(AgendaEntry Entry, TimeSpan Start, TimeSpan End)>();
+        foreach (var e in all)
+        {
+            string raw = (e.Time ?? "").Replace('–', '-').Replace('—', '-');
+            if (TryParseTime(raw, out var s, out var end) && s <= end) parsed.Add((e, s, end));
+        }
+        if (parsed.Count == 0)
+        {
+            note = "作息没配时间，已显示整天";
+            return all.ToList();
+        }
+
+        var tod = now.TimeOfDay;
+        var ongoing = parsed.FirstOrDefault(x => tod >= x.Start && tod <= x.End);
+        if (ongoing.Entry != null)
+            return parsed.Skip(parsed.IndexOf(ongoing)).Take(3).Select(x => x.Entry).ToList();
+
+        var future = parsed.Where(x => x.Start > tod).OrderBy(x => x.Start).Take(3).ToList();
+        if (future.Count == 0) note = "今天的课已结束";
+        return future.Select(x => x.Entry).ToList();
+    }
+
     private static bool TryParseTime(string range, out TimeSpan start, out TimeSpan end)
     {
         start = end = TimeSpan.Zero;
@@ -4250,11 +5462,20 @@ public partial class MainWindow : Window
     private void ApplyNavGroup(int group, bool selectDefaultTab)
     {
         group = Math.Clamp(group, 0, 4);
+        // r229：顶栏大标题 = 当前一级模块名。原来这行字是侧栏里的「班级公布栏」，
+        // 和顶栏重复，挪上来之后侧栏那行删掉了，标题跟着导航一起换。
+        // r230：顶栏写「班级公布栏 | 当前标签」，只认一级导航名。
+        // 工作台的「某某老师工作台」是页内大标题，由 RefreshTodayPage 算，两者不再互相借用。
+        if (TxtPageTitle != null)
+            TxtPageTitle.Text = new[] { "工作台", "课程表", "内容", "消息", "设置" }[group];
         var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnContent, NavBtnMessage, NavBtnSetting };
         var subs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavSetting };
-        var activeBg = TryFindResource("PrimaryLightBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.LightBlue;
+        // r229：侧栏底色变成「桌面」以后，选中项再用浅蓝填充会像一块贴纸；
+        // 改成白块 —— 和右边的白纸是同一支笔，只是"谁能点"用白块表达。
+        var activeBg = System.Windows.Media.Brushes.White;
         var activeFg = TryFindResource("PrimaryDarkBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DarkBlue;
-        var normalFg = TryFindResource("InkBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Black;
+        // ★ r233：侧栏导航坐在「桌面」上（透明透出窗体渐变），桌面配色偏深时文字要跟着翻浅
+        var normalFg = TryFindResource("TitleBarInkBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Black;
         for (int i = 0; i < buttons.Length; i++)
         {
             if (buttons[i] == null) continue;
@@ -5628,6 +6849,8 @@ public partial class MainWindow : Window
     private void SetFullscreen(bool on)
     {
         _isFull = on;
+        if (TitleBarHost != null)
+            TitleBarHost.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         if (on)
         {
             WindowStyle = WindowStyle.None;
@@ -5635,9 +6858,16 @@ public partial class MainWindow : Window
         }
         else
         {
-            WindowStyle = WindowStyle.SingleBorderWindow;
+            // r229：窗口外框已经是自绘的（WindowStyle=None），回不到 SingleBorderWindow，
+            // 否则退出全屏会被系统塞回一条原生标题栏，顶栏变两条。
+            WindowStyle = WindowStyle.None;
             WindowState = WindowState.Normal;
         }
+        // r231：全屏也是「贴边」状态，圆角 / 投影要一起收掉
+        // ★ 这里必须再跑一次边界夹：从「最大化」直接切全屏时 WindowState 没变，
+        //   StateChanged 不会触发，先前压住的 MaxHeight 还挂着，全屏就盖不满屏幕。
+        ApplyMaximizedWorkAreaClamp();
+        ApplyShellStyle();
     }
 
     private void ToggleLock()
@@ -6277,7 +7507,10 @@ public partial class MainWindow : Window
         try
         {
             if (TxtUpdateStatus != null)
+            {
+                SetUpdateTone("⏳ 正在发布", 2);
                 TxtUpdateStatus.Text = $"　⏳ 正在自动发布（{DateTime.Now:HH:mm:ss}）…";
+            }
 
             var r = await Task.Run(() => SourcePublisher.Publish(src, st.PublishSourcePath, Environment.MachineName));
 
@@ -6285,8 +7518,11 @@ public partial class MainWindow : Window
             {
                 // 失败**不记指纹**，下一跳会再试；但必须让人看见，不能静默
                 if (TxtUpdateStatus != null)
+                {
+                    SetUpdateTone("⚠ 自动发布失败", 3);
                     TxtUpdateStatus.Text =
                         $"　⚠ {DateTime.Now:HH:mm} 自动发布失败：{r.Message}\n　下一轮会重试；也可点「发布到数据源」手动排查。";
+                }
                 return;
             }
 
@@ -6364,6 +7600,7 @@ public partial class MainWindow : Window
 
         if (!st.AutoUpdateEnabled)
         {
+            SetUpdateTone("● 未开启", 0);
             TxtUpdateStatus.Text = $"自动更新：未开启。开启后本机每 {mins} 分钟到数据源查一次，" +
                 "只有内容变了才整包替换（不看文件时间戳）。";
             return;
@@ -6372,6 +7609,8 @@ public partial class MainWindow : Window
         var src = FeedSourceFactory.Create(st);
         if (src == null)
         {
+            // 「开着却没配全」不是正常状态：它和没开是两回事，必须显眼
+            SetUpdateTone("⚠ 配置不完整", 3);
             TxtUpdateStatus.Text = "自动更新：已开启，但数据源地址还不完整，请点「自动更新设置…」补全。";
             return;
         }
@@ -6394,12 +7633,73 @@ public partial class MainWindow : Window
             ? ""
             : "\n设置下发：" + st.LastAppliedSettingsInfo;
 
+        // ★ 老配置里没有 LastUpdateCheckFailed 这个字段（升级前的机器），但 LastUpdateCheckInfo
+        //   可能早就写着「检查失败：无法连接…」。只看布尔值会把它显示成绿色的"同步正常"，
+        //   内容却在说失败 —— 比不显示更误导。所以再按文案兜一道。
+        if (st.LastUpdateCheckFailed || LooksLikeUpdateFailure(st.LastUpdateCheckInfo))
+        {
+            string when = string.IsNullOrWhiteSpace(st.LastUpdateFailedAt) ? "" : "（" + st.LastUpdateFailedAt + "）";
+            SetUpdateTone("⚠ 更新异常" + when, 3);
+        }
+        else
+        {
+            SetUpdateTone("✓ 同步正常", 1);
+        }
+
         TxtUpdateStatus.Text =
             $"自动更新：每 {mins} 分钟检查　数据源：{UpdateService.DescribeSource(st)}\n" +
             $"上次：{last}{applied}" + pub + settingsInfo;
 
         // r148：更新状态一变，今日页那张卡跟着走。RefreshTodayPage 不会再调这里，无递归。
         RefreshTodayPage();
+    }
+
+    /// <summary>
+    /// 从「上次检查结果」的文字里兜底判一次失败。
+    /// <para>★ 只服务升级前的老配置（那时还没有 <see cref="AppSettings.LastUpdateCheckFailed"/>）：
+    /// 文字里带失败 / 错误 / 无法 / 连不上 这类词就按异常显示。宁可多红一次，
+    /// 也别让「内容说失败、徽标说正常」同时出现在一块卡片上。</para>
+    /// </summary>
+    private static bool LooksLikeUpdateFailure(string? info)
+    {
+        if (string.IsNullOrWhiteSpace(info)) return false;
+        return info.Contains("失败") || info.Contains("错误") || info.Contains("无法")
+            || info.Contains("连不上") || info.Contains("超时")
+            || info.IndexOf("unable", StringComparison.OrdinalIgnoreCase) >= 0
+            || info.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0
+            || info.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    /// <summary>
+    /// 更新状态块的「语气」：0 中性 / 1 正常 / 2 运行中 / 3 失败。
+    /// <para>★ 块本身是一个 Border（<c>BdUpdateStatus</c>），失败时底色翻红 + 边框加粗，
+    /// 一眼就能在设置页里认出来 —— 这是「更新不正常要显眼提醒」的落点，
+    /// 而不是让用户自己去读那一行小字。</para>
+    /// </summary>
+    private void SetUpdateTone(string badge, int tone)
+    {
+        if (TxtUpdateBadge == null || BdUpdateStatus == null) return;
+
+        TxtUpdateBadge.Text = badge;
+
+        string soft, line, ink;
+        switch (tone)
+        {
+            case 1: soft = "SuccessSoftBrush"; line = "SuccessBorderBrush"; ink = "SuccessBrush"; break;
+            case 2: soft = "WarnSoftBrush"; line = "WarnBorderBrush"; ink = "WarnTextBrush"; break;
+            case 3: soft = "DangerSoftBrush"; line = "DangerBorderBrush"; ink = "DangerBrush"; break;
+            default: soft = "SurfaceBrush"; line = "LineBrush"; ink = "MutedBrush"; break;
+        }
+
+        BdUpdateStatus.Background = TryFindResource(soft) as Brush ?? Brushes.White;
+        BdUpdateStatus.BorderBrush = TryFindResource(line) as Brush;
+        BdUpdateStatus.BorderThickness = new Thickness(tone == 3 ? 2 : 1);
+        TxtUpdateBadge.Foreground = TryFindResource(ink) as Brush ?? Brushes.Gray;
+        TxtUpdateBadge.FontWeight = tone == 3 ? FontWeights.Bold : FontWeights.SemiBold;
+        if (TxtUpdateStatus != null)
+            TxtUpdateStatus.Foreground = tone == 3
+                ? TryFindResource("DangerBrush") as Brush ?? Brushes.Black
+                : TryFindResource("BodyBrush") as Brush ?? Brushes.Black;
     }
 
     private void BtnUpdateSettings_Click(object sender, RoutedEventArgs e)
@@ -6496,8 +7796,11 @@ public partial class MainWindow : Window
             }
 
             // 把"上次检查结果"落盘，重启后状态行仍能看到
+            // r232：成败单独记一个布尔值 —— 数据管理页靠它把状态块翻红，别指望解析文案
             var st2 = Store.LoadSettings();
             st2.LastUpdateCheckInfo = chk.Message;
+            st2.LastUpdateCheckFailed = !chk.Ok;
+            st2.LastUpdateFailedAt = chk.Ok ? "" : DateTime.Now.ToString("MM-dd HH:mm");
             Store.SaveSettings(st2);
             RefreshUpdateStatus();
 
@@ -7973,7 +9276,13 @@ public partial class MainWindow : Window
     }
 
     /// <summary>「＋ 添加 / 编辑作业公示」：内容、文字格式、主题风格都在弹窗里完成。</summary>
-    private void BtnEditHw_Click(object sender, RoutedEventArgs e)
+    private void BtnEditHw_Click(object sender, RoutedEventArgs e) => EditHomeworkLocal();
+
+    /// <summary>
+    /// 编辑本班作业公示：内容页按钮与教室机工作台「作业公示」卡头「编辑 ›」共用这一条路径。
+    /// <para>★ 保存成功才刷新大屏 / 壁纸；失败只提示，不把老师的改动吞掉。</para>
+    /// </summary>
+    private void EditHomeworkLocal()
     {
         // 按钮虽然会被禁灰，但快捷键 / 自动化仍可能触发，这里再兜一次
         string showClass = CurrentDisplayClass();

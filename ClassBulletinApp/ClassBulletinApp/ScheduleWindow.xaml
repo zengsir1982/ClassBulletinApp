@@ -380,7 +380,12 @@
             </Grid.RowDefinitions>
 
             <!-- 头部：班级（双击换班级）/ 日期（双击换日期）/ 单双周·星期；空白处按住可拖动整个窗口 -->
-            <Border x:Name="HeaderBar" Grid.Row="0" Background="{DynamicResource PrimaryBrush}" Style="{StaticResource FloatScheduleHeader}"
+            <!-- r231：原来是实心深蓝 PrimaryBrush，和主窗的玻璃顶栏放在一起像两块不同的皮。
+                 改成同款玻璃带（近不透明的白蓝渐变），文字随之从「白字」换成墨字 / 灰字。
+                 ★ 底色不能用半透明的玻璃色：悬浮课表后面可能是深色壁纸，墨字会糊掉。
+                   所以这里走 GlassTopBarBrush（>0.9 不透明度），只在最上沿留一道高光。 -->
+            <Border x:Name="HeaderBar" Grid.Row="0" Background="{DynamicResource GlassTopBarBrush}" Style="{StaticResource FloatScheduleHeader}"
+                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1"
                     ToolTip="按住空白处可拖动窗口；拖动窗口边沿可改变大小">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -392,7 +397,7 @@
                         <StackPanel x:Name="ClassHeader" Background="Transparent" Cursor="Hand"
                                    MouseLeftButtonDown="ClassHeader_MouseLeftButtonDown"
                                    ToolTip="双击此处可切换显示其他班级课表">
-                            <TextBlock x:Name="TxtClass" FontSize="23" FontWeight="Bold" Foreground="White"/>
+                            <TextBlock x:Name="TxtClass" FontSize="23" FontWeight="Bold" Foreground="{DynamicResource InkBrush}"/>
                         </StackPanel>
                         <!-- 日期区：双击切换显示其他日期（调休上课） -->
                         <StackPanel x:Name="DateHeader" Background="Transparent" Cursor="Hand" Margin="0,3,0,0"
@@ -403,18 +408,18 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="TxtDate" Grid.Column="0" FontSize="14" Foreground="#E3ECFB"
+                                <TextBlock x:Name="TxtDate" Grid.Column="0" FontSize="14" Foreground="{DynamicResource BodyBrush}"
                                            TextTrimming="CharacterEllipsis"/>
                                 <!-- 实时时钟：紧跟在日期后面（靠左），字号小一号、颜色略淡；关闭时不占位。
                                      ★ 不能靠右对齐：标题栏右上角是「自动隐藏 / 更新课表」两个按钮，
                                        时钟贴到右边就会跟按钮叠在一起（宽度一变就互相压字）。 -->
-                                <TextBlock x:Name="TxtClock" Grid.Column="1" FontSize="12" Foreground="#B9CBEA"
+                                <TextBlock x:Name="TxtClock" Grid.Column="1" FontSize="12" Foreground="{DynamicResource MutedBrush}"
                                            HorizontalAlignment="Left" VerticalAlignment="Bottom"
                                            Margin="10,0,0,2" Visibility="Collapsed" ToolTip="当前时间"
                                            TextTrimming="CharacterEllipsis"/>
                             </Grid>
                             <StackPanel Orientation="Horizontal" Margin="0,1,0,0">
-                                <TextBlock x:Name="TxtWeek" FontSize="14" Foreground="#E3ECFB" VerticalAlignment="Center"
+                                <TextBlock x:Name="TxtWeek" FontSize="14" Foreground="{DynamicResource BodyBrush}" VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis"/>
                                 <!-- r133/r137 校历标签：调休补课「按第12周周三上课」（绿）、放假「今日放假」（红）。
                                      r143：补课日「周次行」与这个胶囊说的是同一句话（都带"按第几周周几"），
@@ -432,10 +437,10 @@
                          板书入口只在底部快捷区保留一份（✍ 板书），标题栏不再重复放。 -->
                     <StackPanel Grid.Column="1" Orientation="Vertical" VerticalAlignment="Top" HorizontalAlignment="Right">
                         <Button x:Name="BtnHide" Content="自动隐藏" Click="BtnHide_Click"
-                                VerticalAlignment="Top" Margin="0,0,0,4" Style="{StaticResource FloatScheduleButton}"
+                                VerticalAlignment="Top" Margin="0,0,0,4" Style="{StaticResource FloatScheduleButtonInk}"
                                 ToolTip="点「自动隐藏」可切换为靠边自动隐藏（鼠标移到屏幕边沿滑出）；点「常驻显示」则始终常驻屏幕最前"/>
                         <Button x:Name="BtnQaUpdate" Click="BtnQaUpdate_Click"
-                                VerticalAlignment="Top" Style="{StaticResource FloatScheduleButton}"
+                                VerticalAlignment="Top" Style="{StaticResource FloatScheduleButtonInk}"
                                 ToolTip="立即从数据源检查并应用最新的课表 / 调代课">
                             <TextBlock x:Name="TxtQaUpdate" Text="更新课表"/>
                         </Button>
@@ -443,7 +448,7 @@
                              固定项，不进底部可配置的内置快捷，避免被用户在「应用快捷方式」里关掉。 -->
                         <Button x:Name="BtnStopVoice" Content="停止播报" Click="BtnStopVoice_Click"
                                 Visibility="Visible" VerticalAlignment="Top" Margin="0,4,0,0"
-                                Style="{StaticResource FloatScheduleButton}"
+                                Style="{StaticResource FloatScheduleButtonInk}"
                                 ToolTip="只停当前正在念的这一句，不改「语音提醒」开关；下次到点照常播报"/>
                     </StackPanel>
                 </Grid>

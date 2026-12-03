@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -223,7 +224,7 @@ public partial class DutyWindow : Window, IGlassSurface
         var theme = HomeworkThemes.Find(_themeKey);
         ApplyTheme(theme);
 
-        TxtTitle.Text = string.IsNullOrWhiteSpace(_board.Title) ? "值日生名单" : _board.Title;
+        TxtTitle.Text = _board.DisplayTitle();
         ApplyTitleStyle(_board.TitleStyle, theme);
         RebuildContent();
     }
@@ -293,11 +294,16 @@ public partial class DutyWindow : Window, IGlassSurface
         ContentPanel.Children.Clear();
 
         var items = _board.SortedItems();
+        // ★ 「只看今天」只影响显示，不动数据：磁盘上仍是整周名单，
+        //   关掉勾选立刻回到整周，删掉的日子不会因为今天没轮到就丢。
+        if (_board.OnlyToday)
+            items = items.Where(x => WorkspaceCards.IsTodayDuty(x.Day, DateTime.Today)).ToList();
+
         if (items.Count == 0)
         {
             ContentPanel.Children.Add(new TextBlock
             {
-                Text = "（暂无值日安排，点「编辑」添加）",
+                Text = _board.OnlyToday ? "（今天没有值日安排）" : "（暂无值日安排，点「编辑」添加）",
                 FontSize = 12,
                 Foreground = muted,
                 TextWrapping = TextWrapping.Wrap

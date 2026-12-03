@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using ScheduleCore.Models;
 
 namespace ScheduleCore.Services;
@@ -13,6 +15,139 @@ namespace ScheduleCore.Services;
 /// </summary>
 public static class PersonalAgendaService
 {
+    /// <summary>新数据里完整时间戳的格式。老数据的 "HH:mm" 仍兼容。</summary>
+    public const string FullTimeFormat = "yyyy-MM-dd HH:mm";
+
+    public static string FormatFull(DateTime dt) => dt.ToString(FullTimeFormat, CultureInfo.InvariantCulture);
+
+    public static bool TryDate(string? s, out DateTime date)
+        => DateTime.TryParseExact((s ?? "").Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out date);
+
+    public static bool TryFull(string? s, out DateTime dt)
+        => DateTime.TryParseExact((s ?? "").Trim(), FullTimeFormat, CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out dt);
+
+    /// <summary>取事项的开始时刻：新数据是完整时间戳；老数据用 Date + HH:mm 拼。</summary>
+    public static bool TryStart(AgendaItem it, out DateTime dt)
+    {
+        if (TryFull(it.Start, out dt)) return true;
+        if (TryDate(it.Date, out var d) && AgendaTime.TryParse(it.Start, false, out string hhmm))
+        {
+            var p = hhmm.Split(':');
+            dt = d.AddHours(int.Parse(p[0], CultureInfo.InvariantCulture))
+                 .AddMinutes(int.Parse(p[1], CultureInfo.InvariantCulture));
+            return true;
+        }
+        dt = default;
+        return false;
+    }
+
+    /// <summary>取结束时刻。空 / 「不设结束」返回 null；老数据只有 HH:mm 时与开始日拼。</summary>
+    public static DateTime? TryEnd(AgendaItem it)
+    {
+        string raw = (it.End ?? "").Trim();
+        if (raw.Length == 0 || string.Equals(raw, AgendaTime.NoEnd, StringComparison.Ordinal)) return null;
+        if (TryFull(raw, out var full)) return full;
+        if (!TryDate(it.Date, out var d) || !AgendaTime.TryParse(raw, false, out string hhmm)) return null;
+        var p = hhmm.Split(':');
+        var t = d.AddHours(int.Parse(p[0], CultureInfo.InvariantCulture))
+                 .AddMinutes(int.Parse(p[1], CultureInfo.InvariantCulture));
+        // 老数据里结束早于开始 = 跨到次日（编辑窗原本禁止这种写法，手改 JSON 时兜底）
+        if (TryStart(it, out var st) && t < st) t = t.AddDays(1);
+        return t;
+    }
+
+    /// <summary>结束时刻相对开始时刻的跨度；不设结束时为 null。</summary>
+    private static TimeSpan? Span(AgendaItem it)
+    {
+        var end = TryEnd(it);
+        return TryStart(it, out var start) && end != null ? end.Value - start : null;
+    }
+
+    private static bool IsExcluded(AgendaItem it, DateTime date)
+        => it.ExcludedDates?.Any(x => x == date.ToString("yyyy-MM-dd")) == true;
+
+    /// <summary>母版的某一天是否要展开一个实例。规则都从母版的开始日算起。</summary>
+    private static bool Matches(AgendaItem it, DateTime day, DateTime anchor)
+    {
+        if (day < anchor.Date) return false;
+        string until = (it.RepeatUntil ?? "").Trim();
+        if (until.Length > 0 && TryDate(until, out var last) && day.Date > last.Date) return false;
+
+        string repeat = (it.Repeat ?? "").Trim().ToLowerInvariant();
+        switch (repeat)
+        {
+            case AgendaRepeat.Daily: return true;
+            case AgendaRepeat.Weekdays: return day.DayOfWeek != DayOfWeek.Saturday && day.DayOfWeek != DayOfWeek.Sunday;
+            case AgendaRepeat.Weekly:
+            {
+                int wd = day.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)day.DayOfWeek;
+                return (it.RepeatWeekdays ?? "").Split(new[] { ',', '，', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Any(x => int.TryParse(x, out int n) && n == wd);
+            }
+            case AgendaRepeat.Monthly:
+                return day.Day == anchor.Day;   // 没有这一天的月份自然跳过
+            case AgendaRepeat.Custom:
+            {
+                int n = it.RepeatInterval > 0 ? it.RepeatInterval : 1;
+                bool week = string.Equals(it.RepeatUnit, "week", StringComparison.OrdinalIgnoreCase);
+                int diff = week ? (int)((day.Date - anchor.Date).TotalDays / 7) : (int)(day.Date - anchor.Date).TotalDays;
+                return diff >= 0 && diff % n == 0 && (week ? day.DayOfWeek == anchor.DayOfWeek : true);
+            }
+            default: return day.Date == anchor.Date;   // none / 未知值：只当天
+        }
+    }
+
+    /// <summary>
+    /// 某一天能看到的全部实例：含跨天区间的后续日，也含周期日程当天展开的实例。
+    /// ★ 只虚拟展开，不写回 JSON —— 周期条目在文件里永远只有一条。
+    /// </summary>
+    public static List<AgendaOccurrence> OccurrencesForDate(PersonalAgendaBoard board, DateTime date)
+    {
+        var result = new List<AgendaOccurrence>();
+        foreach (var it in board.Items ?? new List<AgendaItem>())
+        {
+            if (!TryStart(it, out var start)) continue;
+            var end = TryEnd(it);
+            var span = end != null ? end.Value - start : (TimeSpan?)null;
+            string repeat = (it.Repeat ?? "").Trim().ToLowerInvariant();
+            bool periodic = !string.Equals(repeat, AgendaRepeat.None, StringComparison.OrdinalIgnoreCase)
+                            && Array.Exists(AgendaRepeat.All, x => x == repeat);
+
+            if (!periodic)
+            {
+                var s = start;
+                var e = span == null ? (DateTime?)s : s + span.Value;
+                if (date.Date < s.Date || (e != null && date.Date > e.Value.Date)) continue;
+                result.Add(new AgendaOccurrence
+                {
+                    Item = it, Date = date.Date, Start = s, End = e,
+                    Continuation = date.Date > s.Date
+                });
+                continue;
+            }
+
+            if (IsExcluded(it, date.Date)) { /* 那一天被「仅这一次」改掉了，母版不再出 */ }
+            // 往前扫最多 5 年：足以覆盖任何跨天区间 + 每月 / 每周规则，避免按天生成上百万条
+            for (var cursor = start.Date; cursor <= date.Date; cursor = cursor.AddDays(1))
+            {
+                if ((date.Date - cursor).TotalDays > 366 * 5) break;
+                if (!Matches(it, cursor, start) || IsExcluded(it, cursor)) continue;
+                var s = cursor.Add(start.TimeOfDay);
+                var e = span == null ? (DateTime?)s : s + span.Value;
+                if (date.Date >= s.Date && (e == null || date.Date <= e.Value.Date))
+                    result.Add(new AgendaOccurrence
+                    {
+                        Item = it, Date = date.Date, Start = s, End = e,
+                        Continuation = date.Date > s.Date
+                    });
+                // 不能提前 break：每周只在周一展开时，周三这一格要靠继续往前扫才能找到那次实例
+            }
+        }
+        return result;
+    }
+
     /// <summary>内置四类的默认值。顺序即显示顺序。</summary>
     public static readonly (string Key, string Name, string Color)[] BuiltInDefaults =
     {
@@ -131,6 +266,9 @@ public static class PersonalAgendaService
             old.Title = item.Title; old.Date = item.Date; old.Start = item.Start; old.End = item.End;
             old.Kind = item.Kind; old.Classes = item.Classes ?? new List<string>();
             old.Note = item.Note; old.RemindMinutes = item.RemindMinutes;
+            old.Repeat = item.Repeat; old.RepeatWeekdays = item.RepeatWeekdays;
+            old.RepeatInterval = item.RepeatInterval; old.RepeatUnit = item.RepeatUnit;
+            old.RepeatUntil = item.RepeatUntil; old.ExcludedDates = item.ExcludedDates ?? new List<string>();
         }
         board.UpdatedAt = DateTime.Now;
         return old ?? item;
@@ -145,33 +283,152 @@ public static class PersonalAgendaService
         return true;
     }
 
-    /// <summary>取某一天的自定义事项，转成统一行；颜色与分类名走同一张分类表。</summary>
+    /// <summary>取某一天的自定义事项（含周期展开、跨天续天），转成统一行。</summary>
     public static List<AgendaEntry> CustomEntriesForDate(PersonalAgendaBoard board, DateTime date)
     {
-        string key = date.ToString("yyyy-MM-dd");
         EnsureBuiltIns(board);
         var list = new List<AgendaEntry>();
-        foreach (var it in board.Items ?? new List<AgendaItem>())
+        foreach (var occ in OccurrencesForDate(board, date))
         {
-            if (!string.Equals(it.Date, key, StringComparison.Ordinal)) continue;
-            string time = string.IsNullOrWhiteSpace(it.End) ? it.Start
-                : string.IsNullOrWhiteSpace(it.Start) ? it.End : it.Start + "–" + it.End;
+            var it = occ.Item;
+            string time = TimeText(occ);
+            string detail = (it.Classes == null || it.Classes.Count == 0 ? "" : string.Join("、", it.Classes))
+                            + (string.IsNullOrWhiteSpace(it.Note) ? "" : (it.Classes?.Count > 0 ? " · " : "") + it.Note)
+                            + (occ.Continuation ? " · 持续中" : "");
             list.Add(new AgendaEntry
             {
                 Time = time,
                 Title = it.Title,
-                Detail = (it.Classes == null || it.Classes.Count == 0 ? "" : string.Join("、", it.Classes))
-                         + (string.IsNullOrWhiteSpace(it.Note) ? "" : (it.Classes?.Count > 0 ? " · " : "") + it.Note),
+                Detail = detail,
                 Kind = it.Kind,
                 KindName = NameOf(board, it.Kind),
                 Color = ColorOf(board, it.Kind),
                 Source = "我的日程",
                 ItemId = it.Id,
                 Note = it.Note ?? "",
-                SortKey = ParseTime(it.Start)
+                Done = IsDone(it, occ.Date),
+                InstanceDate = occ.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                SortKey = occ.Start.Hour * 60 + occ.Start.Minute
             });
         }
         return Sort(list);
+    }
+
+    /// <summary>r234 这条事项在某一天算不算已完成：一次性看条目标记，周期按日期记 DoneDates。
+    /// ★ 周期日程当天勾选只代表当天完成，别的周 / 天照旧未完成 —— 所以圆圈永远都显示，做完的重复事项第二天还会再出现。</summary>
+    public static bool IsDone(AgendaItem it, DateTime date)
+    {
+        if (string.Equals(it.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase)) return it.Done;
+        string key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return it.DoneDates?.Contains(key, StringComparer.Ordinal) == true;
+    }
+
+    /// <summary>r234 切换某条事项在某一天的完成状态：一次性翻转条目标记，周期增删当日键。只动内存，存盘归调用方。</summary>
+    public static void ToggleDone(AgendaItem it, DateTime date, PersonalAgendaBoard? board = null)
+    {
+        if (string.Equals(it.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase))
+        {
+            it.Done = !it.Done;
+        }
+        else
+        {
+            string key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            it.DoneDates ??= new List<string>();
+            if (!it.DoneDates.Remove(key)) it.DoneDates.Add(key);
+        }
+        if (board != null) board.UpdatedAt = DateTime.Now;
+    }
+
+    /// <summary>一行里的时间文案：同日只写 HH:mm–HH:mm，跨天带日期箭头。</summary>
+    public static string TimeText(AgendaOccurrence occ)
+    {
+        string s = occ.Start.ToString("HH:mm", CultureInfo.InvariantCulture);
+        if (occ.End == null) return s;
+        var e = occ.End.Value;
+        return occ.Start.Date == e.Date
+            ? s + "–" + e.ToString("HH:mm", CultureInfo.InvariantCulture)
+            : occ.Start.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture)
+              + " → " + e.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>周期日程「仅这一次」：复制成一次性条目，母版那天打排除标记。</summary>
+    public static AgendaItem MakeSingleOccurrence(AgendaItem master, DateTime instanceDate, out string excludedDate)
+    {
+        excludedDate = instanceDate.ToString("yyyy-MM-dd");
+        TryStart(master, out var srcStart);
+        var start = instanceDate.Date.Add(srcStart.TimeOfDay);
+        var span = Span(master);
+        var copy = new AgendaItem
+        {
+            Id = "ag" + Guid.NewGuid().ToString("N").Substring(0, 12),
+            Title = master.Title,
+            Date = excludedDate,
+            Start = FormatFull(start),
+            End = span == null ? "" : FormatFull(start + span.Value),
+            Kind = master.Kind,
+            Classes = new List<string>(master.Classes ?? new List<string>()),
+            Note = master.Note,
+            RemindMinutes = master.RemindMinutes,
+            CreatedAt = DateTime.Now,
+            Repeat = AgendaRepeat.None
+        };
+        return copy;
+    }
+
+    /// <summary>导出整包：分类 + 事项 + 版本，写进 .json 文件即可备份 / 迁移。</summary>
+    public static string ExportJson(PersonalAgendaBoard board)
+    {
+        var pack = new PersonalAgendaExport
+        {
+            Version = 2,
+            ExportedAt = DateTime.Now,
+            Categories = board.Categories ?? new List<AgendaCategory>(),
+            Items = board.Items ?? new List<AgendaItem>()
+        };
+        return JsonSerializer.Serialize(pack, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// <summary>
+    /// 导入整包。Mode: merge = 同 Id 保留本机；replace = 整包覆盖。
+    /// 未知字段 / 旧版本缺字段都能吃，内置分类自动补齐。
+    /// </summary>
+    public static bool TryImportJson(string json, string mode, out PersonalAgendaBoard? imported, out string error)
+    {
+        imported = null;
+        error = "";
+        try
+        {
+            var pack = JsonSerializer.Deserialize<PersonalAgendaExport>(json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (pack?.Items == null) { error = "文件里没有日程列表。"; return false; }
+            var board = new PersonalAgendaBoard
+            {
+                Categories = pack.Categories ?? new List<AgendaCategory>(),
+                Items = pack.Items,
+                UpdatedAt = DateTime.Now
+            };
+            EnsureBuiltIns(board);
+
+            var current = new PersonalAgendaBoard { Categories = new List<AgendaCategory>(), Items = new List<AgendaItem>() };
+            if (string.Equals(mode, "merge", StringComparison.OrdinalIgnoreCase))
+            {
+                var mine = Store.LoadPersonalAgenda();
+                current.Categories = mine.Categories ?? new List<AgendaCategory>();
+                current.Items = mine.Items ?? new List<AgendaItem>();
+                EnsureBuiltIns(current);
+                var ids = new HashSet<string>(current.Items.Select(x => x.Id), StringComparer.Ordinal);
+                foreach (var it in board.Items)
+                    if (!ids.Contains(it.Id)) { current.Items.Add(it); ids.Add(it.Id); }
+                foreach (var c in board.Categories)
+                    if (!current.Categories.Any(x => string.Equals(x.Key, c.Key, StringComparison.OrdinalIgnoreCase)
+                                                     || string.Equals(x.Name, c.Name, StringComparison.OrdinalIgnoreCase)))
+                        current.Categories.Add(c);
+                imported = current;
+            }
+            else imported = board;
+            return true;
+        }
+        catch (Exception ex) { error = "文件读不懂：" + ex.Message; return false; }
     }
 
     /// <summary>

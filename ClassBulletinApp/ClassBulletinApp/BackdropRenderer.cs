@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ScheduleCore.Models;
+using ScheduleCore.Services;
 // 项目同时引用了 WPF 与 WinForms/System.Drawing（均有同名类型），此处用别名消歧义
 using Brush = System.Windows.Media.Brush;
 using Size = System.Windows.Size;
@@ -948,7 +949,7 @@ public static class BackdropRenderer
         var ts = board.TitleStyle;
         stack.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(board.Title) ? "值日生名单" : board.Title,
+            Text = board.DisplayTitle(),
             FontSize = ScaleFont(HwTextRender.TitleSize(ts)),
             FontWeight = HwTextRender.BoldOr(ts, true) ? FontWeights.Bold : FontWeights.Normal,
             Foreground = new SolidColorBrush(ParseHwColor(HwTextRender.ColorOr(ts, theme.TitleColor),
@@ -977,11 +978,15 @@ public static class BackdropRenderer
         string todayName = WeekDayText(DateTime.Today.DayOfWeek);
 
         var items = board.SortedItems();
+        // ★ 与便签窗同一口径：只看今天 = 纯显示层过滤，不动磁盘数据
+        if (board.OnlyToday)
+            items = items.Where(x => WorkspaceCards.IsTodayDuty(x.Day, DateTime.Today)).ToList();
+
         if (items.Count == 0)
         {
             stack.Children.Add(new TextBlock
             {
-                Text = "（暂无值日安排，双击添加）",
+                Text = board.OnlyToday ? "（今天没有值日安排）" : "（暂无值日安排，双击添加）",
                 FontSize = ScaleFont(14),
                 Foreground = new SolidColorBrush(muted)
             });

@@ -63,6 +63,7 @@ public partial class DutyEditWindow : Window
 
         TxtTitle.Text = _draft.Title ?? "";
         ChkHighlight.IsChecked = _draft.HighlightToday;
+        ChkOnlyToday.IsChecked = _draft.OnlyToday;
         ChkLocked.IsChecked = NoteLock.Load(DutyWindow.PlacementKey);
         _theme = string.IsNullOrWhiteSpace(_draft.Theme) ? "green" : _draft.Theme;
         CbTheme.SelectedIndex = HomeworkThemes.IndexOf(_theme);
@@ -128,6 +129,7 @@ public partial class DutyEditWindow : Window
         DutyStyle = (b.DutyStyle ?? new TextStyle { SizeLevel = HwTextStyle.ExtraLargeLevel }).Clone(),
         Theme = b.Theme,
         HighlightToday = b.HighlightToday,
+        OnlyToday = b.OnlyToday,
         UpdatedAt = b.UpdatedAt,
         Items = (b.Items ?? new List<DutyItem>())
             .Select(x => new DutyItem
@@ -149,6 +151,20 @@ public partial class DutyEditWindow : Window
     private void Style_Changed(object? sender, EventArgs e)
     {
         // 预览由 TextStylePicker 自己负责；保留钩子便于将来扩展
+    }
+
+    /// <summary>
+    /// 「只显示今天的值日」勾选变化：标题跟着换默认值。
+    /// <para>★ 只在标题为空 / 还是另一个模式的默认字（「值日生名单」「今天值日」）时才改，
+    /// 用户自己起的名字（如「三班值日轮值表」）一条都不动。</para>
+    /// </summary>
+    private void ChkOnlyToday_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool only = ChkOnlyToday.IsChecked == true;
+        string cur = (TxtTitle.Text ?? "").Trim();
+        if (cur.Length == 0 || cur == DutyBoard.AllDutyTitle || cur == DutyBoard.TodayDutyTitle)
+            TxtTitle.Text = only ? DutyBoard.TodayDutyTitle : DutyBoard.AllDutyTitle;
     }
 
     private void BtnAdd_Click(object sender, RoutedEventArgs e)
@@ -215,6 +231,7 @@ public partial class DutyEditWindow : Window
                 DutyStyle = (_draft.DutyStyle ?? new TextStyle { SizeLevel = HwTextStyle.ExtraLargeLevel }).Clone(),
                 Theme = _theme,
                 HighlightToday = ChkHighlight.IsChecked == true,
+                OnlyToday = ChkOnlyToday.IsChecked == true,
                 // 可见条目 + 墓碑，全部写回：删掉的条目只是不再显示
                 Items = _items.Concat(_tombstones).Distinct().ToList(),
                 UpdatedAt = DateTime.Now

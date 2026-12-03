@@ -660,6 +660,14 @@ public class AppSettings
     public int BoardFontDefaultsRev { get; set; }
 
     /// <summary>
+    /// 工作台字体默认值升级代次：1 = 班级工作台（教室机）标题改成 24 号黑色加粗、
+    /// 卡片正文改成 20 号黑色。<b>只迁移「还是老默认值」的机器</b>，用户自己调过的字号 / 颜色一律保留。
+    /// <para>★ 与 <see cref="BoardFontDefaultsRev"/> 是同一个坑：settings.json 里已经存着
+    /// <c>56 / 24 / 颜色空</c>，只改模型默认值对已装机器一个字节都不生效。</para>
+    /// </summary>
+    public int WorkbenchFontDefaultsRev { get; set; }
+
+    /// <summary>
     /// 本机是否是「教室机」：教室机会把本机作业 / 缺交 / 本班通知的当前内容发布成快照，
     /// 供教师机新建变更单时选目标条目。用 student（电教管理员）身份登录时自动视为教室机，
     /// 此开关用于身份与机器不对应的场合（以及诊断）。默认 false = 教师机，不发布快照。
@@ -730,6 +738,18 @@ public class AppSettings
 
     /// <summary>上一次检查的结果描述（显示在数据管理页，便于排查）。</summary>
     public string LastUpdateCheckInfo { get; set; } = "";
+
+    /// <summary>
+    /// 上一次检查更新是否<b>失败</b>（true = 报错 / 连不上 / 包坏了）。
+    /// <para>★ r232：数据管理页按它把「更新状态」整块翻成红色告警。
+    /// 光看 <see cref="LastUpdateCheckInfo"/> 的文字判断不可靠（改文案就漏判），
+    /// 判定结果单独存一个布尔值。</para>
+    /// <para>★ 每次检查都会重写：成功即回落 false，不会一直挂着旧故障。</para>
+    /// </summary>
+    public bool LastUpdateCheckFailed { get; set; }
+
+    /// <summary>上一次检查失败的时间（MM-dd HH:mm）；成功时清空。</summary>
+    public string LastUpdateFailedAt { get; set; } = "";
 
     /// <summary>
     /// 本机已应用过的「数据包设置代次」（0 = 从未应用过任何设置包）。
@@ -814,17 +834,160 @@ public class AppSettings
     /// </summary>
     public System.Collections.Generic.Dictionary<string, bool> WorkspaceModules { get; set; } = new();
 
+    /// <summary>
+    /// 教室机班级工作台的模块开关。和教师机分开存：一台机器切换身份后，
+    /// 老师自己的卡片摆法不能被大屏的展示配置冲掉。仅电教管理员账号可改。
+    /// </summary>
+    public System.Collections.Generic.Dictionary<string, bool> ClassroomWorkspaceModules { get; set; } = new();
+
+    /// <summary>
+    /// 教室机「某班工作台」页标题的外观。默认 24 号黑色加粗，颜色为空 = 跟随主题。
+    /// <para>只有电教管理员账号能在教室机改；教师机标题不受影响。</para>
+    /// <para>★ r231：类型从 <see cref="TextStyle"/> 换成 <see cref="WorkbenchTextStyle"/>，
+    /// 这样两台机器的标题都按<b>精确磅值</b>存，共用同一个「滑杆 + 号数 + 加粗 + 颜色」的窗口。
+    /// 老配置里只有 <c>sizeLevel</c>（大屏档位下标 5 = 56 号），
+    /// <see cref="WorkbenchTextStyle.ResolveSize"/> 会在 size 为 0 时回退到档位，所以观感不变。</para>
+    /// <para>★ r232：默认从 56 号跟随主题改成 <b>24 号黑色加粗</b>（黑色写死 #000000 ——
+    /// 颜色为空等于跟随主题，在大屏上会被主题色染掉，看不出「黑」）。老机器由
+    /// <c>Store.UpgradeWorkbenchFontDefaults</c> 一次性迁移，用户自己调过的值不动。</para>
+    /// </summary>
+    public WorkbenchTextStyle ClassroomTitleStyle { get; set; } = new() { Size = 24, Bold = true, Color = "#000000" };
+    /// <summary>
+    /// 教师机工作台页标题（「某某老师工作台」）的字号：默认 20 号，精确值，最小 5。
+    /// <para>r230：教师机原来这行是写死的页标题样式，没得调。现在和教室机分开存 ——
+    /// 教室机那套是 24 号黑色加粗（大屏口径，<see cref="ClassroomTitleStyle"/>），两台机器互不影响。</para>
+    /// </summary>
+    public WorkbenchTextStyle WorkspaceTitleStyle { get; set; } = new() { Size = 20 };
+
+    /// <summary>
+    /// 窗口外壳风格：<c>standard</c> 直角纯白 / <c>glass</c> 圆角玻璃 / <c>glow</c> 玻璃 + 动态光效。
+    /// <para>★ 只影响「控制面板」这一个主窗和悬浮课表这类自绘窗，弹窗仍是系统原生白条。</para>
+    /// <para>★ 只存本机：教室机与教师机各记各的，不进数据包。</para>
+    /// </summary>
+    public string WindowShellStyle { get; set; } = WindowShellStyles.Glass;
+
+    /// <summary>窗口圆角，4–18；最大化时自动按 0 处理（Windows 的规矩，四角切平）。</summary>
+    public double ShellCornerRadius { get; set; } = 14;
+
+    /// <summary>动态光效强度 0–100。0 等于玻璃档，不必来回切风格。</summary>
+    public int ShellGlowStrength { get; set; } = 46;
+
+    /// <summary>
+    /// 是否启用「圆角玻璃外壳」。<b>默认关闭</b>。
+    /// <para>★ 开 = 窗口走 <c>AllowsTransparency=true</c>（分层窗口），才有圆角 + 自绘投影，
+    /// 代价是整窗转软件渲染；老机器 / 投屏 / 远程桌面会明显发钝。</para>
+    /// <para>★ 关 = 直角无投影窗口，顶栏和侧栏同色（一整块「桌面」，白纸压在上面），
+    /// 和 r230 观感一致。</para>
+    /// <para>★ <b>必须重启程序生效</b>：<c>AllowsTransparency</c> 只能在窗口句柄创建前设一次，
+    /// 运行时改不了，所以这里只存值、不实时切。</para>
+    /// </summary>
+    public bool ShellLayered { get; set; }
+
+    // ---------- r232 自定义表面配色（桌面 / 设置卡片） ----------
+
+    /// <summary>
+    /// 桌面底色（顶栏 / 侧栏 / 窗口底）：<c>#RRGGBB</c>，<b>空 = 用主题内置的 DeskBrush</b>。
+    /// <para>★ 与「配色方案」正交：方案管主色（按钮 / 强调），这两项管大面积底。
+    /// 两者互不覆盖 —— 换配色方案不会把自定义底色洗掉，反之亦然。</para>
+    /// </summary>
+    public string DeskColor { get; set; } = "";
+
+    /// <summary>桌面底色的渐变第二色；空 = 纯色（只用 <see cref="DeskColor"/>）。</summary>
+    public string DeskColor2 { get; set; } = "";
+
+    /// <summary>桌面渐变方向（度）：90 = 上到下，0 = 左到右，45 = 左上到右下。</summary>
+    public double DeskGradientAngle { get; set; } = 90;
+
+    /// <summary>设置卡片（GroupCard）底色；空 = 用主题内置的 CardBrush。</summary>
+    public string CardColor { get; set; } = "";
+
+    /// <summary>设置卡片底色的渐变第二色；空 = 纯色。</summary>
+    public string CardColor2 { get; set; } = "";
+
+    /// <summary>设置卡片渐变方向（度）。</summary>
+    public double CardGradientAngle { get; set; } = 90;
+
+
+    /// <summary>
+    /// 教室机工作台<b>卡片正文</b>的大屏外观：默认 20 号黑色（不加粗），颜色可选。
+    /// <para>★ 只影响卡片里的内容文字（作业 / 缺交 / 值日 / 通知 / 课程），
+    /// 卡片标题会跟着同比例放大、按钮只放大一半（封顶），保证后排看得清又不至于按钮比字还大。
+    /// 颜色为空 = 跟随主题；只有电教管理员能在教室机改。</para>
+    /// <para>★ r232：默认从 24 号跟随主题改成 <b>20 号黑色</b>。老机器由
+    /// <c>Store.UpgradeWorkbenchFontDefaults</c> 一次性迁移，用户自己调过的值不动。</para>
+    /// </summary>
+    public WorkbenchTextStyle ClassroomCardTextStyle { get; set; } = new() { SizeLevel = 2, Size = 20, Color = "#000000" };
+
+    /// <summary>
+    /// 教师机工作台卡片正文的默认外观：默认 12.5 号（和加这个功能之前一模一样）。
+    /// <para>★ 与教室机分开存：教室机大屏调到 30 号，不该把老师自己笔记本上的字号也顶大。</para>
+    /// </summary>
+    public WorkbenchTextStyle WorkspaceCardTextStyle { get; set; } = new() { Size = 12.5 };
+
+    /// <summary>
+    /// 教师机工作台「逐张卡片」的样式覆盖，键见 <see cref="WorkspaceModuleKeys"/>。
+    /// <para>★ 没有键 = 跟随 <see cref="WorkspaceCardTextStyle"/>；有键就按那一张卡自己的字号 / 加粗 / 文字色 / 底色走。</para>
+    /// </summary>
+    public System.Collections.Generic.Dictionary<string, WorkbenchCardStyle> WorkspaceCardStyles
+    {
+        get => _workspaceCardStyles;
+        set => _workspaceCardStyles = value ?? new();
+    }
+
+    private System.Collections.Generic.Dictionary<string, WorkbenchCardStyle> _workspaceCardStyles = new();
+
+    /// <summary>教室机工作台「逐张卡片」的样式覆盖，与教师机各存一份、互不影响。</summary>
+    public System.Collections.Generic.Dictionary<string, WorkbenchCardStyle> ClassroomCardStyles
+    {
+        get => _classroomCardStyles;
+        set => _classroomCardStyles = value ?? new();
+    }
+
+    private System.Collections.Generic.Dictionary<string, WorkbenchCardStyle> _classroomCardStyles = new();
+
+    /// <summary>
+    /// 教室机工作台自己的卡片摆放。和教师机的 <see cref="WorkspaceCardOrder"/> 分开存：
+    /// 教室机多了「作业公示 / 缺交名单」两张卡、少了个人卡片，共用一份摆法会互相拆台。
+    /// </summary>
+    public string ClassroomCardOrder { get; set; } = "";
+
+    /// <summary>
+    /// 教师机工作台的卡片列数，默认 3 列（1–4，坏值由 <see cref="WorkspaceModuleKeys.NormalizeColumnCount"/> 收敛）。
+    /// </summary>
+    public int WorkspaceColumnCount { get; set; } = 3;
+
+    /// <summary>
+    /// 教室机班级工作台的卡片列数，默认 <b>2 列</b>：大屏上两列能把字放大到后排看得清，
+    /// 三列会把每张卡压窄、正文只能缩回去。1–4 可选，只在本机生效。
+    /// </summary>
+    public int ClassroomColumnCount { get; set; } = 2;
+
+    /// <summary>
+    /// 教师机各列宽度比例，逗号分隔，列数与 <see cref="WorkspaceColumnCount"/> 一致。
+    /// <para>★ 空串 = 用该列数的默认比例。旧版只存过三列的 <see cref="WorkspaceColARatio"/> /
+    /// <see cref="WorkspaceColCRatio"/>，读取时作为兼容回退。</para>
+    /// </summary>
+    public string WorkspaceColRatios { get; set; } = "";
+
+    /// <summary>教室机各列宽度比例，格式同 <see cref="WorkspaceColRatios"/>；空串 = 等分。</summary>
+    public string ClassroomColRatios { get; set; } = "";
+
+    /// <summary>
+    /// 教室机工作台课程卡显示范围：all = 整天；focus = 正在上 + 接下来两节（最多三节）。
+    /// <para>坏值由 <see cref="WorkspaceModuleKeys.NormalizeLessonScope"/> 收敛到 all。</para>
+    /// </summary>
+    public string ClassroomLessonScope { get; set; } = WorkspaceModuleKeys.LessonScopeAll;
+
     /// <summary>工作台预设档位。坏值一律回退 standard，见 <see cref="WorkspaceModuleKeys.NormalizePreset"/>。</summary>
     public string WorkspacePreset { get; set; } = WorkspaceModuleKeys.PresetStandard;
 
     /// <summary>
-    /// 工作台第一列（需要你处理 / 通知 / 台账）占的宽度比例，默认 1/4；拖左侧分隔条时写入。
-    /// <para>★ 只记比例不记像素：同一台教师机换分辨率 / 缩放后仍然合理。坏值由界面夹到默认值。</para>
-    /// <para>★ 第二列 = 1 − A − C，所以只存两侧：存三个独立值迟早出现「加起来不等于 1」的脏数据。</para>
+    /// 【旧字段】v1.0.35 以前只存三列的左右比例，默认 1/4；现在由 <see cref="WorkspaceColRatios"/> 取代，
+    /// 只在旧配置没有新字段时作为三列比例的兼容回退，不再写入。
     /// </summary>
     public double WorkspaceColARatio { get; set; } = 0.25;
 
-    /// <summary>工作台第三列（倒计时 / 今日我的课）占的宽度比例，默认 1/4；拖右侧分隔条时写入。</summary>
+    /// <summary>【旧字段】v1.0.35 以前三列中最后一列的比例，见 <see cref="WorkspaceColARatio"/>。</summary>
     public double WorkspaceColCRatio { get; set; } = 0.25;
 
     /// <summary>
@@ -896,6 +1059,67 @@ public static class WorkspaceModuleKeys
     public static readonly string[] Optional = { Countdown, Duty, Notice, Ledger, Agenda, Resources, Admin };
     public static readonly string[] All =
         { Schedule, Todo, Classes, Countdown, Duty, Notice, Ledger, Agenda, Resources, Admin };
+
+    /// <summary>教室机底部常用软件快捷栏（复用悬浮课表同一份 QuickLaunchers 配置）。</summary>
+    public const string QuickLaunch = "quicklaunch";
+
+    /// <summary>
+    /// 教室机「作业公示」独立卡。★ 不和教师机的「我的任教班」共用键：
+    /// 教师卡是按班汇总，教室机只有本班，拆成两张卡后后排学生一眼就能分清作业和缺交。
+    /// </summary>
+    public const string ClassroomHomework = "classhw";
+
+    /// <summary>教室机「缺交名单」独立卡。</summary>
+    public const string ClassroomMissing = "classmiss";
+
+    /// <summary>
+    /// 教室机工作台可选的卡片：本班展示用，不含个人日程 / 资料 / 待办 / 管理员卡。
+    /// <para>★ 作业公示与缺交名单是两张独立卡（<see cref="ClassroomHomework"/> / <see cref="ClassroomMissing"/>），
+    /// 不再使用教师机的「我的任教班」（Classes）。</para>
+    /// </summary>
+    public static readonly string[] ClassroomAll =
+        { Schedule, ClassroomHomework, ClassroomMissing, Duty, Countdown, Notice, Ledger, QuickLaunch };
+
+    /// <summary>教室机课程卡：整天 / 只看正在上和接下来两节。</summary>
+    public const string LessonScopeAll = "all";
+    public const string LessonScopeFocus = "focus";
+    public static string NormalizeLessonScope(string? scope)
+        => string.Equals(scope, LessonScopeFocus, System.StringComparison.OrdinalIgnoreCase)
+            ? LessonScopeFocus : LessonScopeAll;
+
+    /// <summary>工作台卡片列数下限 / 上限。</summary>
+    public const int MinColumnCount = 1;
+    public const int MaxColumnCount = 4;
+
+    /// <summary>
+    /// 列数收敛到 1–4；<paramref name="fallback"/> 用于 0 / 负数 / 手改配置这种坏值。
+    /// <para>★ 教师机默认 3、教室机默认 2，由调用方把自己的默认值传进来。</para>
+    /// </summary>
+    public static int NormalizeColumnCount(int cols, int fallback)
+        => cols < MinColumnCount || cols > MaxColumnCount ? fallback : cols;
+
+    /// <summary>教室机默认全开；核心（课表 / 作业公示 / 缺交名单 / 值日）强制为真。</summary>
+    public static System.Collections.Generic.Dictionary<string, bool> ClassroomPreset()
+    {
+        var d = new System.Collections.Generic.Dictionary<string, bool>();
+        foreach (var k in ClassroomAll) d[k] = true;
+        return d;
+    }
+
+    public static System.Collections.Generic.Dictionary<string, bool> NormalizeClassroom(
+        System.Collections.Generic.Dictionary<string, bool>? custom)
+    {
+        var d = ClassroomPreset();
+        if (custom != null)
+            foreach (var k in ClassroomAll)
+                if (custom.TryGetValue(k, out bool v)) d[k] = v;
+        // 漏看会造成教学事故的四件永远开：课表、作业公示、缺交名单、值日
+        d[Schedule] = true;
+        d[ClassroomHomework] = true;
+        d[ClassroomMissing] = true;
+        d[Duty] = true;
+        return d;
+    }
 
     public static string NormalizePreset(string? preset)
         => string.Equals(preset, PresetCompact, StringComparison.OrdinalIgnoreCase) ? PresetCompact

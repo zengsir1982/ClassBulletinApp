@@ -51,7 +51,31 @@ public class DutyBoard
     /// <summary>是否高亮今天是星期几那一条（一眼看到今天谁值日）。</summary>
     public bool HighlightToday { get; set; } = true;
 
+    /// <summary>
+    /// 只显示今天那一份值日名单（便签与桌面背景同时生效）。
+    /// <para>★ 「今天」的判据只有 <see cref="ScheduleCore.Services.WorkspaceCards.IsTodayDuty"/> 一处：
+    /// 空 / 「每天」都算今天，与教室机快照里的「星期」字段完全同一套口径。</para>
+    /// </summary>
+    public bool OnlyToday { get; set; }
+
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
+
+    /// <summary>
+    /// 便签 / 桌面背景上真正显示的标题：用户填了就用用户的；
+    /// 留空时按模式给默认值（只看今天 =「今天值日」，看整周 =「值日生名单」）。
+    /// </summary>
+    public string DisplayTitle()
+    {
+        string t = (Title ?? "").Trim();
+        if (t.Length > 0) return t;
+        return OnlyToday ? TodayDutyTitle : AllDutyTitle;
+    }
+
+    /// <summary>整周名单的默认标题。</summary>
+    public const string AllDutyTitle = "值日生名单";
+
+    /// <summary>只看今天时的默认标题。</summary>
+    public const string TodayDutyTitle = "今天值日";
 
     /// <summary>
     /// 按「周一…周日」排序，「每天」排在最前。

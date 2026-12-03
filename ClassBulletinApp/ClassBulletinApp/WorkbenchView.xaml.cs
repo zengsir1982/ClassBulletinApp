@@ -19,8 +19,14 @@ namespace ClassBulletinApp;
 /// <summary>工作台三列的宽度比例（A = 第一列，C = 第三列；中间那列 = 1 − A − C）。</summary>
 public sealed class WorkbenchColumns
 {
-    public double A { get; set; } = 0.25;
-    public double C { get; set; } = 0.25;
+    /// <summary>每列占的星号比例，长度 = 当前列数。空 = 用该列数的默认比例。</summary>
+    public double[] Ratios { get; set; } = System.Array.Empty<double>();
+
+    /// <summary>兼容旧调用：三列时的第一列比例。</summary>
+    public double A => Ratios.Length > 0 ? Ratios[0] : 0.25;
+
+    /// <summary>兼容旧调用：三列时的最后一列比例。</summary>
+    public double C => Ratios.Length > 0 ? Ratios[^1] : 0.25;
 }
 
 /// <summary>工作台一屏要显示的全部内容。由 MainWindow 按既有口径算好后交进来。</summary>
@@ -31,6 +37,12 @@ public sealed class WorkbenchModel
     public int LessonCount { get; set; }
     public int ChangedCount { get; set; }
 
+    /// <summary>教室机课程卡显示范围：all = 整天；focus = 正在上 + 接下来两节。</summary>
+    public string LessonScope { get; set; } = WorkspaceModuleKeys.LessonScopeAll;
+
+    /// <summary>范围切换的说明 / 兜底提示（例如作息没配时间时显示整天）。</summary>
+    public string LessonScopeNote { get; set; } = "";
+
     public string TodoValue { get; set; } = "";
     public string TodoDetail { get; set; } = "";
     public bool TodoUrgent { get; set; }
@@ -39,6 +51,20 @@ public sealed class WorkbenchModel
     public List<WorkspaceCards.ClassBoardLine> ClassWorkRows { get; set; } = new();
     public string ClassesMeta { get; set; } = "";
     public string ClassesNote { get; set; } = "";
+
+    /// <summary>教室机「作业公示」独立卡：一行一条作业。</summary>
+    public List<WorkspaceCards.ClassBoardLine> HomeworkRows { get; set; } = new();
+    public string HomeworkMeta { get; set; } = "";
+
+    /// <summary>教室机「缺交名单」独立卡：一行一科缺交。</summary>
+    public List<WorkspaceCards.ClassBoardLine> MissingRows { get; set; } = new();
+    public string MissingMeta { get; set; } = "";
+
+    /// <summary>卡片正文的默认格式（精确磅值）；null = 教师机 12.5 / 教室机 20 号（r232）。</summary>
+    public WorkbenchTextStyle? CardTextStyle { get; set; }
+
+    /// <summary>逐张卡片的样式覆盖；没有键的卡跟随 <see cref="CardTextStyle"/>。</summary>
+    public Dictionary<string, WorkbenchCardStyle>? CardStyles { get; set; }
 
     /// <summary>今日值日：一行一个班，只列今天有值日的班。</summary>
     public List<WorkspaceCards.ClassBoardLine> DutyRows { get; set; } = new();
@@ -64,11 +90,20 @@ public sealed class WorkbenchModel
     public IReadOnlyDictionary<string, bool> Modules { get; set; } =
         new Dictionary<string, bool>(StringComparer.Ordinal);
 
-    /// <summary>三列宽度比例，默认 1 : 2 : 1。</summary>
+    /// <summary>各列宽度比例；长度应与 <see cref="ColumnCount"/> 一致，空 = 用默认比例。</summary>
     public WorkbenchColumns Columns { get; set; } = new();
 
-    /// <summary>卡片摆放（三列用 | 分隔，列内用 , 分隔模块键）。空串 = 默认布局。</summary>
+    /// <summary>卡片列数（1–4）。教师机默认 3、教室机默认 2，由 MainWindow 按本机设置传进来。</summary>
+    public int ColumnCount { get; set; } = 3;
+
+    /// <summary>卡片摆放（列间用 | 分隔，列内用 , 分隔模块键）。空串 = 该列数的默认布局。</summary>
     public string CardOrder { get; set; } = "";
+
+    /// <summary>教室机班级工作台模式：改卡名与动作口径，并在底部显示常用软件快捷栏。</summary>
+    public bool ClassroomMode { get; set; }
+
+    /// <summary>教室机底部快捷方式（与悬浮课表共用 QuickLaunchers 配置）。</summary>
+    public List<QuickLaunchItem> QuickLaunch { get; set; } = new();
 }
 
 /// <summary>
@@ -77,17 +112,22 @@ public sealed class WorkbenchModel
 /// </summary>
 public partial class WorkbenchView : UserControl
 {
+    /// <summary>当前渲染的是教室机班级工作台还是教师个人工作台。</summary>
+    public bool ClassroomMode { get; private set; }
+
     /// <summary>
     /// ★ 工作台真正有卡片的模块键。设置里出现的每一个可选模块都必须在这里有一张卡，
     /// 否则老师勾了开关却什么也不显示（v1.0.31 的「值日与倒计时」就是这个毛病）。
     /// 诊断 r197 会把 <see cref="WorkspaceModuleKeys.Optional"/> 与它逐项对齐。
+    /// <para>★ 后两项是教室机专用的「作业公示 / 缺交名单」：教师机不显示，但卡片要参与拖放与布局归一。</para>
     /// </summary>
     public static readonly string[] Supported =
     {
         WorkspaceModuleKeys.Schedule, WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Classes,
         WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Duty,
         WorkspaceModuleKeys.Notice, WorkspaceModuleKeys.Ledger,
-        WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources, WorkspaceModuleKeys.Admin
+        WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources, WorkspaceModuleKeys.Admin,
+        WorkspaceModuleKeys.ClassroomHomework, WorkspaceModuleKeys.ClassroomMissing
     };
 
     public event EventHandler<string>? ActionRequested;
@@ -98,14 +138,49 @@ public partial class WorkbenchView : UserControl
     /// <summary>拖动卡片换位置后：把新的摆放交出去记在本机设置里。</summary>
     public event EventHandler<string>? CardLayoutChanged;
 
-    /// <summary>默认摆放：第一列要处理的、第二列班级和自己、第三列按时看的。</summary>
-    public static string DefaultLayout =>
-        string.Join("|",
-            string.Join(",", WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Notice,
-                              WorkspaceModuleKeys.Ledger, WorkspaceModuleKeys.Admin),
-            string.Join(",", WorkspaceModuleKeys.Classes, WorkspaceModuleKeys.Duty,
-                              WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources),
-            string.Join(",", WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Schedule));
+    /// <summary>默认摆放（3 列、教师机）：第一列要处理的、第二列班级和自己、第三列按时看的。</summary>
+    public static string DefaultLayout => DefaultLayoutFor(3, false);
+
+    /// <summary>
+    /// 某个列数的默认摆放。
+    /// <para>★ 2 列是教室机大屏的默认档：左边放本班作业 / 缺交 / 值日（学生最常看的），
+    /// 右边放课表 / 倒计时 / 通知 / 台账。3 列沿用教师机原布局。</para>
+    /// <para>列数变化时不会走这里 —— 用户选了「按顺序平铺后平均分列」，
+    /// 这里只在<b>首次</b>进入某个列数（本机还没有摆放存档）时用。</para>
+    /// </summary>
+    public static string DefaultLayoutFor(int cols, bool classroom)
+    {
+        cols = WorkspaceModuleKeys.NormalizeColumnCount(cols, classroom ? 2 : 3);
+        var t = WorkspaceModuleKeys.Todo;
+        var n = WorkspaceModuleKeys.Notice;
+        var l = WorkspaceModuleKeys.Ledger;
+        var a = WorkspaceModuleKeys.Admin;
+        var c = WorkspaceModuleKeys.Classes;
+        var h = WorkspaceModuleKeys.ClassroomHomework;
+        var m = WorkspaceModuleKeys.ClassroomMissing;
+        var d = WorkspaceModuleKeys.Duty;
+        var ag = WorkspaceModuleKeys.Agenda;
+        var r = WorkspaceModuleKeys.Resources;
+        var cd = WorkspaceModuleKeys.Countdown;
+        var sc = WorkspaceModuleKeys.Schedule;
+
+        string[][] grid = classroom
+            ? cols switch
+            {
+                1 => new[] { new[] { h, m, d, sc, cd, n, l } },
+                2 => new[] { new[] { h, m, d }, new[] { sc, cd, n, l } },
+                4 => new[] { new[] { h, m }, new[] { d, n }, new[] { sc, cd }, new[] { l } },
+                _ => new[] { new[] { n, l }, new[] { h, m, d }, new[] { cd, sc } }
+            }
+            : cols switch
+            {
+                1 => new[] { new[] { t, n, l, a, c, d, ag, r, cd, sc } },
+                2 => new[] { new[] { t, n, l, a }, new[] { c, d, ag, r, cd, sc } },
+                4 => new[] { new[] { t, n }, new[] { l, a }, new[] { c, d, ag, r }, new[] { cd, sc } },
+                _ => new[] { new[] { t, n, l, a }, new[] { h, m, c, d, ag, r }, new[] { cd, sc } }
+            };
+        return string.Join("|", grid.Select(col => string.Join(",", col)));
+    }
 
     /// <summary>拖放用的数据格式（只在进程内用，不落盘）。</summary>
     const string CardFormat = "ClassBulletin.WorkbenchCard";
@@ -113,6 +188,10 @@ public partial class WorkbenchView : UserControl
     public WorkbenchView()
     {
         InitializeComponent();
+        // 教室机正文颜色/粗细的默认值：跟随主题，未设置时不改变现有外观
+        Resources["WbContentBrush"] = TryBrush("BodyBrush", System.Windows.Media.Brushes.Black);
+        Resources["WbStrongBrush"] = TryBrush("InkBrush", System.Windows.Media.Brushes.Black);
+        Resources["WbContentWeight"] = FontWeights.Normal;
         InitCards();
     }
 
@@ -139,14 +218,22 @@ public partial class WorkbenchView : UserControl
     public void Render(WorkbenchModel m)
     {
         TxtLessonMeta.Text = m.LessonMeta;
+        string scope = WorkspaceModuleKeys.NormalizeLessonScope(m.LessonScope);
+        BtnLessonScope.Content = scope == WorkspaceModuleKeys.LessonScopeFocus ? "看整天" : "只看当前";
         TimelineItems.ItemsSource = m.Timeline;
         TimelineItems.Visibility = m.Timeline.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        TxtLessonEmpty.Text = scope == WorkspaceModuleKeys.LessonScopeFocus && m.LessonCount > 0
+            ? "当前没有正在上或接下来的课。"
+            : "今天没有课。";
         TxtLessonEmpty.Visibility = m.Timeline.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         // 第三列只有四分之一宽：这行字一长就断成两行，看着比不写还乱。
         // 整周安排顶部就有「周课程表」按钮，不用在卡里再叮嘱一遍。
-        TxtLessonFoot.Text = m.LessonCount == 0
+        string foot = m.LessonCount == 0
             ? "今天没有我的课。"
             : "共 " + m.LessonCount + " 节" + (m.ChangedCount > 0 ? " · 调代 " + m.ChangedCount + " 处" : "");
+        if (scope == WorkspaceModuleKeys.LessonScopeFocus) foot += " · 当前 " + m.Timeline.Count + " 节";
+        if (!string.IsNullOrWhiteSpace(m.LessonScopeNote)) foot += " · " + m.LessonScopeNote;
+        TxtLessonFoot.Text = foot;
 
         TxtTodoValue.Text = m.TodoValue;
         TxtTodoDetail.Text = m.TodoDetail;
@@ -159,6 +246,10 @@ public partial class WorkbenchView : UserControl
         TxtClassesNote.Text = m.ClassesNote;
         TxtClassesNote.Visibility = string.IsNullOrWhiteSpace(m.ClassesNote) ? Visibility.Collapsed : Visibility.Visible;
         SetClassWork(m.ClassWorkRows, m.ClassesMeta, m.ClassesNote);
+        SetClassroomList(HomeworkItems, TxtHomeworkEmpty, TxtHomeworkMeta, m.HomeworkRows, m.HomeworkMeta,
+            "本班今天还没有作业公示。");
+        SetClassroomList(MissingItems, TxtMissingEmpty, TxtMissingMeta, m.MissingRows, m.MissingMeta,
+            "本班今天没有缺交记录。");
 
         SetDuty(m.DutyRows, m.DutyMeta);
 
@@ -187,9 +278,266 @@ public partial class WorkbenchView : UserControl
         TxtResourceEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ResourceItems.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
+        ApplyClassroomChrome(m);
         ApplyModules(m.Modules);
+        SetColumnCount(m.ColumnCount, m.CardOrder);
         ApplyColumns(m.Columns ?? new WorkbenchColumns());
-        ApplyCardOrder(m.CardOrder);
+    }
+
+    /// <summary>
+    /// 教室机与教师机共用一套卡片和拖动布局，只把「谁的工作台」这层文案 / 动作换掉。
+    /// ★ 两套文案都要显式写：同一个控件在切账号时会从教室模式切回教师模式。
+    /// </summary>
+    private void ApplyClassroomChrome(WorkbenchModel m)
+    {
+        ClassroomMode = m.ClassroomMode;
+        ApplyWorkbenchDisplay(m.ClassroomMode, m.CardTextStyle);
+        ApplyCardStyles(m.CardStyles, m.CardTextStyle);
+        // 教室机行允许换行，后排看到完整内容；教师机仍是一行摘要 + 悬停
+        HomeworkItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
+        MissingItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
+        DutyItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
+        NoticeItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomTextRowTemplate"] : (DataTemplate)Resources["WorkbenchRowTemplate"];
+        // 大屏上「本班今日课程」+ 数量 + 切换按钮挤不进一行：数量已经写在卡片底部，这里让位
+        TxtLessonMeta.Visibility = m.ClassroomMode ? Visibility.Collapsed : Visibility.Visible;
+        if (m.ClassroomMode)
+        {
+            TxtCardClassesTitle.Text = "本班作业公示 / 缺交名单";
+            TxtCardScheduleTitle.Text = "本班今日课程";
+            BtnLessonScope.Visibility = Visibility.Visible;
+            TxtClassesEmpty.Text = "本班还没有作业公示或缺交名单。";
+            TxtHomeworkEmpty.Text = "本班今天还没有作业公示。";
+            TxtMissingEmpty.Text = "本班今天没有缺交记录。";
+            BtnClassSnapshot.Visibility = Visibility.Collapsed;
+            BtnClassManage.Visibility = Visibility.Collapsed;
+            BtnPublishAction.Visibility = Visibility.Collapsed;
+            // 作业公示 / 缺交名单：教室机就是板书唯一写者，两张卡各给一个编辑入口
+            BtnHomeworkEdit.Visibility = Visibility.Visible;
+            BtnMissingEdit.Visibility = Visibility.Visible;
+            BtnDutyAction.Content = "编辑值日 ›";
+            BtnDutyAction.Tag = "dutylocal";
+            BtnDutyAction.ToolTip = "打开本机值日便签编辑窗，改的就是本班今天的安排";
+            QuickItems.ItemsSource = m.QuickLaunch ?? new List<QuickLaunchItem>();
+            QuickBar.Visibility = (m.Modules?.TryGetValue(WorkspaceModuleKeys.QuickLaunch, out bool qlOn) == true && qlOn)
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            TxtCardClassesTitle.Text = "我的任教班";
+            TxtCardScheduleTitle.Text = "今日我的课";
+            BtnLessonScope.Visibility = Visibility.Collapsed;
+            TxtClassesEmpty.Text = "还没有任教班级，在「信息管理 → 任教班级」里加。";
+            TxtHomeworkEmpty.Text = "本班今天还没有作业公示。";
+            TxtMissingEmpty.Text = "本班今天没有缺交记录。";
+            BtnClassSnapshot.Visibility = Visibility.Visible;
+            BtnClassManage.Visibility = Visibility.Visible;
+            BtnPublishAction.Visibility = Visibility.Visible;
+            // 两张教室机专用卡在教师机上是隐藏的，编辑按钮跟着收起来
+            BtnHomeworkEdit.Visibility = Visibility.Collapsed;
+            BtnMissingEdit.Visibility = Visibility.Collapsed;
+            BtnDutyAction.Content = "安排值日 ›";
+            BtnDutyAction.Tag = "duty";
+            BtnDutyAction.ToolTip = "直接打开发布值日安排的窗口，发给上面选中的班（没选就发班主任班）";
+            QuickBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>当前生效的「卡片正文」磅值（诊断 / 预览用）。</summary>
+    internal double DiagBodyFontSize => (double)Resources["WbRowSize"];
+
+    internal double DiagLinkFontSize => (double)Resources["WbLinkSize"];
+    internal double DiagActionFontSize => (double)Resources["WbActionFontSize"];
+    internal double DiagActionPadTop => ((Thickness)Resources["WbActionPadding"]).Top;
+
+    /// <summary>某张卡自己覆盖的正文磅值（没覆盖返回 0）。</summary>
+    internal double DiagCardFontSize(string key)
+        => _cards.TryGetValue(key, out var card) && card.Resources.Contains("WbRowSize")
+            ? (double)card.Resources["WbRowSize"] : 0;
+
+    /// <summary>某张卡当前解析到的背景色（用于验「底色」是否真的落到卡上）。</summary>
+    internal string DiagCardBackground(string key)
+        => _cards.TryGetValue(key, out var card) && card.Background is System.Windows.Media.SolidColorBrush b
+            ? b.Color.ToString() : "";
+
+    /// <summary>
+    /// 工作台文字 / 尺寸：按「卡片正文」磅值换算倍率，卡片标题、行距跟着放大。
+    /// <para>★ 按钮只按<b>一半</b>的幅度放大并封顶：正文 42 号时按钮若也跟到 40 号，
+    /// 一屏全是按钮、内容反而被挤掉，后排看到的是按钮不是作业。</para>
+    /// <para>★ 教师机也走这里（默认 12.5 号 = 倍率 1），切账号不会把大屏尺寸带到教师工作台。</para>
+    /// </summary>
+    private void ApplyWorkbenchDisplay(bool classroom, WorkbenchTextStyle? style)
+    {
+        // 基准 = 教师工作台正文 12.5 号；教室机默认 20 号就是 1.6 倍
+        // ★ r231：下限原来写死 10 号，教师机（默认 12.5）怎么调都停在第 10 号 ——
+        //   「卡片格式」里滑杆能拖到 5、这里又被夹回 10，看起来就是「教师机调不小、教室机行」。
+        //   教室机之所以看着正常，是因为逐卡覆盖抄的是 ApplyCardStyles 那条路（那边一直夹 MinSize）。
+        const double baseBody = 12.5;
+        double body = Math.Clamp(style?.ResolveSize(classroom ? 20 : baseBody)
+                                 ?? (classroom ? 20 : baseBody), WorkbenchTextStyle.MinSize, 96);
+        double k = body / baseBody;
+        // 按钮：放大时半速、封顶（WbLinkSize ≤ 18、WbActionFontSize ≤ 20）；
+        // r231 缩小时按原比例一起缩 —— 半速只对「放大」有意义，若缩小也半速，
+        // 正文 5 号时按钮还是 8.4 号，按钮反而比内容抢眼。
+        double kb = k < 1 ? k : 1 + (k - 1) * 0.5;
+        // 内边距：跟着放大，但倍率封顶 2.4 —— 96 号字配 107 像素的内边距，一张卡只能放一行
+        double kp = Math.Min(k, 2.4);
+
+        Resources["WbTitleSize"] = Math.Min(12 * k, body * 0.95);
+        Resources["WbMetaSize"] = Math.Min(12 * k, body * 0.95);
+        Resources["WbLinkSize"] = Math.Min(12 * kb, 18);
+        Resources["WbActionFontSize"] = Math.Min(13 * kb, 20);
+        Resources["WbRowSize"] = body;
+        Resources["WbBodySize"] = Math.Min(13 * k, body * 1.1);
+        Resources["WbStrongSize"] = Math.Min(14 * k, body * 1.2);
+        // r231：小字的下限从 9 降到 6 —— 正文真调到 5 号时，提示字号别再比正文还大
+        Resources["WbSmallSize"] = Math.Max(6, Math.Min(11 * k, body * 0.85));
+        Resources["WbHintSize"] = Math.Max(6, Math.Min(11.5 * k, body * 0.9));
+        Resources["WbTodoSize"] = Math.Min(20 * k, body * 1.8);
+        Resources["WbCountdownNameSize"] = Math.Min(17 * k, body * 1.4);
+        // 天数再大也得给左边的事件名留位置：封顶 72 号，否则右列只剩一个数字
+        Resources["WbCountdownNumberSize"] = Math.Min(38 * k, 72);
+        Resources["WbCountdownUnitSize"] = Math.Min(13 * k, body * 1.1);
+
+        Resources["WbCardPadding"] = new Thickness(14 * kp, 11 * kp, 14 * kp, 11 * kp);
+        Resources["WbCardPaddingSchedule"] = new Thickness(14 * kp, 12 * kp, 14 * kp, 12 * kp);
+        // 教室机按钮压到「半速 + 封顶」：字号 17–19、内边距 15×9 左右，比正文小一圈
+        Resources["WbLinkPadding"] = classroom
+            ? new Thickness(Math.Min(4 * kb, 6), Math.Min(2 * kb, 3), Math.Min(4 * kb, 6), Math.Min(2 * kb, 3))
+            : new Thickness(4, 0, 4, 0);
+        Resources["WbActionPadding"] = classroom
+            ? new Thickness(12 * kb, Math.Min(8 * kb, 10), 12 * kb, Math.Min(8 * kb, 10))
+            : new Thickness(12, 8, 12, 8);
+        Resources["WbQuickPadding"] = classroom
+            ? new Thickness(Math.Min(12 * kb, 15), Math.Min(5 * kb, 7), Math.Min(12 * kb, 15), Math.Min(5 * kb, 7))
+            : new Thickness(12, 5, 12, 5);
+        Resources["WbRowMargin"] = new Thickness(0, 0, 0, 5 * kp);
+        Resources["WbLessonPadding"] = new Thickness(9 * kp, 8 * kp, 9 * kp, 8 * kp);
+        Resources["WbLessonMargin"] = new Thickness(0, 0, 0, 7 * kp);
+
+        // 正文颜色 / 粗细：教师机现在也能设（默认跟随主题，不改现有外观）
+        System.Windows.Media.Brush brush = TryBrush("BodyBrush", System.Windows.Media.Brushes.Black);
+        System.Windows.Media.Brush strongBrush = TryBrush("InkBrush", System.Windows.Media.Brushes.Black);
+        if (!string.IsNullOrWhiteSpace(style?.Color) && TryColor(style!.Color, out var custom))
+        {
+            brush = custom;
+            strongBrush = custom;
+        }
+        Resources["WbContentBrush"] = brush;
+        Resources["WbStrongBrush"] = strongBrush;
+        Resources["WbContentWeight"] = style?.Bold == true ? FontWeights.Bold : FontWeights.Normal;
+    }
+
+    /// <summary>
+    /// 逐张卡片的覆盖：把字号 / 颜色写进这张卡自己的 <c>Resources</c>，
+    /// 卡里的 DynamicResource 会就近解析到它，别的卡完全不受影响。
+    /// <para>★ 每次渲染先清干净再写：卡片从「自定义」改回「跟随默认」时，
+    /// 残留的局部资源会让它继续显示旧字号，怎么改都没反应。</para>
+    /// </summary>
+    private void ApplyCardStyles(Dictionary<string, WorkbenchCardStyle>? styles, WorkbenchTextStyle? global = null)
+    {
+        foreach (var kv in _cards)
+        {
+            var card = kv.Value;
+            foreach (string key in CardFontKeys) card.Resources.Remove(key);
+            foreach (string key in CardBrushKeys) card.Resources.Remove(key);
+            card.Resources.Remove("WbContentWeight");
+            card.Resources.Remove("WarnTextBrush");
+            card.Resources.Remove("WarnSubTextBrush");
+            card.Resources.Remove("DangerBrush");
+
+            // 底色优先级：这张卡自己设的 > 「全部卡片（默认）」设的 > 倒计时琥珀底 > 主题
+            // r230：原来只有单卡能设底色，改一次要逐张点；现在默认也能设，单卡仍可覆盖。
+            WorkbenchCardStyle? s = null;
+            styles?.TryGetValue(kv.Key, out s);
+
+            string wantBg = s != null && !string.IsNullOrWhiteSpace(s.Background)
+                ? s.Background
+                : global?.Background ?? "";
+
+            if (!string.IsNullOrWhiteSpace(wantBg) && TryColor(wantBg, out var bgBrush))
+                card.Background = bgBrush;
+            else if (kv.Key == WorkspaceModuleKeys.Countdown)
+                card.SetResourceReference(Border.BackgroundProperty, "WarnSoftBrush");
+            else
+                card.ClearValue(Border.BackgroundProperty);
+
+            if (s == null) continue;
+
+            double size = s.Size > 0 ? Math.Clamp(s.Size, WorkbenchTextStyle.MinSize, 96) : 0;
+            if (size > 0)
+            {
+                card.Resources["WbRowSize"] = size;
+                card.Resources["WbBodySize"] = Math.Min(size * 1.05, size + 3);
+                card.Resources["WbStrongSize"] = Math.Min(size * 1.12, size + 5);
+                // r231：小字下限从 9/8/10 统一降到 6/6/7，否则正文调到 5 号时提示和按钮反而更大
+                card.Resources["WbTitleSize"] = Math.Max(6, size * 0.95);
+                card.Resources["WbMetaSize"] = Math.Max(6, size * 0.95);
+                card.Resources["WbSmallSize"] = Math.Max(6, size * 0.85);
+                card.Resources["WbHintSize"] = Math.Max(6, size * 0.9);
+                // 卡内文字链同样只到 18 号：一张卡里按钮比正文更抢眼，就本末倒置了
+                card.Resources["WbLinkSize"] = Math.Min(Math.Max(7, size * 0.9), 18);
+            }
+
+            if (!string.IsNullOrWhiteSpace(s.Color) && TryColor(s.Color, out var ink))
+            {
+                card.Resources["WbContentBrush"] = ink;
+                card.Resources["WbStrongBrush"] = ink;
+                card.Resources["BodyBrush"] = ink;
+                card.Resources["InkBrush"] = ink;
+                card.Resources["MutedBrush"] = ink;
+                card.Resources["HintBrush"] = ink;
+                if (kv.Key == WorkspaceModuleKeys.Countdown)
+                {
+                    card.Resources["WarnTextBrush"] = ink;
+                    card.Resources["WarnSubTextBrush"] = ink;
+                    card.Resources["DangerBrush"] = ink;
+                }
+            }
+
+            card.Resources["WbContentWeight"] = s.Bold ? FontWeights.Bold : FontWeights.Normal;
+
+        }
+    }
+
+    /// <summary>卡片局部要覆盖的动态资源键（字号 8 个 + 文字色 6 个）。</summary>
+    private static readonly string[] CardFontKeys =
+    {
+        "WbRowSize", "WbBodySize", "WbStrongSize", "WbTitleSize",
+        "WbMetaSize", "WbSmallSize", "WbHintSize", "WbLinkSize"
+    };
+
+    private static readonly string[] CardBrushKeys =
+    {
+        "WbContentBrush", "WbStrongBrush", "BodyBrush", "InkBrush", "MutedBrush", "HintBrush"
+    };
+
+    /// <summary>把 #RRGGBB 解析成画刷；坏串返回 false（不能因为存了个坏颜色就让字看不见）。</summary>
+    private static bool TryColor(string? hex, out System.Windows.Media.Brush brush)
+    {
+        brush = System.Windows.Media.Brushes.Black;
+        if (string.IsNullOrWhiteSpace(hex)) return false;
+        try
+        {
+            var c = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
+            brush = new System.Windows.Media.SolidColorBrush(c);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private void QuickLaunch_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not QuickLaunchItem item || string.IsNullOrWhiteSpace(item.Path)) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = item.Path,
+                UseShellExecute = true,
+                WorkingDirectory = item.IsFolder ? item.Path : System.IO.Path.GetDirectoryName(item.Path) ?? ""
+            });
+        }
+        catch (Exception ex) { ActionRequested?.Invoke(this, "status|快捷方式打不开：" + ex.Message); }
     }
 
     /// <summary>
@@ -217,6 +565,18 @@ public partial class WorkbenchView : UserControl
                   ?? list.FirstOrDefault(x => x.HasClass);
         _fallbackClassKey = hit?.ClassKey ?? "";
         ClassWorkList.SelectedItem = hit;
+    }
+
+    /// <summary>教室机两张独立卡（作业公示 / 缺交名单）的通用绑定：空列表时只留一句说明。</summary>
+    private static void SetClassroomList(System.Windows.Controls.ListBox list, TextBlock empty, TextBlock meta,
+        List<WorkspaceCards.ClassBoardLine>? rows, string? metaText, string emptyText)
+    {
+        var data = rows ?? new List<WorkspaceCards.ClassBoardLine>();
+        list.ItemsSource = data;
+        list.Visibility = data.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        empty.Text = emptyText;
+        empty.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (metaText != null) meta.Text = metaText;
     }
 
     /// <summary>今日值日的行。刷新时保住选中项：老师刚选中一个班准备安排值日，一刷新指针不能跑。</summary>
@@ -253,6 +613,8 @@ public partial class WorkbenchView : UserControl
             [WorkspaceModuleKeys.Schedule] = CardSchedule,
             [WorkspaceModuleKeys.Todo] = CardTodo,
             [WorkspaceModuleKeys.Classes] = CardClasses,
+            [WorkspaceModuleKeys.ClassroomHomework] = CardHomework,
+            [WorkspaceModuleKeys.ClassroomMissing] = CardMissing,
             [WorkspaceModuleKeys.Countdown] = CardCountdown,
             [WorkspaceModuleKeys.Duty] = CardDuty,
             [WorkspaceModuleKeys.Notice] = CardNotice,
@@ -284,18 +646,18 @@ public partial class WorkbenchView : UserControl
     private void UpdateColumnFlags()
     {
         static bool AnyOn(Panel p) => p.Children.OfType<Border>().Any(b => b.Visibility == Visibility.Visible);
-        _colAOn = AnyOn(ColAPanel);
-        _colBOn = AnyOn(ColBPanel);
-        _colCOn = AnyOn(ColCPanel);
+        for (int i = 0; i < _panels.Length; i++)
+            _colOn[i] = i < _columnCount && AnyOn(_panels[i]);
 
-        // 只有相邻两列都在，中间的拖动条才有意义；中间列整列关掉时也不留能拖空白的缝
-        SplitterA.Visibility = _colAOn && _colBOn ? Visibility.Visible : Visibility.Collapsed;
-        SplitterC.Visibility = _colCOn && _colBOn ? Visibility.Visible : Visibility.Collapsed;
+        // 只有相邻两列都在、并且这一对都在当前列数内，中间的拖动条才有意义
+        for (int i = 0; i < _splitters.Length; i++)
+            _splitters[i].Visibility = i + 1 < _columnCount && _colOn[i] && _colOn[i + 1]
+                ? Visibility.Visible : Visibility.Collapsed;
         ApplyColumns(_columns);
     }
 
     private bool _hasCountdown;
-    private bool _colAOn = true, _colBOn = true, _colCOn = true;
+    private readonly bool[] _colOn = { true, true, true, true };
 
     // ---------------- 卡片拖动换位置 ----------------
     // 为什么用 OLE 拖放（DragDrop.DoDragDrop）而不是自己跟鼠标画影子：
@@ -303,12 +665,22 @@ public partial class WorkbenchView : UserControl
     // 松手前还能用系统光标表示「这里能放」。插入位置的提示用 Adorner 画一条线，
     // 不插占位控件 —— 插占位会让整列卡片在拖动过程中来回跳。
 
-    /// <summary>模块键 → 卡片。★ 卡片能在三列之间搬家，所在地只能现查，不能按模块键写死。</summary>
+    /// <summary>模块键 → 卡片。★ 卡片能在各列之间搬家，所在地只能现查，不能按模块键写死。</summary>
     private readonly Dictionary<string, Border> _cards = new(StringComparer.Ordinal);
     private readonly Dictionary<Border, string> _keyOf = new();
 
+    /// <summary>四个列面板与三条分隔条（第 4 列默认隐藏，列数 = 4 才出现）。</summary>
+    private Panel[] _panels = System.Array.Empty<Panel>();
+    private GridSplitter[] _splitters = System.Array.Empty<GridSplitter>();
+
+    /// <summary>当前列数；0 = 还没按设置铺过列。</summary>
+    private int _columnCount;
+
     private void InitCards()
     {
+        _panels = new Panel[] { ColAPanel, ColBPanel, ColCPanel, ColDPanel };
+        _splitters = new GridSplitter[] { SplitterA, SplitterC, SplitterD };
+
         void Add(string key, Border card)
         {
             _cards[key] = card;
@@ -320,6 +692,8 @@ public partial class WorkbenchView : UserControl
         Add(WorkspaceModuleKeys.Ledger, CardLedger);
         Add(WorkspaceModuleKeys.Admin, CardAdmin);
         Add(WorkspaceModuleKeys.Classes, CardClasses);
+        Add(WorkspaceModuleKeys.ClassroomHomework, CardHomework);
+        Add(WorkspaceModuleKeys.ClassroomMissing, CardMissing);
         Add(WorkspaceModuleKeys.Duty, CardDuty);
         Add(WorkspaceModuleKeys.Agenda, CardAgenda);
         Add(WorkspaceModuleKeys.Resources, CardResources);
@@ -339,7 +713,7 @@ public partial class WorkbenchView : UserControl
         }
 
         // 列的空白处也能接：拖到某列最后一张卡下面 = 放到这一列末尾
-        foreach (var panel in new Panel[] { ColAPanel, ColBPanel, ColCPanel })
+        foreach (var panel in _panels)
         {
             panel.AllowDrop = true;
             panel.DragOver += Panel_DragOver;
@@ -401,7 +775,7 @@ public partial class WorkbenchView : UserControl
         if (_dragCard == null || _dragging) return;
         if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) { EndDrag(); return; }
         var p = e.GetPosition(this);
-        // 手抖 7 像素内算点击（点倒计时卡要能跳便签管理），超过才算拖
+        // 手抖 7 像素内算点击（点倒计时卡要能进倒计时编辑页），超过才算拖
         if (Math.Abs(p.X - _dragStart.X) < 7 && Math.Abs(p.Y - _dragStart.Y) < 7) return;
 
         _dragging = true;
@@ -501,7 +875,7 @@ public partial class WorkbenchView : UserControl
     /// <summary>卡片之间的间距统一由这里给：拖完换到别的列，最后一张不该还顶着 10 像素空白。</summary>
     private void NormalizeCardMargins()
     {
-        foreach (var panel in new Panel[] { ColAPanel, ColBPanel, ColCPanel })
+        foreach (var panel in _panels)
         {
             var cards = panel.Children.OfType<Border>().ToList();
             for (int i = 0; i < cards.Count; i++)
@@ -509,68 +883,97 @@ public partial class WorkbenchView : UserControl
         }
     }
 
-    /// <summary>当前摆放（给设置存档用）。只写认识的卡片，认不出的忽略。</summary>
+    /// <summary>当前摆放（给设置存档用）。只写认识的卡片、只写可见列，认不出的忽略。</summary>
     private string CurrentLayout()
     {
         static string One(Panel p, IReadOnlyDictionary<Border, string> map)
             => string.Join(",", p.Children.OfType<Border>()
                 .Select(b => map.TryGetValue(b, out var k) ? k : "")
                 .Where(k => k.Length > 0));
-        return One(ColAPanel, _keyOf) + "|" + One(ColBPanel, _keyOf) + "|" + One(ColCPanel, _keyOf);
+        return string.Join("|", _panels.Take(_columnCount).Select(p => One(p, _keyOf)));
     }
 
-    /// <summary>这一列的默认成员（配置里没提到的卡片回到这里，升级新增的卡不会消失）。</summary>
-    private static string[] DefaultColumnOf(int col) => col switch
-    {
-        0 => new[] { WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Notice,
-                     WorkspaceModuleKeys.Ledger, WorkspaceModuleKeys.Admin },
-        1 => new[] { WorkspaceModuleKeys.Classes, WorkspaceModuleKeys.Duty,
-                     WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources },
-        _ => new[] { WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Schedule }
-    };
-
     /// <summary>
-    /// 把存档的卡片摆放归一：只留认识的键、重复的丢掉、三列补齐，配置里没提到的卡回到默认列末尾。
-    /// <para>★ 纯函数（不碰界面），诊断 r206 直接断言；界面拿到结果照着重排。
-    /// 之所以这么保守：老配置里少一两张新卡是常态，绝不能因此让卡片凭空消失。</para>
+    /// 把存档的卡片摆放归一：只留认识的键、重复的丢掉、按当前列数补齐，配置里没提到的卡回到默认列末尾。
+    /// <para>★ 纯函数（不碰界面），诊断直接断言；界面拿到结果照着重排。</para>
+    /// <para>★ 存档段数多于列数（例如 3 列改 2 列）时，多出来的段<b>接到最后一列</b>，顺序不丢；
+    /// 少于列数就补空段，再由默认列补齐。所以老配置绝不会让某张卡凭空消失。</para>
     /// </summary>
-    /// <returns>三列各自的键序列（列内用逗号连好，和存档格式一致）。</returns>
-    public static string[] NormalizeLayout(string? layout, IReadOnlyCollection<string>? knownKeys = null)
+    /// <returns>各列的键序列（列内用逗号连好，和存档格式一致），长度 = <paramref name="cols"/>。</returns>
+    public static string[] NormalizeLayout(string? layout, IReadOnlyCollection<string>? knownKeys = null,
+                                           int cols = 3, bool classroom = false)
     {
+        int n = WorkspaceModuleKeys.NormalizeColumnCount(cols, classroom ? 2 : 3);
         var known = new HashSet<string>(knownKeys ?? (IReadOnlyCollection<string>)Supported, StringComparer.Ordinal);
-        string raw = string.IsNullOrWhiteSpace(layout) ? DefaultLayout : layout.Trim();
-        var cols = raw.Split('|');
-        var res = new List<string>[] { new(), new(), new() };
+        string raw = string.IsNullOrWhiteSpace(layout) ? DefaultLayoutFor(n, classroom) : layout.Trim();
+        var segs = raw.Split('|');
+        var res = Enumerable.Range(0, n).Select(_ => new List<string>()).ToArray();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        for (int c = 0; c < 3 && c < cols.Length; c++)
+        for (int c = 0; c < segs.Length; c++)
         {
-            foreach (var part in cols[c].Split(','))
+            // 段数比列数多：全部并进最后一列，保持原来的先后次序
+            int target = Math.Min(c, n - 1);
+            foreach (var part in segs[c].Split(','))
             {
                 string key = part.Trim();
                 if (key.Length == 0 || !known.Contains(key) || !seen.Add(key)) continue;
-                res[c].Add(key);
+                res[target].Add(key);
             }
         }
-        for (int c = 0; c < 3; c++)
+
+        // 缺的卡回它在该模式「三列布局」里的归属列；归属列超出当前列数就放最后一列
+        var baseGrid = DefaultLayoutFor(3, classroom).Split('|');
+        for (int c = 0; c < baseGrid.Length; c++)
         {
-            foreach (var key in DefaultColumnOf(c))
-                if (known.Contains(key) && !seen.Contains(key) && seen.Add(key)) res[c].Add(key);
+            int target = Math.Min(c, n - 1);
+            foreach (var key in baseGrid[c].Split(','))
+            {
+                string k = key.Trim();
+                if (k.Length == 0 || !known.Contains(k) || !seen.Add(k)) continue;
+                res[target].Add(k);
+            }
         }
-        return new[] { string.Join(",", res[0]), string.Join(",", res[1]), string.Join(",", res[2]) };
+        return res.Select(x => string.Join(",", x)).ToArray();
+    }
+
+    /// <summary>把一组卡片按顺序平均切成 <paramref name="cols"/> 列（切换列数时用）。</summary>
+    private string EvenLayout(IReadOnlyList<Border> flat, int cols)
+    {
+        int n = WorkspaceModuleKeys.NormalizeColumnCount(cols, 3);
+        var parts = Enumerable.Range(0, n).Select(_ => new List<string>()).ToArray();
+        int baseCount = flat.Count / n, extra = flat.Count % n, index = 0;
+        for (int c = 0; c < n; c++)
+        {
+            int take = baseCount + (c < extra ? 1 : 0);
+            for (int i = 0; i < take && index < flat.Count; i++, index++)
+                if (_keyOf.TryGetValue(flat[index], out var key)) parts[c].Add(key);
+        }
+        return string.Join("|", parts.Select(p => string.Join(",", p)));
+    }
+
+    /// <summary>当前所有列里的卡片（按列 → 列内顺序平铺），切列数时用它保序。</summary>
+    private List<Border> FlattenCards()
+    {
+        var flat = new List<Border>();
+        foreach (var p in _panels) flat.AddRange(p.Children.OfType<Border>());
+        return flat;
     }
 
     /// <summary>
-    /// 按存档重排卡片。坏配置（乱写的键 / 少一列 / 重复）一律降级：认识的照排，
+    /// 按存档与当前列数重排卡片。坏配置（乱写的键 / 少一列 / 重复）一律降级：认识的照排，
     /// 剩下的回默认列末尾 —— 宁可摆得和上次不一样，也不能让某张卡凭空消失。
     /// </summary>
     private void ApplyCardOrder(string? layout)
     {
-        var want = NormalizeLayout(layout, _cards.Keys.ToList());
-        var panels = new[] { (Panel)ColAPanel, ColBPanel, ColCPanel };
-        var orders = new List<Border>[3];
+        // 诊断 / 独立调用可能还没走过 Render：先按默认列数把列定义铺好，否则 0 列无处放卡
+        if (_columnCount <= 0) RebuildColumnLayout(ClassroomMode ? 2 : 3);
+
+        var want = NormalizeLayout(layout, _cards.Keys.ToList(), _columnCount, ClassroomMode);
+        var panels = _panels;
+        var orders = new List<Border>[_columnCount];
         bool same = true;
-        for (int c = 0; c < 3; c++)
+        for (int c = 0; c < _columnCount; c++)
         {
             orders[c] = want[c].Split(',')
                 .Where(k => k.Length > 0 && _cards.ContainsKey(k))
@@ -580,10 +983,10 @@ public partial class WorkbenchView : UserControl
         // 已经一样就别动：每次刷新都 Clear + Add 会把焦点和列表选中状态一起冲掉
         if (!same)
         {
-            // ★ 必须先把三列全部摘干净再往新列里加：卡片跨列搬家时，
+            // ★ 必须先把所有列（含当前隐藏的）摘干净再往新列里加：卡片跨列搬家时，
             //   直接往目标列 Add 会报「元素已经是另一个元素的子元素」。
             foreach (var panel in panels) panel.Children.Clear();
-            for (int c = 0; c < 3; c++)
+            for (int c = 0; c < _columnCount; c++)
                 foreach (var card in orders[c]) panels[c].Children.Add(card);
         }
         NormalizeCardMargins();
@@ -625,10 +1028,34 @@ public partial class WorkbenchView : UserControl
     internal void DiagMoveCard(string key, int column, int index)
     {
         if (!_cards.TryGetValue(key, out var card)) return;
-        MoveCard(card, column switch { 0 => (Panel)ColAPanel, 1 => ColBPanel, _ => ColCPanel }, index);
+        if (column < 0 || column >= _columnCount) return;
+        MoveCard(card, _panels[column], index);
     }
-    internal int DiagVisibleColumns
-        => (_colAOn ? 1 : 0) + (_colBOn ? 1 : 0) + (_colCOn ? 1 : 0);
+    internal bool DiagQuickBarVisible => QuickBar.Visibility == Visibility.Visible;
+    internal string DiagClassesTitle => TxtCardClassesTitle.Text;
+    internal bool DiagHomeworkVisible => CardHomework.Visibility == Visibility.Visible;
+    internal bool DiagMissingVisible => CardMissing.Visibility == Visibility.Visible;
+    internal bool DiagHomeworkEditVisible => BtnHomeworkEdit.Visibility == Visibility.Visible;
+    internal bool DiagMissingEditVisible => BtnMissingEdit.Visibility == Visibility.Visible;
+    internal int DiagHomeworkCount => HomeworkItems.Items.Count;
+    internal int DiagMissingCount => MissingItems.Items.Count;
+    internal double DiagRowFontSize => (double)Resources["WbRowSize"];
+    internal double DiagCardTitleFontSize => (double)Resources["WbTitleSize"];
+    internal string DiagContentWeight => Resources["WbContentWeight"]?.ToString() ?? "";
+    internal string DiagContentColor
+        => (Resources["WbContentBrush"] as System.Windows.Media.SolidColorBrush)?.Color.ToString() ?? "";
+    internal string DiagLessonScopeButton => BtnLessonScope.Content.ToString() ?? "";
+    internal bool DiagLessonScopeVisible => BtnLessonScope.Visibility == Visibility.Visible;
+
+    internal int DiagVisibleColumns => Enumerable.Range(0, _columnCount).Count(i => _colOn[i]);
+
+    /// <summary>当前生效的列数（1–4）。</summary>
+    internal int DiagColumnCount => _columnCount;
+
+    /// <summary>各列里的卡片键，用 | 分隔（诊断「切列数不丢卡」用）。</summary>
+    internal string DiagCardKeys => string.Join("|", _panels.Take(_columnCount)
+        .Select(p => string.Join(",", p.Children.OfType<Border>()
+            .Select(b => _keyOf.TryGetValue(b, out var k) ? k : "").Where(k => k.Length > 0))));
 
     /// <summary>诊断用：走与真实双击同一条路径，验「双击取到 Id」这件事本身。</summary>
     internal string DiagAgendaDoubleClick(int index)
@@ -657,17 +1084,19 @@ public partial class WorkbenchView : UserControl
         if (lead == null) return;
         TxtCdWhen.Text = lead.WhenText;
         TxtCdName.Text = lead.Name;
+        TxtCdWeek.Text = lead.WeekText;
         TxtCdNumber.Text = lead.Number;
         TxtCdUnit.Text = lead.Unit;
         TxtCdMore.Text = lead.MoreCount > 0 ? "还有 " + lead.MoreCount + " 个" : "";
         // 备注不占版面：卡片上再挤一行就更啰嗦了，鼠标停一下再看
         CardCountdown.ToolTip = lead.NoteTip == null
-            ? "点一下去便签管理改日期"
-            : lead.NoteTip + "\n（点一下去便签管理改日期）";
+            ? "点一下进倒计时编辑页"
+            : lead.NoteTip + "\n（点一下进倒计时编辑页）";
     }
 
+    /// <summary>r234：点倒计时卡直接进倒计时编辑页（原来跳便签管理，还要再找一层入口）。</summary>
     private void Countdown_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
-        => ActionRequested?.Invoke(this, "5");
+        => ActionRequested?.Invoke(this, "countdownedit");
 
     private void ClassWorkList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -675,11 +1104,18 @@ public partial class WorkbenchView : UserControl
             _fallbackClassKey = row.ClassKey;
     }
 
-    /// <summary>双击某一行 = 看这个班教室里现在是什么（和点「教室机当前内容」同一个动作）。</summary>
+    /// <summary>双击某一行 = 看这个班教室里现在是什么（和点「教室机当前内容」同一个动作）。
+    /// ★ r234：班号直接取<b>双击命中的那一行</b>，不再依赖 SelectedItem ——
+    ///   命中行和选中行可能错位（异步刷新重建列表会把选中打回第一个班），
+    ///   「点哪个班都弹出第一个班」就是这么来的。</summary>
     private void ClassWorkList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (SelectedClassKey.Length == 0) return;
-        ActionRequested?.Invoke(this, "snapshot");
+        string ck = DataContextOf(e.OriginalSource as DependencyObject) is WorkspaceCards.ClassBoardLine row
+                    && row.HasClass
+            ? row.ClassKey
+            : SelectedClassKey;
+        if (ck.Length == 0) return;
+        ActionRequested?.Invoke(this, "snapshot|" + ck);
     }
 
     /// <summary>双击值日行 = 直接打开发布窗改这个班的值日（不挑班、不预选错班）。</summary>
@@ -697,8 +1133,30 @@ public partial class WorkbenchView : UserControl
     /// </summary>
     private void AgendaItems_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        // Preview 是隧道事件，列表先于圆圈收到 —— 点在圆圈上时放行，让圆圈自己的处理接管（单击切换 / 双击不误开编辑窗）
+        if (WithinAgendaCircle(e.OriginalSource as DependencyObject)) return;
         if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || e.ClickCount < 2) return;
         if (TryEditAgenda(e.OriginalSource as DependencyObject)) e.Handled = true;  // 别让卡片拖动手势接走
+    }
+
+    /// <summary>命中点是否落在完成圆圈里：整个数据模板里只有行首 Border 带 agenda-circle 标记，往上找它就够了。</summary>
+    private static bool WithinAgendaCircle(DependencyObject? node)
+    {
+        while (node != null)
+        {
+            if (node is FrameworkElement fe && fe.Tag as string == "agenda-circle") return true;
+            node = ParentOf(node);
+        }
+        return false;
+    }
+
+    /// <summary>r234 点行首圆圈切换完成状态；双击圆圈不算（ClickCount=1 才生效，避免一下切过去又切回来）。</summary>
+    private void AgendaCircle_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 1) return;
+        if (sender is FrameworkElement fe && fe.DataContext is AgendaEntry row
+            && !string.IsNullOrWhiteSpace(row.ItemId))
+            ActionRequested?.Invoke(this, "agendatoggle|" + row.ItemId + "|" + row.InstanceDate);
     }
 
     /// <summary>双击命中的那一行 → 记住 Id 并转发编辑动作。诊断也从这里进，保证验的是真路径。</summary>
@@ -807,44 +1265,104 @@ public partial class WorkbenchView : UserControl
 
     private WorkbenchColumns _columns = new();
 
-    /// <summary>
-    /// 三列宽度。默认 1 : 2 : 1；两侧各夹在 12%–40%，且两侧加起来不超过 76%（中间至少留 24%）。
-    /// 坏值（0 / NaN / 手改配置）一律回默认 25% / 25%，绝不把某一列压成 0。
-    /// </summary>
-    private void ApplyColumns(WorkbenchColumns wanted)
+    /// <summary>某个列数的默认列宽比例：1 列占满；2 列等分；3 列 1:2:1；4 列等分。</summary>
+    private static double[] DefaultRatios(int cols) => cols switch
     {
-        double a = Clamp(wanted.A, 0.25);
-        double c = Clamp(wanted.C, 0.25);
+        1 => new[] { 1.0 },
+        2 => new[] { 0.5, 0.5 },
+        4 => new[] { 0.25, 0.25, 0.25, 0.25 },
+        _ => new[] { 0.25, 0.5, 0.25 }
+    };
 
-        // 两侧都往大里拖会挤死中间列：按比例一起缩，谁也别独占
-        if (a + c > 0.76)
+    /// <summary>
+    /// 比例清洗：长度不对 / NaN / 负数 / 手改配置 → 回该列数的默认比例；
+    /// 合法的按总和归一，免得四列各写 0.4 把整行撑出屏幕。
+    /// </summary>
+    private static double[] CleanRatios(double[]? raw, int cols)
+    {
+        var def = DefaultRatios(cols);
+        if (raw == null || raw.Length != cols) return def;
+        var r = new double[cols];
+        for (int i = 0; i < cols; i++)
+            r[i] = double.IsNaN(raw[i]) || double.IsInfinity(raw[i]) || raw[i] < 0.08 ? def[i] : raw[i];
+        double sum = r.Sum();
+        if (sum <= 0) return def;
+        for (int i = 0; i < cols; i++) r[i] /= sum;
+        return r;
+    }
+
+    /// <summary>
+    /// 按列数重建 Grid 的列定义，并给四个面板 / 三条分隔条排好位次。
+    /// <para>★ 列定义必须重建：XAML 里写死的五列（三列 + 两条分隔）应付不了 1 / 2 / 4 列。</para>
+    /// </summary>
+    private void RebuildColumnLayout(int cols)
+    {
+        int n = WorkspaceModuleKeys.NormalizeColumnCount(cols, ClassroomMode ? 2 : 3);
+        LayoutGrid.ColumnDefinitions.Clear();
+        int minWidth = n switch { 1 => 320, 2 => 240, 3 => 200, _ => 150 };
+        for (int i = 0; i < n; i++)
         {
-            double k = 0.76 / (a + c);
-            a *= k;
-            c *= k;
+            if (i > 0) LayoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            LayoutGrid.ColumnDefinitions.Add(new ColumnDefinition { MinWidth = minWidth });
         }
-        _columns = new WorkbenchColumns { A = a, C = c };
-
-        if (!_colAOn && !_colBOn && !_colCOn) return;
-        if (!_colBOn)
+        for (int i = 0; i < _panels.Length; i++)
         {
-            // 中间列整列关掉：A、C 按原比例分满，免得中间留一片空白
-            double sum = a + c;
-            double wa = sum <= 0 ? 0.5 : a / sum;
-            ColA.Width = new GridLength(_colAOn ? wa : 0, GridUnitType.Star);
-            ColB.Width = new GridLength(0);
-            ColC.Width = new GridLength(_colCOn ? 1 - wa : 0, GridUnitType.Star);
+            Grid.SetColumn(_panels[i], i * 2);
+            _panels[i].Visibility = i < n ? Visibility.Visible : Visibility.Collapsed;
+            // 左右留白只在可见位置上算：首列左 0、末列右 0，中间列两边各 4
+            _panels[i].Margin = i == 0 ? new Thickness(0, 0, 4, 0)
+                : i == n - 1 ? new Thickness(4, 0, 0, 0)
+                : new Thickness(4, 0, 4, 0);
+        }
+        for (int i = 0; i < _splitters.Length; i++)
+        {
+            Grid.SetColumn(_splitters[i], i * 2 + 1);
+            _splitters[i].Visibility = i + 1 < n ? Visibility.Visible : Visibility.Collapsed;
+        }
+        _columnCount = n;
+    }
+
+    /// <summary>
+    /// 应用卡片列数。首次（<c>_columnCount == 0</c>）按存档摆放；
+    /// 之后列数变了就<b>按顺序平铺后平均分列</b>（用户定的口径），并把新摆放交给调用方存档。
+    /// </summary>
+    private void SetColumnCount(int cols, string? cardOrder)
+    {
+        int n = WorkspaceModuleKeys.NormalizeColumnCount(cols, ClassroomMode ? 2 : 3);
+        if (_columnCount == 0)
+        {
+            RebuildColumnLayout(n);
+            ApplyCardOrder(cardOrder);
+            return;
+        }
+        if (_columnCount == n)
+        {
+            // 列数没变：照存档重排（模块开关变化后卡片可见性会变，位置仍要按存档来）
+            ApplyCardOrder(cardOrder);
             return;
         }
 
-        ColA.Width = new GridLength(_colAOn ? a : 0, GridUnitType.Star);
-        ColC.Width = new GridLength(_colCOn ? c : 0, GridUnitType.Star);
-        ColB.Width = new GridLength(Math.Max(0.24, 1 - (_colAOn ? a : 0) - (_colCOn ? c : 0)),
-            GridUnitType.Star);
+        var flat = FlattenCards();
+        RebuildColumnLayout(n);
+        ApplyCardOrder(EvenLayout(flat, n));
+        // 切列数把卡片重新分过列：新摆放必须存下来，否则重启后按旧段数归一还会再乱一次
+        CardLayoutChanged?.Invoke(this, CurrentLayout());
     }
 
-    private static double Clamp(double v, double fallback)
-        => double.IsNaN(v) || double.IsInfinity(v) || v < 0.12 || v > 0.4 ? fallback : v;
+    /// <summary>按列数分配列宽；只有「这一列确实有卡」才占宽度，避免留出能拖空白的缝。</summary>
+    private void ApplyColumns(WorkbenchColumns wanted)
+    {
+        if (_columnCount <= 0) return;
+        var r = CleanRatios(wanted?.Ratios, _columnCount);
+        _columns = new WorkbenchColumns { Ratios = r };
+
+        double sum = 0;
+        for (int i = 0; i < _columnCount; i++) if (_colOn[i]) sum += r[i];
+        if (sum <= 0) return;
+        for (int i = 0; i < _columnCount; i++)
+            LayoutGrid.ColumnDefinitions[i * 2].Width =
+                new GridLength(_colOn[i] ? r[i] / sum : 0, GridUnitType.Star);
+    }
 
     private void SplitterA_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
         => PushColumns();
@@ -852,15 +1370,21 @@ public partial class WorkbenchView : UserControl
     private void SplitterC_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
         => PushColumns();
 
+    private void SplitterD_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+        => PushColumns();
+
     /// <summary>拖完按实际像素反算比例：四舍五入到千分位，避免每次微抖都写盘。</summary>
     private void PushColumns()
     {
-        double total = ColA.ActualWidth + ColB.ActualWidth + ColC.ActualWidth;
+        if (_columnCount <= 0) return;
+        double total = 0;
+        for (int i = 0; i < _columnCount; i++) if (_colOn[i]) total += _panels[i].ActualWidth;
         if (total <= 0) return;
-        double a = Math.Round(ColA.ActualWidth / total, 3);
-        double c = Math.Round(ColC.ActualWidth / total, 3);
-        if (a < 0.12 || a > 0.4 || c < 0.12 || c > 0.4 || a + c > 0.76) return;
-        _columns = new WorkbenchColumns { A = a, C = c };
+        var r = new double[_columnCount];
+        for (int i = 0; i < _columnCount; i++)
+            r[i] = _colOn[i] ? Math.Round(_panels[i].ActualWidth / total, 3) : 0;
+        if (r.Count(x => x > 0) < 2) return;   // 只有一列有卡时没有「比例」可言
+        _columns = new WorkbenchColumns { Ratios = r };
         SplitRatioChanged?.Invoke(this, _columns);
     }
 
