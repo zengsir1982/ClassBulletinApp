@@ -929,6 +929,7 @@ public partial class MainWindow : Window
     private void ChkShellLayered_Click(object sender, RoutedEventArgs e)
     {
         if (!_shellWired) return;
+        if (LightModeService.IsManaged(nameof(AppSettings.ShellLayered))) return;
         bool on = ChkShellLayered.IsChecked == true;
         try
         {
@@ -963,6 +964,7 @@ public partial class MainWindow : Window
 
     private void ShellStyle_Checked(object sender, RoutedEventArgs e)
     {
+        if (LightModeService.IsManaged(nameof(AppSettings.WindowShellStyle))) return;
         if (sender is not RadioButton rb || rb.Tag is not string style) return;
         style = WindowShellStyles.Normalize(style);
         try
@@ -982,6 +984,7 @@ public partial class MainWindow : Window
     private void ShellSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (!_shellWired) return;
+        if (LightModeService.IsManaged(nameof(AppSettings.ShellLayered))) return;
         try
         {
             var s = Store.LoadSettings();
@@ -1343,13 +1346,18 @@ public partial class MainWindow : Window
         try { SetupTray(); }
         catch (Exception ex) { TxtStatus.Text += " [托盘初始化失败：" + ex.Message + "]"; }
 
+        // 轻量模式前台保护：PPT / 白板全屏时只入队不打扰
+        TeachingBusyService.RefreshRequested += OnTeachingBusyExitRefresh;
+        if (LightModeService.ShouldPauseUiOnFullscreen()) TeachingBusyService.Start();
+
         // 悬浮窗创建失败也不影响控制面板
         try
         {
-            if (settings.AutoShowSchedule) ShowScheduleWin();
-            if (settings.AutoShowNotification) ShowNotificationWin();
-            if (settings.AutoShowHomework) ShowHomeworkWin();
-            if (settings.AutoShowMissing) ShowMissingWin();
+            bool suppressFloating = LightModeService.Option(LightModeOptions.NoFloating);
+            if (!suppressFloating && settings.AutoShowSchedule) ShowScheduleWin();
+            if (!suppressFloating && settings.AutoShowNotification) ShowNotificationWin();
+            if (!suppressFloating && settings.AutoShowHomework) ShowHomeworkWin();
+            if (!suppressFloating && settings.AutoShowMissing) ShowMissingWin();
             // 事项便签默认显示：它才是通知的完整清单，跑马灯只滚最新两条
             // ★ 事项便签（通知公告）按「上次实际是显示还是收起」恢复：
             //   以前只看 AutoShowNotice（默认 true，而且没人写回），所以每次开机都自己弹出来，
@@ -1359,13 +1367,14 @@ public partial class MainWindow : Window
             bool noticeVisible = noticeEverSet
                 ? settings.PlacementOf(NoticeWindow.PlacementKey).Visible
                 : settings.AutoShowNotice;
-            if (noticeVisible) ShowNoticeWin();
+            if (!suppressFloating && noticeVisible) ShowNoticeWin();
             // 自定义便签：每张各自记住 Visible 开关，启动即恢复显示中的便签
-            foreach (var cn in settings.CustomNotes)
-                if (cn.Visible) ShowCustomNote(cn.Id);
+            if (!suppressFloating)
+                foreach (var cn in settings.CustomNotes)
+                    if (cn.Visible) ShowCustomNote(cn.Id);
             // 倒计时 / 值日生名单：同样按记录恢复（默认 Visible=true，第一次启动就浮出来）
-            if (settings.PlacementOf(CountdownWindow.PlacementKey).Visible) ShowCountdownWin();
-            if (settings.PlacementOf(DutyWindow.PlacementKey).Visible) ShowDutyWin();
+            if (!suppressFloating && settings.PlacementOf(CountdownWindow.PlacementKey).Visible) ShowCountdownWin();
+            if (!suppressFloating && settings.PlacementOf(DutyWindow.PlacementKey).Visible) ShowDutyWin();
         }
         catch (Exception ex) { TxtStatus.Text += " [悬浮窗启动失败：" + ex.Message + "]"; }
 
@@ -3063,6 +3072,7 @@ public partial class MainWindow : Window
         SlGlassChrome.Value = Math.Clamp(s.GlassChromeOpacity, SlGlassChrome.Minimum, SlGlassChrome.Maximum);
         SelectGlassMode(s.GlassBackdropMode);
         RefreshGlassUi();
+        ApplyLightModeLocks();
 
         ChkGlassOn.Click += (_, _) => ApplyGlassChange();
         ChkGlassFloat.Click += (_, _) => ApplyGlassChange();
@@ -3072,10 +3082,64 @@ public partial class MainWindow : Window
         CbGlassMode.SelectionChanged += (_, _) => ApplyGlassChange();
     }
 
+    /// <summary>把轻量清单接管的普通设置项灰化并给出跳转提示。</summary>
+    private void ApplyLightModeLocks()
+    {
+        LightModeUi.ApplyLocks(
+            (ChkShellLayered, nameof(AppSettings.ShellLayered)),
+            (PnlShellStyleBox, nameof(AppSettings.WindowShellStyle)),
+            (ChkGlassOn, nameof(AppSettings.GlassEnabled)),
+            (ChkGlassFloat, nameof(AppSettings.GlassFloatEnabled)),
+            (SlGlass, nameof(AppSettings.GlassOpacity)),
+            (ChkGlassAll, nameof(AppSettings.GlassAllWindows)),
+            (SlGlassChrome, nameof(AppSettings.GlassChromeOpacity)),
+            (CbGlassMode, nameof(AppSettings.GlassBackdropMode)),
+            (ChkTouchKb, nameof(AppSettings.TouchKeyboardAutoShow)),
+            (ChkHandBall, nameof(AppSettings.ShowHandwritingBall)));
+    }
+
+    private void BtnLightMode_Click(object sender, RoutedEventArgs e) => OpenLightModeWindow();
+
+    /// <summary>托盘与设置页共用的轻量模式入口。</summary>
+    private void OpenLightModeWindow()
+    {
+        try
+        {
+            var win = new LightModeWindow { Owner = this };
+            win.ShowDialog();
+            if (!win.Saved) return;
+
+            ApplyLightModeLocks();
+            SyncShellLayeredUi(Store.LoadSettings().ShellLayered);
+            BoardSyncNotifier.RefreshPolling();
+            if (LightModeService.ShouldPauseUiOnFullscreen()) TeachingBusyService.Start();
+            else TeachingBusyService.Stop();
+            TxtStatus.Text = LightModeService.IsActive
+                ? "轻量模式已应用；标注「重启生效」的项将在下次启动后生效。"
+                : "已退出轻量模式，完整模式设置已恢复。";
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "打开轻量模式设置失败：" + ex.Message;
+        }
+    }
+
+    void OnTeachingBusyExitRefresh()
+    {
+        if (!LightModeService.IsActive) return;
+        try
+        {
+            AppEvents.RaiseBackdropChanged();
+            AppEvents.RaiseNotificationChanged();
+        }
+        catch { }
+    }
+
     /// <summary>玻璃开关 / 通透度 / 档位：即时写盘，刷新文字并让已打开的窗口立刻跟上。</summary>
     private void ApplyGlassChange()
     {
         if (!_glassWired) return;
+        if (LightModeService.IsManaged(nameof(AppSettings.GlassEnabled))) return;
         try
         {
             var s = Store.LoadSettings();
@@ -3293,6 +3357,13 @@ public partial class MainWindow : Window
             ToolTipText = "已创建的黑板都在这里，点一下重新打开或切到前面"
         };
         menu.Items.Add(_doodleMenu);
+
+        // 轻量模式：固定项，不写进 TrayMenuItems，避免用户重排菜单后找不到入口。
+        menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("轻量模式设置…", null, (_, _) => OpenLightModeWindow())
+        {
+            Tag = "light_mode",
+            ToolTipText = "开启轻量模式并选择优化项；被接管的设置需在轻量模式窗口修改"
+        });
 
         // 停止播报：固定项，不写进 TrayMenuItems，避免用户重排菜单后找不到入口。
         // 所有登录方式都显示，和悬浮课表按钮 / Ctrl+M 同一口径。
@@ -8342,6 +8413,7 @@ public partial class MainWindow : Window
 
     // ---------- 触摸键盘自动弹出 ----------
     private void ChkTouchKb_Click(object sender, RoutedEventArgs e){
+        if (LightModeService.IsManaged(nameof(AppSettings.TouchKeyboardAutoShow))) return;
         var s = Store.LoadSettings();
         s.TouchKeyboardAutoShow = ChkTouchKb.IsChecked == true;
         Store.SaveSettings(s);
@@ -8371,6 +8443,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void SetHandwritingBall(bool on)
     {
+        if (LightModeService.IsManaged(nameof(AppSettings.ShowHandwritingBall))) return;
         var s = Store.LoadSettings();
         s.ShowHandwritingBall = on;
         Store.SaveSettings(s);

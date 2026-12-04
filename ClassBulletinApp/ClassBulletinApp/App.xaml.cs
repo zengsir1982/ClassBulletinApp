@@ -9133,6 +9133,46 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("r235 轻量模式：默认 60 秒；清单只生成有效设置，不污染完整模式基础值", () =>
+            {
+                var p = new ScheduleCore.Models.LightModeProfile
+                {
+                    Enabled = true,
+                    Preset = ScheduleCore.Models.LightModePresets.Safe,
+                    SyncIntervalSeconds = 60
+                };
+                var baseline = new ScheduleCore.Models.AppSettings
+                {
+                    ShowPanelOnStart = true,
+                    AutoShowSchedule = true,
+                    ShellLayered = true,
+                    GlassEnabled = true,
+                    GlassOpacity = 45,
+                    BoardSyncPollSeconds = 30,
+                    BoardSyncPopupDuringBreak = true,
+                    BoardSyncVoiceReminder = true
+                };
+
+                var eff = ScheduleCore.Services.LightModeService.ApplyProfile(baseline, p);
+                if (eff.ShowPanelOnStart || eff.AutoShowSchedule || eff.ShellLayered || eff.GlassEnabled
+                    || eff.GlassOpacity != 0 || eff.BoardSyncPollSeconds != 60
+                    || eff.BoardSyncPopupDuringBreak || eff.BoardSyncVoiceReminder)
+                    throw new Exception("轻量覆盖没有生效");
+                if (!baseline.ShowPanelOnStart || !baseline.AutoShowSchedule || !baseline.ShellLayered
+                    || !baseline.GlassEnabled || baseline.GlassOpacity != 45 || baseline.BoardSyncPollSeconds != 30
+                    || !baseline.BoardSyncPopupDuringBreak || !baseline.BoardSyncVoiceReminder)
+                    throw new Exception("有效设置污染了基础设置");
+                if (!ScheduleCore.Services.LightModeService.IsManaged(p, nameof(ScheduleCore.Models.AppSettings.GlassEnabled)))
+                    throw new Exception("玻璃项没有被登记为受接管");
+                if (!p.Option(ScheduleCore.Models.LightModeOptions.PauseOnFullscreen, true))
+                    throw new Exception("前台全屏静默默认应开启");
+
+                var off = new ScheduleCore.Models.LightModeProfile { Enabled = false };
+                if (!ReferenceEquals(ScheduleCore.Services.LightModeService.ApplyProfile(baseline, off), baseline))
+                    throw new Exception("退出轻量模式应原样返回基础对象");
+                return null;
+            });
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
@@ -10797,6 +10837,8 @@ public partial class App : System.Windows.Application
                             || s0.PlacementOf(CountdownWindow.PlacementKey).Visible
                             || s0.PlacementOf(DutyWindow.PlacementKey).Visible;
             bool hidePanel = !s0.ShowPanelOnStart && anyFloat;
+            // 轻量模式：不打开控制面板；没有悬浮窗时也不打开，展示层由托盘 / 背景卡片承担。
+            if (LightModeService.Option(LightModeOptions.NoControlPanel)) hidePanel = true;
 
             var win = new MainWindow();
             MainWindow = win;
@@ -10826,7 +10868,7 @@ public partial class App : System.Windows.Application
                 };
             }
 
-            EnsureHandwritingBall();
+            if (!LightModeService.Option(LightModeOptions.NoHandwriting)) EnsureHandwritingBall();
             try { BoardSyncNotifier.Start(); } catch { }   // 二期：轮询摆渡目录 + 课间弹窗（未启用时零副作用）
         }
         catch (Exception ex)

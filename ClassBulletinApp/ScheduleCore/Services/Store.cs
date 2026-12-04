@@ -27,6 +27,7 @@ public static class Store
         // （--board-check、--sync-check 用多个副本模拟两台机器时曾踩到这个坑）。
         _settingsCacheValid = false;
         _scheduleCacheValid = false;
+        _lightCacheValid = false;
     }
 
     static string SchedulePath => Path.Combine(AppDir, "schedule.json");
@@ -89,6 +90,8 @@ public static class Store
     static string TeacherSchedulePath => Path.Combine(AppDir, "teacher_schedule.json");
     static string NotificationsPath => Path.Combine(AppDir, "notifications.json");
     static string SettingsPath => Path.Combine(AppDir, "settings.json");
+    /// <summary>轻量模式清单。独立于 settings.json：完整模式配置永不被轻量模式覆盖。</summary>
+    static string LightModePath => Path.Combine(AppDir, "lightmode.json");
 
     /// <summary>
     /// settings.json 的最后写入时刻。<b>只给界面做「是否被外部改过」判断用</b>（r115）：
@@ -580,6 +583,33 @@ public static class Store
             _settingsCacheValid = true;
         }
         return s;
+    }
+
+    static LightModeProfile? _lightCache;
+    static bool _lightCacheValid;
+
+    /// <summary>
+    /// 读轻量模式清单。文件缺失 / 损坏时返回全新清单（默认完整模式）。
+    /// </summary>
+    public static LightModeProfile LoadLightMode()
+    {
+        if (_lightCacheValid && _lightCache != null) return _lightCache;
+        _lightCache = ReadJsonOrNull<LightModeProfile>(LightModePath) ?? new LightModeProfile();
+        _lightCacheValid = true;
+        return _lightCache;
+    }
+
+    /// <summary>
+    /// 写轻量模式清单。游客模式不落盘；诊断模式由 WriteJsonAtomic 统一拦住。
+    /// </summary>
+    public static void SaveLightMode(LightModeProfile profile)
+    {
+        if (profile == null || !EnablePersistence) return;
+        if (WriteJsonAtomic(LightModePath, profile))
+        {
+            _lightCache = profile;
+            _lightCacheValid = true;
+        }
     }
 
     /// <summary>

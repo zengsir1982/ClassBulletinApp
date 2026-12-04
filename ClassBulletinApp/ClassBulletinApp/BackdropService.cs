@@ -110,6 +110,8 @@ public static class BackdropService
     {
         try
         {
+            // 轻量模式前台保护：PPT / 白板全屏时绝不重绘壁纸。退出后由事件补一次。
+            if (TeachingBusyService.IsBusy) return;
             if (!IsContentEnabled || !IsApplied()) return;
             string sig = ComputeSignature();
             if (sig == _lastSignature) return;

@@ -26,12 +26,14 @@ namespace ClassBulletinApp;
 public static class BoardSyncNotifier
 {
     static DispatcherTimer? _timer;
+    static DispatcherTimer? _phaseTimer;
     static DispatcherTimer? _snapshotTimer;
     static BoardSyncPopup? _popup;
     static FullScreenReminderWindow? _full;
 
     /// <summary>轮询防重入：上一轮还没回来就不再发起新的（定时器到点也不排队）。</summary>
     static int _ticking;
+    static int _failStreak;
 
     /// <summary>快照发布防重入：内容连续改几次只写一次。</summary>
     static int _snapping;
@@ -48,7 +50,25 @@ public static class BoardSyncNotifier
         {
             _timer = new DispatcherTimer { Interval = Interval() };
             _timer.Tick += (_, _) => Tick();   // 定时轮：会被「教师机轮询」开关拦住
-            _timer.Start();
+
+            // 轻量模式用 ActorId 做一次错峰：避免 390 台开机后同一秒登录 FTP。
+            int phase = 0;
+            if (LightModeService.IsActive)
+            {
+                int total = Math.Max(1, (int)Interval().TotalSeconds);
+                phase = Math.Abs(BoardSyncService.EnsureActorId().GetHashCode()) % total;
+            }
+            if (phase > 0)
+            {
+                _phaseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(phase) };
+                _phaseTimer.Tick += (_, _) =>
+                {
+                    _phaseTimer?.Stop();
+                    _timer.Start();
+                };
+                _phaseTimer.Start();
+            }
+            else _timer.Start();
         }
         HookContentChanged();
     }
@@ -86,12 +106,28 @@ public static class BoardSyncNotifier
     }
 
     static TimeSpan Interval()
-        => TimeSpan.FromSeconds(Math.Max(15, Math.Min(600, Store.LoadSettings().BoardSyncPollSeconds)));
+        => TimeSpan.FromSeconds(LightModeService.EffectiveSyncSeconds());
+
+    static void ResetBackoff()
+    {
+        if (!LightModeService.IsActive || _failStreak == 0) return;
+        _failStreak = 0;
+        if (_timer != null) _timer.Interval = Interval();
+    }
+
+    static void Backoff()
+    {
+        if (!LightModeService.IsActive) return;
+        _failStreak = Math.Min(4, _failStreak + 1);
+        int sec = Math.Min(300, (int)Interval().TotalSeconds * (1 << _failStreak));
+        if (_timer != null) _timer.Interval = TimeSpan.FromSeconds(sec);
+    }
 
     /// <summary>设置里改了轮询秒数后立刻生效，不用重启。</summary>
     public static void RefreshInterval()
     {
         if (_timer == null) { Start(); return; }
+        _failStreak = 0;
         _timer.Interval = Interval();
     }
 
@@ -141,12 +177,13 @@ public static class BoardSyncNotifier
                     int autoApplied = BoardSyncService.LastPullAutoApplied;
                     // ★ 即使没有新消息也要回到 UI 线程：上课时间排队的那几句语音，
                     //   要靠「下课后的第一轮轮询」念出来（added=0 时同样要跑 OnPulled）。
-                    Dispatch(() => OnPulled(added, forces, voices, autoApplied, forcesClass, silent));
+                    Dispatch(() => { ResetBackoff(); OnPulled(added, forces, voices, autoApplied, forcesClass, silent); });
                 }
                 catch (Exception ex)
                 {
-                    // 轮询失败绝不能让托盘程序崩掉；下个周期自然重试
+                    // 轮询失败绝不能让托盘程序崩掉；轻量模式按 2 倍退避，避免失败风暴
                     Debug.WriteLine("[BoardSync] " + ex.Message);
+                    if (LightModeService.IsActive) Dispatch(Backoff);
                 }
                 finally { Interlocked.Exchange(ref _ticking, 0); }
             });
@@ -175,14 +212,20 @@ public static class BoardSyncNotifier
     {
         try
         {
-            var s = Store.LoadSettings();
+            var s = LightModeService.Effective(Store.LoadSettings());
+            bool teachingBusy = LightModeService.ShouldPauseUiOnFullscreen() && TeachingBusyService.IsBusy;
 
             // 自动增加是在后台轮询里直接写盘的（没走台账窗口），这里回 UI 线程补发内容 Changed：
             // 通知条 / 桌面背景 / 教室机快照才会立刻跟上，而不是等到下次手动刷新。
+            // 前台全屏时改为入队，退出全屏后由 MainWindow 合并刷新一次。
             if (autoApplied > 0 && UserSession.IsStudent)
             {
-                AppEvents.RaiseNotificationChanged();
-                AppEvents.RaiseBackdropChanged();
+                if (teachingBusy) TeachingBusyService.RequestRefresh();
+                else
+                {
+                    AppEvents.RaiseNotificationChanged();
+                    AppEvents.RaiseBackdropChanged();
+                }
             }
 
             // 上课时间静默入档；周末 / 无课表时 IsClassTimeNow 返回 false，按课间处理
@@ -195,15 +238,15 @@ public static class BoardSyncNotifier
                 foreach (var (text, immediate) in voices)
                 {
                     if (string.IsNullOrWhiteSpace(text)) continue;
-                    if (immediate || !inClass) speak.Add(text);
+                    if (!teachingBusy && (immediate || !inClass)) speak.Add(text);
                     else
                     {
-                        // 上课时间先排队，下课再念；最多留 6 条，免得连上一天攒成一长串
+                        // 上课 / 前台全屏先排队，空闲再念；最多留 6 条，免得连上一天攒成一长串
                         _pendingVoice.Add(text);
                         if (_pendingVoice.Count > 6) _pendingVoice.RemoveAt(0);
                     }
                 }
-                if (!inClass && _pendingVoice.Count > 0)
+                if (!inClass && !teachingBusy && _pendingVoice.Count > 0)
                 {
                     speak.AddRange(_pendingVoice);
                     _pendingVoice.Clear();
@@ -215,8 +258,8 @@ public static class BoardSyncNotifier
                 _pendingVoice.Clear();      // 关了语音就把排队的丢掉，别等再打开时念一堆陈年旧事
             }
 
-            // ② 弹窗（可整体关闭；教师机不弹）
-            if (!s.BoardSyncPopupDuringBreak) return;
+            // ② 弹窗（可整体关闭；教师机不弹；前台教学软件全屏时一律静默）
+            if (teachingBusy || !s.BoardSyncPopupDuringBreak) return;
             if (!UserSession.IsStudent) return;
 
             // 上课期间默认静默；只有发送方明确勾了「上课也提醒」的强提醒才放行。

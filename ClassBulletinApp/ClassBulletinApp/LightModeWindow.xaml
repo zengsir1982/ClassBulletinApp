@@ -1,0 +1,119 @@
+<Window x:Class="ClassBulletinApp.LightModeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="轻量模式设置" Width="860" Height="760"
+        MinWidth="720" MinHeight="560"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        Background="{DynamicResource SurfaceBrush}" FontFamily="Microsoft YaHei UI"
+        UseLayoutRounding="True">
+
+    <Grid>
+        <Grid x:Name="MainPanel">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Padding="22,18,22,14" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+                <StackPanel>
+                    <TextBlock Text="轻量模式" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}"/>
+                    <TextBlock Margin="0,6,0,0" FontSize="12.5" Foreground="{DynamicResource BodyBrush}" TextWrapping="Wrap"
+                               Text="轻量模式只覆盖当前运行方式，不会改写完整模式的基础设置。被接管的选项在普通设置页会变灰并提示到这里修改。"/>
+                    <Border Margin="0,10,0,0" Padding="10,7" CornerRadius="6" Background="{DynamicResource BarSurfaceBrush}">
+                        <TextBlock FontSize="12" Foreground="{DynamicResource BodyBrush}" TextWrapping="Wrap"
+                                   Text="PIN 用于防止误改；退出轻量模式、修改优化项、退出程序都需要 PIN。忘记 PIN 可用管理员密码重置。"/>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,14,22,10">
+                <StackPanel>
+                    <Border Padding="16" Margin="0,0,0,14" CornerRadius="10" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                        <StackPanel>
+                            <CheckBox x:Name="ChkEnabled" FontSize="14" FontWeight="SemiBold"
+                                      Content="启用轻量模式" Click="ChkEnabled_Click"/>
+                            <TextBlock x:Name="TxtModeStatus" Margin="0,6,0,12" FontSize="12"
+                                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
+                                       Text="当前：完整模式"/>
+
+                            <WrapPanel Orientation="Horizontal">
+                                <TextBlock Text="预设" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                           VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <ComboBox x:Name="CmbPreset" Width="150" Style="{StaticResource AppCombo}"
+                                          SelectionChanged="CmbPreset_SelectionChanged">
+                                    <ComboBoxItem Content="安全推荐" Tag="Safe"/>
+                                    <ComboBoxItem Content="平衡" Tag="Balanced"/>
+                                    <ComboBoxItem Content="极简" Tag="Minimal"/>
+                                    <ComboBoxItem Content="自定义" Tag="Custom"/>
+                                </ComboBox>
+                                <TextBlock Text="同步间隔" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                           VerticalAlignment="Center" Margin="24,0,10,0"/>
+                                <ComboBox x:Name="CmbInterval" Width="110" Style="{StaticResource AppCombo}">
+                                    <ComboBoxItem Content="30 秒" Tag="30"/>
+                                    <ComboBoxItem Content="60 秒" Tag="60"/>
+                                    <ComboBoxItem Content="120 秒" Tag="120"/>
+                                    <ComboBoxItem Content="300 秒" Tag="300"/>
+                                </ComboBox>
+                                <TextBlock FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                           Text="默认 60 秒；120 / 300 秒为保守档。"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="优化项" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" Margin="2,0,0,8"/>
+                    <ItemsControl x:Name="ItemsOptions">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,0,0,8" Padding="12" CornerRadius="8"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                        Background="{DynamicResource CardBrush}">
+                                    <DockPanel LastChildFill="True">
+                                        <CheckBox IsChecked="{Binding IsOn, Mode=TwoWay}" VerticalAlignment="Top"
+                                                  Margin="0,2,12,0" FontSize="13"/>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}"/>
+                                            <TextBlock Text="{Binding Desc}" FontSize="12" Foreground="{DynamicResource BodyBrush}"
+                                                       TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                            <TextBlock Text="{Binding Timer}" FontSize="11.5" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border Grid.Row="2" Padding="18,12" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock x:Name="TxtDiff" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                               VerticalAlignment="Center" Margin="0,0,16,0" Text=""/>
+                    <Button x:Name="BtnResetPin" Content="重置 PIN" Style="{StaticResource AppGhostButton}"
+                            Padding="14,7" Margin="0,0,8,0" Click="BtnResetPin_Click"/>
+                    <Button Content="取消" Style="{StaticResource AppGhostButton}" Padding="16,7" Margin="0,0,8,0" Click="BtnCancel_Click"/>
+                    <Button x:Name="BtnApply" Content="应用优化项" Style="{StaticResource AppSoftButton}" Padding="16,7" Click="BtnApply_Click"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="PinOverlay" Background="{DynamicResource SurfaceBrush}" Visibility="Visible">
+            <Border Width="380" Padding="24" CornerRadius="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Background="{DynamicResource CardBrush}">
+                <StackPanel>
+                    <TextBlock Text="轻量模式保护" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}"/>
+                    <TextBlock x:Name="TxtPinHint" Margin="0,8,0,10" FontSize="12.5" Foreground="{DynamicResource BodyBrush}"
+                               TextWrapping="Wrap" Text="请输入 4 位 PIN。"/>
+                    <PasswordBox x:Name="PbxPin" FontSize="16" Height="34" MaxLength="4"/>
+                    <PasswordBox x:Name="PbxAdmin" FontSize="14" Height="32" MaxLength="64" Margin="0,8,0,0"
+                                 Visibility="Collapsed"/>
+                    <TextBlock x:Name="TxtPinError" Margin="0,6,0,0" FontSize="12" Foreground="{DynamicResource MutedBrush}" Text=""/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                        <Button Content="取消" Style="{StaticResource AppGhostButton}" Padding="14,6" Margin="0,0,8,0" Click="BtnPinCancel_Click"/>
+                        <Button x:Name="BtnPinOk" Content="确定" Style="{StaticResource AppSoftButton}" Padding="16,6" Click="BtnPinOk_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

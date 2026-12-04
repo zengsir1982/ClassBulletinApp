@@ -124,6 +124,18 @@ public partial class SettingsPushWindow : Window
 
         SetSourcePanelEnabled(false);
         UpdateReminderSummary();
+
+        // 轻量模式接管的项在这里也只读；下发模板不应绕过本机轻量策略。
+        LightModeUi.ApplyLocks(
+            (ChkPanelOnStart, nameof(AppSettings.ShowPanelOnStart)),
+            (ChkAutoSchedule, nameof(AppSettings.AutoShowSchedule)),
+            (ChkAutoNotification, nameof(AppSettings.AutoShowNotification)),
+            (ChkAutoHomework, nameof(AppSettings.AutoShowHomework)),
+            (ChkAutoMissing, nameof(AppSettings.AutoShowMissing)),
+            (ChkAutoNotice, nameof(AppSettings.AutoShowNotice)),
+            (ChkSyncPopup, nameof(AppSettings.BoardSyncPopupDuringBreak)),
+            (ChkSyncFullScreen, nameof(AppSettings.BoardSyncFullScreenReminder)),
+            (ChkSyncVoice, nameof(AppSettings.BoardSyncVoiceReminder)));
     }
 
     void UpdateReminderSummary()
