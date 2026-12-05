@@ -969,8 +969,18 @@ public class AppSettings
     /// </summary>
     public string WorkspaceColRatios { get; set; } = "";
 
+    /// <summary>
+    /// 教师机各列的「锁定像素宽」，逗号分隔，0 = 该列不锁、仍按 <see cref="WorkspaceColRatios"/> 的比例走。
+    /// <para>★ 锁定来自「工作台卡片右键 → 锁定本列宽度」：锁住的列不再随窗口变宽而放大，
+    /// 多出来的宽度全给其余按比例分的列。空串 = 一列都没锁（和旧版行为完全一致）。</para>
+    /// </summary>
+    public string WorkspaceColBases { get; set; } = "";
+
     /// <summary>教室机各列宽度比例，格式同 <see cref="WorkspaceColRatios"/>；空串 = 等分。</summary>
     public string ClassroomColRatios { get; set; } = "";
+
+    /// <summary>教室机各列的锁定像素宽，格式同 <see cref="WorkspaceColBases"/>；空串 = 一列都没锁。</summary>
+    public string ClassroomColBases { get; set; } = "";
 
     /// <summary>
     /// 教室机工作台课程卡显示范围：all = 整天；focus = 正在上 + 接下来两节（最多三节）。
@@ -1196,6 +1206,9 @@ public static class TrayCommands
     public const string Separator = "separator";
     public const string Panel = "panel";
     public const string UserCenter = "user";
+    public const string LightMode = "light_mode";
+    public const string BackdropSettings = "backdrop_settings";
+    public const string DoodleRoot = "doodle_root";
     public const string ToggleSchedule = "toggle_schedule";
     public const string ToggleNotice = "toggle_notice";
     public const string ToggleHomework = "toggle_homework";
@@ -1205,7 +1218,8 @@ public static class TrayCommands
     public const string BackdropMissing = "backdrop_missing";
     public const string BackdropOff = "backdrop_off";
     public const string ToggleHandBall = "toggle_handball";
-    // 固定项：不进 TrayMenuItems / All（避免被用户配置打乱顺序），始终挂在托盘菜单里
+    // r240：停止播报 / 退出从「固定项」改成普通可配置项 —— 顺序完全交给用户排，
+    // 程序只在一条「退出」都排不出来时兜底补一条（见 MainWindow.RebuildTrayMenu）。
     public const string StopVoice = "stop_voice";
     public const string Exit = "exit";
 
@@ -1219,19 +1233,23 @@ public static class TrayCommands
 
     public static readonly Def[] All =
     {
-        new() { Id = Panel,           Label = "打开控制面板", Hint = "显示主窗口" },
-        new() { Id = UserCenter,      Label = "用户中心",     Hint = "显示主窗口并切到「用户中心」标签" },
-        new() { Id = Separator,       Label = "—— 分隔线 ——", Hint = "只显示一条横线" },
-        new() { Id = ToggleSchedule,  Label = "课表悬浮",     Hint = "开 / 关课表悬浮窗（勾选表示当前已开）" },
-        new() { Id = ToggleNotice,    Label = "通知悬浮",     Hint = "开 / 关顶部通知跑马灯" },
-        new() { Id = ToggleHomework,  Label = "作业悬浮",     Hint = "开 / 关作业公示便签" },
-        new() { Id = ToggleMissing,   Label = "缺交悬浮",     Hint = "开 / 关缺交名单便签" },
+        new() { Id = Panel,            Label = "打开控制面板", Hint = "显示主窗口" },
+        new() { Id = LightMode,        Label = "轻量模式设置", Hint = "打开轻量模式窗：开启轻量并勾选要接管的项" },
+        new() { Id = BackdropSettings, Label = "桌面背景设置", Hint = "打开「布局设置 › 桌面背景」，配置画到壁纸上的内容" },
+        new() { Id = StopVoice,        Label = "停止播报",     Hint = "立即停止正在朗读的语音（不关提醒窗，也不改语音开关）" },
+        new() { Id = Exit,             Label = "退出",         Hint = "完全退出程序（含所有悬浮窗）" },
+        new() { Id = Separator,        Label = "—— 分隔线 ——", Hint = "只显示一条横线" },
+        new() { Id = UserCenter,       Label = "用户中心",     Hint = "显示主窗口并切到「用户中心」标签" },
+        new() { Id = DoodleRoot,       Label = "涂鸦板 ▸",     Hint = "展开成子菜单，列出已创建的黑板（新建 / 管理与显示设置里同一套）" },
+        new() { Id = ToggleSchedule,   Label = "课表悬浮",     Hint = "开 / 关课表悬浮窗（勾选表示当前已开）" },
+        new() { Id = ToggleNotice,     Label = "通知悬浮",     Hint = "开 / 关顶部通知跑马灯" },
+        new() { Id = ToggleHomework,   Label = "作业悬浮",     Hint = "开 / 关作业公示便签" },
+        new() { Id = ToggleMissing,    Label = "缺交悬浮",     Hint = "开 / 关缺交名单便签" },
         new() { Id = BackdropSchedule, Label = "当天课表 → 桌面背景", Hint = "把当天课表画到桌面壁纸上" },
         new() { Id = BackdropHomework, Label = "作业公示 → 桌面背景", Hint = "把作业公示画到桌面壁纸上" },
         new() { Id = BackdropMissing,  Label = "缺交名单 → 桌面背景", Hint = "把缺交名单画到桌面壁纸上" },
         new() { Id = BackdropOff,      Label = "取消桌面背景", Hint = "撤掉画在壁纸上的内容，并把它们恢复成悬浮窗" },
-        new() { Id = ToggleHandBall,   Label = "手写悬浮球",   Hint = "开 / 关屏幕上的手写小圆（勾选表示当前已开）" },
-        new() { Id = Exit,            Label = "退出",         Hint = "完全退出程序（含所有悬浮窗）" }
+        new() { Id = ToggleHandBall,   Label = "手写悬浮球",   Hint = "开 / 关屏幕上的手写小圆（勾选表示当前已开）" }
     };
 
     public static Def? Find(string? id)
@@ -1249,17 +1267,38 @@ public static class TrayCommands
     public static string HintOf(string? id) => Find(id)?.Hint ?? "";
 
     /// <summary>
-    /// 内置默认菜单：打开控制面板 / 用户中心 / 手写悬浮球 / 退出（用户没配过时用它）。
-    /// <para>手写球默认是关的，把它放进默认菜单是为了"想用的人不用先翻到显示设置去找"。</para>
+    /// 内置默认菜单（用户没配过时用它）：
+    /// 打开控制面板 / 轻量模式设置 / 桌面背景设置 ── 停止播报 / 退出。
+    /// <para>用户中心、涂鸦板、手写悬浮球都不进默认 —— 前两个在控制面板里本来就有入口，
+    /// 手写球默认是关的。想要的人在「任务栏菜单…」里加回来即可，顺序也随他排。</para>
     /// </summary>
     public static System.Collections.Generic.List<TrayMenuItem> Defaults() => new()
     {
         new TrayMenuItem { Command = Panel },
-        new TrayMenuItem { Command = UserCenter },
+        new TrayMenuItem { Command = LightMode },
+        new TrayMenuItem { Command = BackdropSettings },
         new TrayMenuItem { Command = Separator },
-        new TrayMenuItem { Command = ToggleHandBall },
+        new TrayMenuItem { Command = StopVoice },
         new TrayMenuItem { Command = Exit }
     };
+
+    /// <summary>
+    /// v1.0.36 及以前的内置默认：打开控制面板 / 用户中心 / 分隔线 / 手写悬浮球 / 退出。
+    /// <para>★ 只用来回答一个问题：这份存档是「从没动过的默认」还是「用户自己排过」。
+    /// 判据是命令序列逐项相同、且每一项都没改过显示文字 —— 改过名字就是他本人的意思，一律不算默认。</para>
+    /// </summary>
+    public static bool IsLegacyDefault(System.Collections.Generic.List<TrayMenuItem>? items)
+    {
+        if (items == null || items.Count != 5) return false;
+        var seq = new[] { Panel, UserCenter, Separator, ToggleHandBall, Exit };
+        for (int i = 0; i < seq.Length; i++)
+        {
+            if (!string.Equals((items[i].Command ?? "").Trim(), seq[i],
+                    System.StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(items[i].Text)) return false;
+        }
+        return true;
+    }
 }
 
 /// <summary>悬浮课表底部的常用软件 / 文件夹快捷入口项。</summary>

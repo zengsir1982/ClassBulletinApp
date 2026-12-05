@@ -296,15 +296,15 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 今日值日：班主任每天要盯的事，独立一张，不和作业混在一起。
-                     行可选中：`安排值日` 发的是选中那个班（没选就发班主任班），不用在发布窗里再挑一次 -->
+                <!-- 今天值日：班主任每天要盯的事，独立一张，不和作业混在一起。
+                     标题口径和便签的「今日主表」一致（r240）；这张卡只展示当天，所以固定是它 -->
                 <Border x:Name="CardDuty" Style="{StaticResource AppCard}" Padding="{DynamicResource WbCardPadding}" Margin="0,0,0,10">
                     <StackPanel>
                         <DockPanel>
                             <Button x:Name="BtnDutyAction" Content="安排值日 ›" Tag="duty" Style="{StaticResource WorkbenchLink}"
                                     DockPanel.Dock="Right" Click="ActionButton_Click"
                                     ToolTip="直接打开发布值日安排的窗口，发给上面选中的班（没选就发班主任班）"/>
-                            <TextBlock Text="今日值日" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock Text="今天值日" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
                             <TextBlock x:Name="TxtDutyMeta" Text="" Style="{StaticResource WorkbenchMeta}"
                                        Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>

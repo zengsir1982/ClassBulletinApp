@@ -226,7 +226,28 @@ public partial class DutyWindow : Window, IGlassSurface
 
         TxtTitle.Text = _board.DisplayTitle();
         ApplyTitleStyle(_board.TitleStyle, theme);
+        UpdateViewButton();
         RebuildContent();
+    }
+
+    private void UpdateViewButton()
+    {
+        if (BtnView == null || _board == null) return;
+        BtnView.Content = DutyPresentation.ModeLabel(_board.EffectiveViewMode());
+    }
+
+    /// <summary>视图按钮只改展示模式并落盘，方便老师不开编辑窗也能切全周 / 岗位视图。</summary>
+    private void BtnView_Click(object sender, RoutedEventArgs e)
+    {
+        if (_locked || _board == null) return;
+        string next = DutyPresentation.NextMode(_board.EffectiveViewMode());
+        _board.ViewMode = next;
+        _board.OnlyToday = next != DutyViewModes.Week;
+        _board.UpdatedAt = DateTime.Now;
+        Store.SaveDuty(_board);
+        Reload();
+        AppEvents.RaiseDutyChanged();
+        AppEvents.RaiseBackdropChanged();
     }
 
     private void ApplyTitleStyle(TextStyle? style, HomeworkTheme t)
@@ -259,8 +280,8 @@ public partial class DutyWindow : Window, IGlassSurface
         => GlassBrush.Apply(NoteBorder, settings);
 
     /// <summary>
-    /// 重建条目区：每天一行 = 星期（小字）+ 值日生姓名（正文），下面一行可选写值日内容。
-    /// 今天那一行加淡底 + 左侧竖条，跟桌面背景卡片（BackdropRenderer.BuildDutyCard）口径一致。
+    /// r238：按展示模式重建条目区。三种模式共用 DutyPresentation 的岗位 / 单元格口径。
+    /// 视图只改显示，不动数据，也不触发同步。
     /// </summary>
     private void RebuildContent()
     {
@@ -271,13 +292,13 @@ public partial class DutyWindow : Window, IGlassSurface
         var fg = ThemeHelper.Brush(t.Foreground, Color.FromRgb(0x33, 0x3B, 0x47));
         var muted = ThemeHelper.Brush(t.MutedColor, Color.FromRgb(0xB0, 0xB6, 0xBF));
         var accent = ThemeHelper.Brush(t.Accent, Color.FromRgb(0x2E, 0x7D, 0x32));
+        var line = ThemeHelper.Brush(t.BorderColor, Color.FromRgb(0xD8, 0xDE, 0xE9));
 
         var cs = _board.ContentStyle;
         double bodySize = HwTextRender.BodySize(cs);
         var bodyBrush = ThemeHelper.Brush(HwTextRender.ColorOr(cs, t.Foreground), Color.FromRgb(0x33, 0x3B, 0x47));
         var bodyWeight = HwTextRender.BoldOr(cs, false) ? FontWeights.Bold : FontWeights.Normal;
 
-        // 星期列 / 值日内容各有自己的字号颜色（默认与加设置项之前一致：12 号加粗弱色 / 11 号弱色）
         var ds = _board.DayStyle;
         double daySize = HwTextRender.ScaleSize(ds, 12);
         var dayWeight = HwTextRender.BoldOr(ds, true) ? FontWeights.Bold : FontWeights.Normal;
@@ -289,86 +310,158 @@ public partial class DutyWindow : Window, IGlassSurface
         var dutyWeight = HwTextRender.BoldOr(dutySt, false) ? FontWeights.Bold : FontWeights.Normal;
         var dutyBrush = ThemeHelper.Brush(HwTextRender.ColorOr(dutySt, t.MutedColor), Color.FromRgb(0xB0, 0xB6, 0xBF));
 
+        var roles = DutyPresentation.EffectiveRoles(_board);
+        var merged = DutyPresentation.Merge(_board);
         string todayName = BackdropRenderer.WeekDayText(DateTime.Today.DayOfWeek);
+        string mode = _board.EffectiveViewMode();
 
-        ContentPanel.Children.Clear();
-
-        var items = _board.SortedItems();
-        // ★ 「只看今天」只影响显示，不动数据：磁盘上仍是整周名单，
-        //   关掉勾选立刻回到整周，删掉的日子不会因为今天没轮到就丢。
-        if (_board.OnlyToday)
-            items = items.Where(x => WorkspaceCards.IsTodayDuty(x.Day, DateTime.Today)).ToList();
-
-        if (items.Count == 0)
+        TextBlock Txt(string text, double size, Brush color, FontWeight weight, Thickness? margin = null) => new()
         {
-            ContentPanel.Children.Add(new TextBlock
+            Text = text,
+            FontSize = size,
+            FontWeight = weight,
+            Foreground = color,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = margin ?? new Thickness(0)
+        };
+
+        Border Cell(string text, double size, Brush color, FontWeight weight, bool today, bool header)
+        {
+            var cell = new Border
             {
-                Text = _board.OnlyToday ? "（今天没有值日安排）" : "（暂无值日安排，点「编辑」添加）",
-                FontSize = 12,
-                Foreground = muted,
-                TextWrapping = TextWrapping.Wrap
-            });
+                Padding = new Thickness(6, 4, 6, 4),
+                BorderThickness = new Thickness(0.5),
+                BorderBrush = line,
+                Background = today ? SoftBrush(accent) : (header ? SoftBrush(dayBrushNormal) : null)
+            };
+            cell.Child = Txt(string.IsNullOrWhiteSpace(text) ? "—" : text, size,
+                string.IsNullOrWhiteSpace(text) ? muted : color, weight);
+            return cell;
         }
-        else
-        {
-            foreach (var it in items)
-            {
-                string day = it.DayText();
-                bool isToday = _board.HighlightToday && string.Equals(day, todayName, StringComparison.Ordinal);
-                var brush = ThemeHelper.Brush(HwTextRender.ColorOr(cs, t.Foreground), Color.FromRgb(0x33, 0x3B, 0x47));
 
-                var row = new Border
+        FrameworkElement BuildWeekMatrix()
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            foreach (var _ in roles) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(76, bodySize * 4.4)) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            foreach (var _ in DutyItem.DayNames) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var corner = Cell("星期", daySize, dayBrushNormal, dayWeight, false, true);
+            Grid.SetRow(corner, 0); Grid.SetColumn(corner, 0); grid.Children.Add(corner);
+            for (int c = 0; c < roles.Count; c++)
+            {
+                var h = Cell(roles[c], daySize, dayBrushToday, dayWeight, false, true);
+                Grid.SetRow(h, 0); Grid.SetColumn(h, c + 1); grid.Children.Add(h);
+            }
+
+            for (int r = 0; r < DutyItem.DayNames.Length; r++)
+            {
+                string day = DutyItem.DayNames[r];
+                bool today = _board.HighlightToday && !string.Equals(day, "每天", StringComparison.Ordinal)
+                             && string.Equals(day, todayName, StringComparison.Ordinal);
+                var dayCell = Cell(day, daySize, today ? dayBrushToday : dayBrushNormal, dayWeight, today, false);
+                Grid.SetRow(dayCell, r + 1); Grid.SetColumn(dayCell, 0); grid.Children.Add(dayCell);
+
+                for (int c = 0; c < roles.Count; c++)
+                {
+                    string names = DutyPresentation.CellText(merged, day, roles[c]);
+                    var cell = Cell(names, bodySize, bodyBrush, bodyWeight, today, false);
+                    Grid.SetRow(cell, r + 1); Grid.SetColumn(cell, c + 1); grid.Children.Add(cell);
+                }
+            }
+            return new ScrollViewer
+            {
+                Content = grid,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+        }
+
+        FrameworkElement BuildToday()
+        {
+            var wrap = new StackPanel();
+            var days = DutyPresentation.TodayDays(DateTime.Today);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var h1 = Cell("岗位", daySize, dayBrushNormal, dayWeight, false, true);
+            var h2 = Cell("值日人员", daySize, dayBrushNormal, dayWeight, false, true);
+            Grid.SetRow(h1, 0); Grid.SetColumn(h1, 0); grid.Children.Add(h1);
+            Grid.SetRow(h2, 0); Grid.SetColumn(h2, 1); grid.Children.Add(h2);
+
+            int row = 1;
+            foreach (string role in roles)
+            {
+                string names = string.Join("、", days.Select(d => DutyPresentation.CellText(merged, d, role))
+                    .Where(s => !string.IsNullOrWhiteSpace(s)));
+                if (names.Length == 0) continue;
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var rc = Cell(role, daySize, dayBrushToday, dayWeight, false, false);
+                var nc = Cell(names, bodySize, bodyBrush, bodyWeight, false, false);
+                Grid.SetRow(rc, row); Grid.SetColumn(rc, 0); grid.Children.Add(rc);
+                Grid.SetRow(nc, row); Grid.SetColumn(nc, 1); grid.Children.Add(nc);
+                row++;
+            }
+
+            if (row == 1)
+                wrap.Children.Add(Txt("（今天没有值日安排）", 13, muted, FontWeights.Normal));
+            else
+                wrap.Children.Add(grid);
+
+            // r240：这里原来还挂着一个「本周值日表（点击展开）」的 Expander。
+            // 便签本来就小，折叠条既占地方又让人以为「今天」页还藏着东西；
+            // 想看整周直接点底部的「视图」切到全周矩阵，一步到位。
+            return wrap;
+        }
+
+        FrameworkElement BuildRoleView()
+        {
+            var panel = new StackPanel();
+            int shown = 0;
+            foreach (string role in roles)
+            {
+                var lines = new List<string>();
+                foreach (string day in DutyItem.DayNames)
+                {
+                    string names = DutyPresentation.CellText(merged, day, role);
+                    if (!string.IsNullOrWhiteSpace(names)) lines.Add(day + "　" + names);
+                }
+                if (lines.Count == 0) continue;
+                shown++;
+                var card = new Border
                 {
                     Margin = new Thickness(0, 0, 0, 6),
-                    Padding = new Thickness(isToday ? 6 : 0, isToday ? 4 : 0, 0, isToday ? 4 : 0),
+                    Padding = new Thickness(8, 6, 8, 8),
                     CornerRadius = new CornerRadius(6),
-                    Background = isToday ? SoftBrush(ThemeHelper.Brush(t.Accent, Color.FromRgb(0x2E, 0x7D, 0x32))) : null,
-                    BorderThickness = isToday ? new Thickness(2, 0, 0, 0) : new Thickness(0),
-                    BorderBrush = isToday ? accent : null
+                    Background = SoftBrush(accent),
+                    BorderThickness = new Thickness(1, 0, 0, 0),
+                    BorderBrush = accent
                 };
-
-                var panel = new StackPanel();
-
-                var head = new StackPanel { Orientation = Orientation.Horizontal };
-                head.Children.Add(new TextBlock
-                {
-                    Text = day,
-                    FontSize = daySize,
-                    FontWeight = dayWeight,
-                    Foreground = isToday ? dayBrushToday : dayBrushNormal,
-                    Margin = new Thickness(0, 0, 8, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    MinWidth = 30
-                });
-                head.Children.Add(new TextBlock
-                {
-                    Text = string.IsNullOrWhiteSpace(it.Names) ? "（未填写）" : it.Names,
-                    FontSize = bodySize,
-                    FontWeight = bodyWeight,
-                    Foreground = isToday ? brush : bodyBrush,
-                    TextWrapping = TextWrapping.Wrap
-                });
-                panel.Children.Add(head);
-
-                if (!string.IsNullOrWhiteSpace(it.Duty))
-                    panel.Children.Add(new TextBlock
-                    {
-                        Text = it.Duty,
-                        FontSize = dutySize,
-                        FontWeight = dutyWeight,
-                        Foreground = dutyBrush,
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 1, 0, 0)
-                    });
-
-                row.Child = panel;
-                ContentPanel.Children.Add(row);
+                var body = new StackPanel();
+                body.Children.Add(Txt(role, daySize, dayBrushToday, dayWeight));
+                foreach (string lineText in lines)
+                    body.Children.Add(Txt(lineText, bodySize, bodyBrush, bodyWeight, new Thickness(0, 2, 0, 0)));
+                card.Child = body;
+                panel.Children.Add(card);
             }
+            if (shown == 0)
+                panel.Children.Add(Txt("（暂无值日安排，点「编辑」添加）", 13, muted, FontWeights.Normal));
+            return panel;
         }
+
+        ContentPanel.Children.Clear();
+        FrameworkElement view = mode == DutyViewModes.Week ? BuildWeekMatrix()
+            : mode == DutyViewModes.Role ? BuildRoleView()
+            : BuildToday();
+        ContentPanel.Children.Add(view);
 
         ContentPanel.Children.Add(new TextBlock
         {
-            Text = "更新于 " + _board.UpdatedAt.ToString("MM-dd HH:mm"),
+            Text = "更新于 " + _board.UpdatedAt.ToString("MM-dd HH:mm") + "　·　" + DutyPresentation.ModeLabel(mode),
             FontSize = 11,
             Foreground = muted,
             Margin = new Thickness(0, 6, 0, 0)

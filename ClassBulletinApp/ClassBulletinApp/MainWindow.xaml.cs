@@ -3300,19 +3300,33 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// 决定这次托盘菜单用哪一份配置。
+    /// <para>★ r240 迁移：老版本的默认是「打开控制面板 / 用户中心 / 分隔线 / 手写悬浮球 / 退出」。
+    /// 从没动过「任务栏菜单…」的人，存档里躺着的就是这一份 —— 必须换成新默认，否则升级后
+    /// 菜单还是老样子：用户中心照样显示，而轻量模式与停止播报因为固定项被拆掉反而丢了。</para>
+    /// <para>增删过、改过名字的配置一律原样用 —— 那是用户自己排的，不替他改。</para>
+    /// </summary>
+    private static System.Collections.Generic.List<TrayMenuItem> TrayMenuFor(AppSettings s)
+    {
+        var saved = s.TrayMenuItems;
+        if (saved == null || saved.Count == 0) return TrayCommands.Defaults();
+        if (TrayCommands.IsLegacyDefault(saved)) return TrayCommands.Defaults();
+        return saved;
+    }
+
+    /// <summary>
     /// 按设置重建托盘右键菜单。
-    /// <para>★ 菜单项来自 <see cref="AppSettings.TrayMenuItems"/>（用户在「任务栏菜单…」里配），
-    /// 默认只留「打开控制面板 / 用户中心 / 退出」—— 以前那排开关和自定义便签子菜单
-    /// 在控制面板里都有，塞进右键只会让菜单又长又容易点错。</para>
+    /// <para>★ 菜单项来自 <see cref="AppSettings.TrayMenuItems"/>（用户在「任务栏菜单…」里配）。
+    /// r240 起默认是「打开控制面板 / 轻量模式设置 / 桌面背景设置 ── 停止播报 / 退出」，
+    /// 涂鸦板与用户中心只作为可选项存在，默认不出现在菜单里。</para>
     /// </summary>
     private void RebuildTrayMenu()
     {
         if (_tray == null) return;
 
-        var s = Store.LoadSettings();
-        var items = s.TrayMenuItems != null && s.TrayMenuItems.Count > 0
-            ? s.TrayMenuItems
-            : TrayCommands.Defaults();
+        var items = TrayMenuFor(Store.LoadSettings());
+
+        _doodleMenu = null;   // 断掉对旧菜单的引用，否则它随旧菜单一起被 Dispose 后还会被刷新
 
         var menu = new System.Windows.Forms.ContextMenuStrip();
         foreach (var it in items)
@@ -3323,6 +3337,21 @@ public partial class MainWindow : Window
             if (cmd == TrayCommands.Separator)
             {
                 menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                continue;
+            }
+
+            // 涂鸦板不是一条普通命令，而是一个「列出现有黑板」的子菜单：
+            // 出现在用户排到的那个位置，内容每次弹出时重建（板可能刚被关掉 / 新建）
+            if (cmd == TrayCommands.DoodleRoot)
+            {
+                if (_doodleMenu != null) continue;   // 重复加了两条，只认第一条
+                _doodleMenu = new System.Windows.Forms.ToolStripMenuItem(
+                    string.IsNullOrWhiteSpace(it.Text) ? "涂鸦板" : it.Text.Trim())
+                {
+                    Tag = TrayCommands.DoodleRoot,
+                    ToolTipText = "已创建的黑板都在这里，点一下重新打开或切到前面"
+                };
+                menu.Items.Add(_doodleMenu);
                 continue;
             }
 
@@ -3347,33 +3376,6 @@ public partial class MainWindow : Window
             });
         }
 
-        // 涂鸦板：固定子菜单，不进 AppSettings.TrayMenuItems ——
-        // 那条配置是用户自己在「任务栏菜单…」里排的，程序往里塞东西会打乱他的顺序。
-        // ★ 旧版这里只有一个「新建」，板一关就没入口找回；现在列出全部已创建的板。
-        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        _doodleMenu = new System.Windows.Forms.ToolStripMenuItem("涂鸦板")
-        {
-            Tag = "doodle_root",
-            ToolTipText = "已创建的黑板都在这里，点一下重新打开或切到前面"
-        };
-        menu.Items.Add(_doodleMenu);
-
-        // 轻量模式：固定项，不写进 TrayMenuItems，避免用户重排菜单后找不到入口。
-        menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("轻量模式设置…", null, (_, _) => OpenLightModeWindow())
-        {
-            Tag = "light_mode",
-            ToolTipText = "开启轻量模式并选择优化项；被接管的设置需在轻量模式窗口修改"
-        });
-
-        // 停止播报：固定项，不写进 TrayMenuItems，避免用户重排菜单后找不到入口。
-        // 所有登录方式都显示，和悬浮课表按钮 / Ctrl+M 同一口径。
-        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator { Tag = "stop_voice_sep" });
-        menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("停止播报", null, (_, _) => RunTrayCommand(TrayCommands.StopVoice))
-        {
-            Tag = TrayCommands.StopVoice,
-            ToolTipText = "立即停止正在朗读的语音（不关提醒窗，也不改语音开关）"
-        });
-
         menu.Opening += (_, _) => UpdateTrayMenuState();
 
         var old = _tray.ContextMenuStrip;
@@ -3390,6 +3392,8 @@ public partial class MainWindow : Window
         {
             case TrayCommands.Panel: ShowMainWindow(); break;
             case TrayCommands.UserCenter: ShowMainWindow(); MainTabs.SelectedIndex = 7; break;
+            case TrayCommands.LightMode: OpenLightModeWindow(); break;
+            case TrayCommands.BackdropSettings: BtnWpSettings_Click(this, new RoutedEventArgs()); break;
             case TrayCommands.ToggleSchedule: BtnToggleSch_Click(this, new RoutedEventArgs()); break;
             case TrayCommands.ToggleNotice: BtnToggleNot_Click(this, new RoutedEventArgs()); break;
             case TrayCommands.ToggleHomework: BtnToggleHw_Click(this, new RoutedEventArgs()); break;
@@ -3499,11 +3503,6 @@ public partial class MainWindow : Window
             var b = Store.LoadSettings().Backdrop ?? new BackdropSettings();
             foreach (System.Windows.Forms.ToolStripItem item in _trayMenu.Items)
             {
-                if ((item.Tag as string) == "stop_voice_sep")
-                {
-                    item.Visible = App.StartupLoginWasManual;   // 跟「停止播报」一起藏，别留一条空分隔线
-                    continue;
-                }
                 if (item is not System.Windows.Forms.ToolStripMenuItem mi) continue;
                 switch (mi.Tag as string)
                 {
@@ -4206,7 +4205,7 @@ public partial class MainWindow : Window
             CardStyles = st.WorkspaceCardStyles,
             CardOrder = st.WorkspaceCardOrder,
             ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
-            Columns = ColumnsFrom(st.WorkspaceColRatios,
+            Columns = ColumnsFrom(st.WorkspaceColRatios, st.WorkspaceColBases,
                 WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
                 st.WorkspaceColARatio, st.WorkspaceColCRatio)
         };
@@ -4478,7 +4477,7 @@ public partial class MainWindow : Window
             Modules = WorkspaceModuleKeys.NormalizeClassroom(st.ClassroomWorkspaceModules),
             CardOrder = st.ClassroomCardOrder,
             ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2),
-            Columns = ColumnsFrom(st.ClassroomColRatios,
+            Columns = ColumnsFrom(st.ClassroomColRatios, st.ClassroomColBases,
                 WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2),
                 0, 0),
             QuickLaunch = st.QuickLaunchers ?? new List<QuickLaunchItem>()
@@ -4738,8 +4737,11 @@ public partial class MainWindow : Window
     /// 把本机存的比例串（<c>0.25,0.5,0.25</c>）解析成列宽；空 / 段数不对 / 坏值返回空，
     /// 由 <see cref="WorkbenchView"/> 回该列数的默认比例。
     /// <para>★ 兼容 v1.0.34 及以前只存过三列的 <c>WorkspaceColARatio / WorkspaceColCRatio</c>。</para>
+    /// <para>★ r240：<paramref name="basesRaw"/> 是「锁定像素宽」串（<c>0,0,320</c>），0 = 该列没锁；
+    /// 段数不对就整串作废（当没锁），绝不让错位的锁定值落到别的列上。</para>
     /// </summary>
-    private static WorkbenchColumns ColumnsFrom(string? raw, int cols, double legacyA, double legacyC)
+    private static WorkbenchColumns ColumnsFrom(string? raw, string? basesRaw, int cols,
+        double legacyA, double legacyC)
     {
         var list = new List<double>();
         if (!string.IsNullOrWhiteSpace(raw))
@@ -4751,13 +4753,23 @@ public partial class MainWindow : Window
         if (list.Count == 0 && cols == 3 && legacyA > 0 && legacyC > 0 && legacyA + legacyC < 0.95)
             list = new List<double> { legacyA, Math.Max(0.12, 1 - legacyA - legacyC), legacyC };
 
+        // 锁定宽必须逐列对齐：0 也是有效占位，不能像比例那样过滤掉
+        var bases = new List<double>();
+        if (!string.IsNullOrWhiteSpace(basesRaw))
+            foreach (var part in basesRaw.Split(','))
+                bases.Add(double.TryParse(part.Trim(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double b) && b > 0 ? b : 0);
+
         return new WorkbenchColumns
         {
-            Ratios = list.Count == cols ? list.ToArray() : System.Array.Empty<double>()
+            Ratios = list.Count == cols ? list.ToArray() : System.Array.Empty<double>(),
+            Bases = bases.Count == cols ? bases.ToArray() : System.Array.Empty<double>()
         };
     }
 
-    /// <summary>拖动工作台分隔条结束 → 把当前列数下的各列比例记在本机（教师机 / 教室机分开存）。</summary>
+    /// <summary>
+    /// 拖动分隔条 / 锁定列宽后 → 把当前列数下的各列比例与锁定宽度记在本机（教师机 / 教室机分开存）。
+    /// </summary>
     private void WorkbenchRoot_SplitRatioChanged(object sender, WorkbenchColumns cols)
     {
         try
@@ -4769,16 +4781,32 @@ public partial class MainWindow : Window
                 .Select(v => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
             if (text.Length == 0) return;
 
+            // r240：锁定宽按列序存，0 = 该列没锁。全是 0 时存空串 —— 让「一列都没锁」
+            // 和旧配置一样是空值，回退到老版本也不会读出奇怪的数
+            string bases = "";
+            var bs = cols?.Bases ?? System.Array.Empty<double>();
+            if (bs.Length == ratios.Length && bs.Any(v => v > 0))
+                bases = string.Join(",", bs.Select(v =>
+                    v > 0 && !double.IsNaN(v) && !double.IsInfinity(v)
+                        ? Math.Round(v).ToString("0", System.Globalization.CultureInfo.InvariantCulture)
+                        : "0"));
+
+            bool classroom = WorkbenchRoot.ClassroomMode;
             var s = Store.LoadSettings();
-            if (WorkbenchRoot.ClassroomMode)
+            string oldRatios = classroom ? s.ClassroomColRatios : s.WorkspaceColRatios;
+            string oldBases = classroom ? s.ClassroomColBases : s.WorkspaceColBases;
+            if (string.Equals(oldRatios, text, StringComparison.Ordinal)
+                && string.Equals(oldBases, bases, StringComparison.Ordinal)) return;
+
+            if (classroom)
             {
-                if (string.Equals(s.ClassroomColRatios, text, StringComparison.Ordinal)) return;
                 s.ClassroomColRatios = text;
+                s.ClassroomColBases = bases;
             }
             else
             {
-                if (string.Equals(s.WorkspaceColRatios, text, StringComparison.Ordinal)) return;
                 s.WorkspaceColRatios = text;
+                s.WorkspaceColBases = bases;
             }
             Store.SaveSettings(s);
         }

@@ -3295,8 +3295,10 @@ public partial class App : System.Windows.Application
                 var duty = new DutyEditWindow();
                 if (duty.PickStyle == null || duty.GridItems == null)
                     throw new Exception("值日窗缺焦点工具条 / 表格");
-                if (duty.GridItems.Columns.Count != 3)
-                    throw new Exception("值日表格应有 3 列（星期 / 姓名 / 内容），实际 " + duty.GridItems.Columns.Count);
+                // r238：不再是固定三列长表，而是「星期 + N 个岗位列」的矩阵
+                if (duty.GridItems.Columns.Count < 2
+                    || !string.Equals(duty.GridItems.Columns[0].Header?.ToString(), "星期", StringComparison.Ordinal))
+                    throw new Exception("值日矩阵缺星期列 / 岗位列，实际 " + duty.GridItems.Columns.Count);
                 duty.Close();
 
                 var cd = new CountdownEditWindow();
@@ -7052,8 +7054,28 @@ public partial class App : System.Windows.Application
                 {
                     var run = typeof(MainWindow).GetMethod("RunTrayCommand", flags);
                     if (run == null) throw new Exception("找不到托盘命令入口 RunTrayCommand");
-                    if (TrayCommands.Find(TrayCommands.StopVoice) != null)
-                        throw new Exception("停止播报是固定项，不应进用户可排的 TrayCommands.All");
+                    if (TrayCommands.Find(TrayCommands.StopVoice) == null)
+                        throw new Exception("停止播报应是可配置命令（r240 起），但不在 TrayCommands.All 里");
+
+                    // r240：默认菜单重排 —— 设置类三项 + 停止播报 / 退出；用户中心与涂鸦板不再默认出现
+                    var defs = TrayCommands.Defaults();
+                    void NeedCmd(string id, bool want, string why)
+                    {
+                        bool has = defs.Exists(x => x.Command == id);
+                        if (has != want) throw new Exception(why);
+                    }
+                    NeedCmd(TrayCommands.Panel, true, "默认菜单缺「打开控制面板」");
+                    NeedCmd(TrayCommands.LightMode, true, "默认菜单缺「轻量模式设置」");
+                    NeedCmd(TrayCommands.BackdropSettings, true, "默认菜单缺「桌面背景设置」");
+                    NeedCmd(TrayCommands.StopVoice, true, "默认菜单缺「停止播报」");
+                    NeedCmd(TrayCommands.Exit, true, "默认菜单缺「退出」");
+                    NeedCmd(TrayCommands.UserCenter, false, "「用户中心」不该留在默认菜单里");
+                    NeedCmd(TrayCommands.DoodleRoot, false, "「涂鸦板」子菜单不该默认出现在托盘里");
+
+                    if (TrayCommands.Find(TrayCommands.LightMode) == null
+                        || TrayCommands.Find(TrayCommands.BackdropSettings) == null
+                        || TrayCommands.Find(TrayCommands.DoodleRoot) == null)
+                        throw new Exception("轻量模式 / 桌面背景 / 涂鸦板 没有进可选命令清单，用户加不回来");
                     VoiceSpeaker.DiagStopCalls = 0;
                     run.Invoke(mw, new object[] { TrayCommands.StopVoice });
                     if (VoiceSpeaker.DiagStopCalls != 1)
@@ -7078,6 +7100,74 @@ public partial class App : System.Windows.Application
                 }
                 finally { rem.Close(); }
                 VoiceSpeaker.DiagStopCalls = 0;
+                return null;
+            });
+
+            // ---- r240：托盘菜单重排 + 老配置迁移（默认里不出现涂鸦板 / 用户中心）----
+            Check("r240 托盘菜单默认项正确，且 v1.0.36 的老默认配置会被迁移", () =>
+            {
+                var defs = TrayCommands.Defaults();
+                string seq = string.Join(",", defs.Select(x => x.Command));
+                string want = string.Join(",", new[]
+                {
+                    TrayCommands.Panel, TrayCommands.LightMode, TrayCommands.BackdropSettings,
+                    TrayCommands.Separator, TrayCommands.StopVoice, TrayCommands.Exit
+                });
+                if (seq != want) throw new Exception("默认菜单顺序不对：" + seq);
+                if (defs.Exists(x => x.Command == TrayCommands.UserCenter)
+                    || defs.Exists(x => x.Command == TrayCommands.DoodleRoot))
+                    throw new Exception("涂鸦板 / 用户中心不该出现在默认菜单里");
+
+                // 老默认（v1.0.36）：面板 / 用户中心 / 分隔线 / 手写悬浮球 / 退出
+                var legacy = new List<TrayMenuItem>
+                {
+                    new() { Command = TrayCommands.Panel },
+                    new() { Command = TrayCommands.UserCenter },
+                    new() { Command = TrayCommands.Separator },
+                    new() { Command = TrayCommands.ToggleHandBall },
+                    new() { Command = TrayCommands.Exit }
+                };
+                if (!TrayCommands.IsLegacyDefault(legacy))
+                    throw new Exception("没认出 v1.0.36 的老默认菜单");
+                legacy[0].Text = "我的面板";
+                if (TrayCommands.IsLegacyDefault(legacy))
+                    throw new Exception("改过名字的配置被当成默认，会覆盖用户自己的设置");
+                legacy[0].Text = "";
+                legacy.RemoveAt(1);
+                if (TrayCommands.IsLegacyDefault(legacy))
+                    throw new Exception("增删过的配置被当成默认");
+
+                var forMenu = typeof(MainWindow).GetMethod("TrayMenuFor",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                if (forMenu == null) throw new Exception("找不到 TrayMenuFor");
+
+                var st = new AppSettings
+                {
+                    TrayMenuItems = new List<TrayMenuItem>
+                    {
+                        new() { Command = TrayCommands.Panel },
+                        new() { Command = TrayCommands.UserCenter },
+                        new() { Command = TrayCommands.Separator },
+                        new() { Command = TrayCommands.ToggleHandBall },
+                        new() { Command = TrayCommands.Exit }
+                    }
+                };
+                var got = (List<TrayMenuItem>)forMenu.Invoke(null, new object[] { st })!;
+                if (got.Exists(x => x.Command == TrayCommands.UserCenter))
+                    throw new Exception("老默认配置没被迁移，用户中心还留在菜单里");
+                if (!got.Exists(x => x.Command == TrayCommands.LightMode)
+                    || !got.Exists(x => x.Command == TrayCommands.BackdropSettings))
+                    throw new Exception("老默认配置迁移后缺轻量模式 / 桌面背景设置");
+
+                // 自己排过的配置一个字都不能动
+                st.TrayMenuItems = new List<TrayMenuItem>
+                {
+                    new() { Command = TrayCommands.UserCenter, Text = "账号" },
+                    new() { Command = TrayCommands.Exit }
+                };
+                var keep = (List<TrayMenuItem>)forMenu.Invoke(null, new object[] { st })!;
+                if (keep.Count != 2 || keep[0].Text != "账号")
+                    throw new Exception("用户自己排的菜单被覆盖了");
                 return null;
             });
 
@@ -8108,6 +8198,126 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("r237 弹窗方式默认 15 秒，可切等待处理且与直接增加互斥", () =>
+            {
+                var w = new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice);
+                if (w.PopupModeBox.Items.Count != 2) throw new Exception("弹窗方式应有两档");
+                if (w.PopupModeBox.IsEnabled || w.WaitDecisionMode)
+                    throw new Exception("没勾大屏提醒时弹窗方式应禁用且默认 15 秒");
+
+                w.DiagSetRemind(true, 0);
+                if (!w.PopupModeBox.IsEnabled || w.WaitDecisionMode)
+                    throw new Exception("勾上大屏提醒后弹窗方式应可用且默认仍是 15 秒");
+
+                w.DiagSetPopupMode(true);
+                if (!w.WaitDecisionMode) throw new Exception("切到等待处理没生效");
+                if (w.AutoBox.IsEnabled) throw new Exception("等待处理与直接增加互斥，直接增加应禁用");
+
+                w.DiagSetPopupMode(false);
+                if (w.WaitDecisionMode || !w.AutoBox.IsEnabled)
+                    throw new Exception("切回 15 秒后应恢复直接增加可选");
+
+                w.DiagSetRemind(false, 0);
+                if (w.PopupModeBox.IsEnabled || w.WaitDecisionMode)
+                    throw new Exception("取消大屏提醒后弹窗方式应复位");
+                return null;
+            });
+
+            Check("r238 值日岗位矩阵：新板默认只显示今天，老 OnlyToday 仍兼容", () =>
+            {
+                var fresh = new DutyBoard();
+                if (fresh.EffectiveViewMode() != DutyViewModes.TodayFold)
+                    throw new Exception("新板默认不是「只显示今天」");
+                if (fresh.DisplayTitle() != DutyBoard.TodayDutyTitle)
+                    throw new Exception("今日模式下标题没跟着切：" + fresh.DisplayTitle());
+                if (DutyPresentation.ModeLabel(DutyViewModes.TodayFold) != "今天")
+                    throw new Exception("今日模式的标签还是旧的：" + DutyPresentation.ModeLabel(DutyViewModes.TodayFold));
+
+                var legacyAll = new DutyBoard { ViewMode = "", OnlyToday = false };
+                if (legacyAll.EffectiveViewMode() != DutyViewModes.Week)
+                    throw new Exception("老数据「看整周」被偷偷改成今日视图");
+                var legacyToday = new DutyBoard { ViewMode = "", OnlyToday = true };
+                if (legacyToday.EffectiveViewMode() != DutyViewModes.TodayFold)
+                    throw new Exception("老数据「只看今天」没兼容到今日视图");
+
+                if (DutyPresentation.NextMode(DutyViewModes.TodayFold) != DutyViewModes.Week
+                    || DutyPresentation.NextMode(DutyViewModes.Week) != DutyViewModes.Role
+                    || DutyPresentation.NextMode(DutyViewModes.Role) != DutyViewModes.TodayFold)
+                    throw new Exception("三种展示模式的循环顺序不对");
+                return null;
+            });
+
+            Check("r238 岗位预设是副本，选完只属于本班", () =>
+            {
+                var a = DutyPresentation.FromPreset("常用五岗");
+                var b = DutyPresentation.FromPreset("常用五岗");
+                if (a.Count != 5 || b.Count != 5) throw new Exception("常用五岗预设数量不对");
+                a[0] = "本班改过的扫地";
+                if (b[0] == a[0]) throw new Exception("预设库被班级改动污染了");
+
+                var board = new DutyBoard
+                {
+                    ClassKey = "七年级(3)班",
+                    Roles = b.Select(x => new DutyRole { Name = x }).ToList()
+                };
+                if (!DutyPresentation.EffectiveRoles(board).SequenceEqual(b))
+                    throw new Exception("班级岗位表没成为矩阵列");
+
+                var other = new DutyBoard { ClassKey = "七年级(4)班" };
+                if (DutyPresentation.EffectiveRoles(other).Any(x => x == a[0]))
+                    throw new Exception("别人班的岗位跑过来了");
+                return null;
+            });
+
+            Check("r238 同格老条目合并：姓名不丢、重复项留墓碑、单元格只认 (星期,岗位)", () =>
+            {
+                var board = new DutyBoard
+                {
+                    Items = new List<DutyItem>
+                    {
+                        new() { Id = "d-a1", Day = "周一", Duty = "扫地", Names = "甲" },
+                        new() { Id = "d-a2", Day = "周一", Duty = "扫地", Names = "乙" },
+                        new() { Id = "d-b1", Day = "周一", Duty = "擦黑板", Names = "丙" },
+                        new() { Id = "d-c1", Day = "周二", Duty = "扫地", Names = "丁" }
+                    }
+                };
+                var merged = DutyPresentation.Merge(board);
+                if (merged.Count != 3) throw new Exception("合并后格子数不对：" + merged.Count);
+                var a = merged.First(x => x.Day == "周一" && x.Role == "扫地");
+                if (a.Names != "甲、乙") throw new Exception("同格姓名丢了：" + a.Names);
+                if (a.Duplicates.Count != 1 || a.Duplicates[0].Id != "d-a2")
+                    throw new Exception("重复条目没留作墓碑候选");
+                if (DutyPresentation.CellText(merged, "周一", "擦黑板") != "丙")
+                    throw new Exception("另一岗位列串行了");
+
+                var roles = DutyPresentation.EffectiveRoles(new DutyBoard { Items = board.Items });
+                if (!roles.Contains("扫地") || !roles.Contains("擦黑板"))
+                    throw new Exception("老数据没反推出岗位列：" + string.Join(",", roles));
+
+                var today = DutyPresentation.TodayDays(new DateTime(2026, 12, 3)); // 周四
+                if (today.Count != 2 || today[0] != "每天" || today[1] != "周四")
+                    throw new Exception("今日主表没把「每天」并进来：" + string.Join(",", today));
+                if (board.LiveCount != 4) throw new Exception("矩阵抽取改了原始数据条数");
+                return null;
+            });
+
+            Check("r239 岗位栏末尾是「+ 添加」，双击 / 拖动 / 右键入口都在", () =>
+            {
+                var w = new DutyEditWindow();
+                try
+                {
+                    if (!w.LastRowIsAdd) throw new Exception("岗位列表末尾缺「+ 添加」行");
+                    if (w.RoleRowCount != w.RoleCount + 1)
+                        throw new Exception("岗位行数不对：岗位 " + w.RoleCount + "，含添加行应为 " + (w.RoleCount + 1));
+                    if (w.CtxRoles == null || w.MiPresets == null || w.LbRoles == null)
+                        throw new Exception("右键菜单 / 预设子菜单 / 岗位列表没挂上");
+                    if (w.MiPresets.Items.Count != DutyPresentation.PresetNames.Length)
+                        throw new Exception("预设子菜单数量不对");
+                }
+                finally { w.Close(); }
+                return null;
+            });
+
             Check("r212 教室机上课期间默认静默，只有明确放行的强提醒才弹", () =>
             {
                 // 纯函数：给不给放行完全由「本轮带 AllowDuringClass 的强提醒列表」决定。
@@ -8494,6 +8704,70 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // ---- r240：工作台卡片右键「锁定本列宽度」----
+            Check("r240 卡片右键锁定列宽：锁住的列走像素、余量归比例列、牵涉它的拖动条置灰", () =>
+            {
+                var wb2 = new WorkbenchView();
+                wb2.Render(new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = WorkspaceModuleKeys.Normalize(null, null)
+                });
+                if (wb2.DiagColumnCount != 3 || wb2.DiagVisibleColumns != 3)
+                    throw new Exception("3 列没铺满（列数 " + wb2.DiagColumnCount
+                        + "，有卡 " + wb2.DiagVisibleColumns + "）");
+
+                // ① 没锁：三列全是星号，一条像素列都不该有
+                string plain = wb2.DiagColumnWidths;
+                if (System.Array.Exists(plain.Split(','), x => !x.StartsWith("s")))
+                    throw new Exception("没锁定时不该出现像素列：" + plain);
+
+                // ② 锁第 3 列（倒计时 / 今日我的课）：它变像素，另两列继续按比例分剩下的
+                wb2.DiagSetColumnBase(2, 320);
+                string[] seg = wb2.DiagColumnWidths.Split(',');
+                if (seg.Length != 3) throw new Exception("锁定后列数不对：" + wb2.DiagColumnWidths);
+                if (seg[2] != "p320") throw new Exception("第 3 列没变成 320 像素：" + seg[2]);
+                if (!seg[0].StartsWith("s") || !seg[1].StartsWith("s"))
+                    throw new Exception("其余列应继续按比例分：" + wb2.DiagColumnWidths);
+
+                // ③ 牵涉第 3 列的两条拖动条置灰，第 1、2 列之间那条照旧能拖
+                if (!wb2.DiagSplitterEnabled(0))
+                    throw new Exception("锁第 3 列不该影响第 1、2 列之间的拖动条");
+                if (wb2.DiagSplitterEnabled(1) || wb2.DiagSplitterEnabled(2))
+                    throw new Exception("牵涉锁定列的拖动条没置灰");
+
+                // ④ 小于最小列宽的锁定值夹到 200（3 列口径）：存一个显示不出来的数没意义
+                wb2.DiagSetColumnBase(2, 120);
+                if (wb2.DiagBases.Split(',')[2] != "200")
+                    throw new Exception("锁定宽没夹到最小列宽：" + wb2.DiagBases);
+
+                // ⑤ 恢复比例：回到全星号
+                wb2.DiagSetColumnBase(2, 0);
+                if (System.Array.Exists(wb2.DiagColumnWidths.Split(','), x => !x.StartsWith("s")))
+                    throw new Exception("解锁后没回到比例：" + wb2.DiagColumnWidths);
+
+                // ⑥ 三列全锁：一条星号列都没有 = 余量就地留白，不替用户决定「给谁」
+                wb2.DiagSetColumnBase(0, 300);
+                wb2.DiagSetColumnBase(1, 500);
+                wb2.DiagSetColumnBase(2, 320);
+                if (wb2.DiagColumnWidths != "p300,p500,p320")
+                    throw new Exception("三列全锁后应全是像素：" + wb2.DiagColumnWidths);
+
+                // ⑦ 存档往返：0,0,320 能原样解析回来；段数不对整串作废，绝不落到别的列上
+                var parse = typeof(MainWindow).GetMethod("ColumnsFrom",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                if (parse == null) throw new Exception("找不到 ColumnsFrom");
+                var ok = (WorkbenchColumns)parse.Invoke(null,
+                    new object[] { "0.2,0.6,0.2", "0,0,320", 3, 0.25, 0.25 })!;
+                if (ok.BaseOf(2) != 320 || ok.IsLocked(0))
+                    throw new Exception("锁定串没解析对：" + ok.BaseOf(0) + "/" + ok.BaseOf(2));
+                var bad = (WorkbenchColumns)parse.Invoke(null,
+                    new object[] { "0.2,0.6,0.2", "320", 3, 0.25, 0.25 })!;
+                if (bad.IsLocked(2))
+                    throw new Exception("段数不对的锁定串没作废（锁定值会落到错的列上）");
+                return null;
+            });
+
             Check("r226 卡片格式：精确磅值 1 号步进 + 逐卡字号/底色（教师机与教室机各存一套）", () =>
             {
                 var def = new AppSettings();
@@ -8788,11 +9062,17 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
-            Check("r232 值日便签「只看今天」：标题跟模式走，今天判据只有一处", () =>
+            Check("r232 值日便签标题跟模式走：今天值日 / 值日安排表", () =>
             {
-                var all = new DutyBoard();
+                // r240：今日主表 = 「今天值日」；全周矩阵与岗位视图展示的都是整周 → 「值日安排表」
+                var all = new DutyBoard { ViewMode = DutyViewModes.Week };
                 if (all.DisplayTitle() != DutyBoard.AllDutyTitle)
-                    throw new Exception("默认标题不是「值日生名单」：" + all.DisplayTitle());
+                    throw new Exception("全周模式标题不是「值日安排表」：" + all.DisplayTitle());
+                if (DutyBoard.AllDutyTitle != "值日安排表")
+                    throw new Exception("全周标题文案不对：" + DutyBoard.AllDutyTitle);
+                var role = new DutyBoard { ViewMode = DutyViewModes.Role };
+                if (role.DisplayTitle() != DutyBoard.AllDutyTitle)
+                    throw new Exception("岗位视图也算整周，标题应为「值日安排表」：" + role.DisplayTitle());
                 var today = new DutyBoard { Title = "", OnlyToday = true };
                 if (today.DisplayTitle() != DutyBoard.TodayDutyTitle)
                     throw new Exception("只看今天时标题不是「今天值日」：" + today.DisplayTitle());
@@ -8823,6 +9103,34 @@ public partial class App : System.Windows.Application
                 if (kept != 2) throw new Exception("「只看今天」过滤条数不对：" + kept);
                 // ★ 数据本身一条不能少：只看今天只是显示层过滤
                 if (b.LiveCount != 3) throw new Exception("过滤把数据删了（应该只影响显示）");
+                return null;
+            });
+
+            // ---- r240：老存档里写死的「值日生名单」必须清掉，否则标题永远不跟模式走 ----
+            Check("r240 老存档里的默认标题「值日生名单」读盘时清空，自定义标题不动", () =>
+            {
+                var legacy = new DutyBoard { Title = DutyBoard.LegacyDefaultTitle, OnlyToday = true };
+                Store.ApplyDutyCompat(legacy, hasViewModeField: false);
+                if (!string.IsNullOrEmpty(legacy.Title))
+                    throw new Exception("老默认标题没被清掉：" + legacy.Title);
+                if (legacy.DisplayTitle() != DutyBoard.TodayDutyTitle)
+                    throw new Exception("清掉后标题没回到「今天值日」：" + legacy.DisplayTitle());
+
+                // 看整周时清掉之后应落到「值日安排表」
+                var week = new DutyBoard
+                {
+                    Title = DutyBoard.LegacyDefaultTitle,
+                    ViewMode = DutyViewModes.Week
+                };
+                Store.ApplyDutyCompat(week, hasViewModeField: true);
+                if (week.DisplayTitle() != DutyBoard.AllDutyTitle)
+                    throw new Exception("全周模式下清掉标题后应为「值日安排表」：" + week.DisplayTitle());
+
+                // 老师自己起的名字一个字都不能动
+                var named = new DutyBoard { Title = "三班轮值" };
+                Store.ApplyDutyCompat(named, hasViewModeField: true);
+                if (named.Title != "三班轮值")
+                    throw new Exception("自定义标题被迁移清掉了");
                 return null;
             });
 
@@ -12938,9 +13246,16 @@ public partial class App : System.Windows.Application
             UseMachine(classDir, "a-classroom");
 
             // ⑦ 坏文件 / 过期 / 通知 / 游客 / 权限 / 断连
-            File.WriteAllText(Path.Combine(msgDir, "m-bad.json"), "{ this is not json");
+            // ★ 名字必须是合法格式：r236 起「读前判重」会按文件名过滤，名字认不出就不下载，
+            //   那测的就不是「坏内容」而是「坏名字」了。这里要测的是内容坏掉仍能大声失败。
+            File.WriteAllText(
+                Path.Combine(msgDir, BoardSyncIds.MessageFileName("a-bad", "m-00000000bad0", DateTime.Now)),
+                "{ this is not json");
             var bp = BoardSyncService.Pull(new[] { cls });
             Check("坏文件大声失败且不拖垮轮询", bp.Bad >= 1 && bp.Report.Contains("坏文件"), bp.Report);
+            // ★ 清掉这份坏内容：它会每轮都被重试（名字合法就是「新文件」），留着会让后面
+            //   「稳态零下载」的断言永远不成立
+            foreach (var f in Directory.GetFiles(msgDir, "*00000000bad0.json")) File.Delete(f);
 
             UseMachine(teacherDir, "a-teacher");
             var ex = BoardSyncService.Send(Draft(BoardSyncConsts.OpUpsert, "hw-001", "过期测试", "过期",
@@ -13221,6 +13536,7 @@ public partial class App : System.Windows.Application
             UseMachine(teacherDir, "a-teacher");
             var dForce = Draft(BoardSyncConsts.OpUpsert, "", "强提醒：明天带跳绳", "明天带跳绳");
             dForce.ForceBreakReminder = true;
+            dForce.WaitDecision = true;
             var sForce = BoardSyncService.Send(dForce);
             Check("勾了「课间全屏提醒」的变更单能发出", sForce.Ok, sForce.Message);
 
@@ -13237,8 +13553,19 @@ public partial class App : System.Windows.Application
                   recForce != null && recForce.Order.ForceBreakReminder);
             var forces = BoardSyncService.LastPullForce;
             Check("只把那一条要求强提醒的记进 LastPullForce",
-                  forces.Count == 1 && forces[0].Contains("明天带跳绳"),
-                  "count=" + forces.Count + " " + string.Join("|", forces));
+                  forces.Count == 1 && forces[0].Text.Contains("明天带跳绳"),
+                  "count=" + forces.Count + " " + string.Join("|", forces.Select(x => x.Text)));
+            Check("WaitDecision 与 MsgId 随强提醒到达教室机",
+                  forces.Any(x => x.WaitDecision && x.MsgId == sForce.Order!.MsgId),
+                  string.Join("|", forces.Select(x => x.MsgId + ":" + x.WaitDecision)));
+
+            bool deferred = BoardSyncService.DeferPrompt(sForce.Order!.MsgId);
+            var deferredRec = BoardSyncService.FindRecord(sForce.Order!.MsgId);
+            Check("稍后处理是非终态延期，不写裁决、不发回执",
+                  deferred && deferredRec != null && deferredRec.LastPromptAt.HasValue
+                  && string.IsNullOrEmpty(deferredRec.Decision)
+                  && deferredRec.Status == BoardSyncConsts.StDelivered,
+                  deferredRec?.Status ?? "null");
 
             // ⑩ 语音提醒：文本与时机随变更单到达教室机，只把带语音的记进 LastPullVoice
             UseMachine(teacherDir, "a-teacher");
@@ -13651,12 +13978,15 @@ public partial class App : System.Windows.Application
             BoardSyncService.Pull(new[] { cls });
             var fullForces = BoardSyncService.LastPullForce;
             Check("ForceText 优先：全屏显示完整内容而不是一行摘要",
-                  fullForces.Any(x => x.Contains("标题：") && x.Contains("有效期至"))
-                  && !fullForces.Any(x => x == dFull.Summary),
-                  "count=" + fullForces.Count + " " + string.Join(" | ", fullForces));
+                  fullForces.Any(x => x.Text.Contains("标题：") && x.Text.Contains("有效期至"))
+                  && !fullForces.Any(x => x.Text == dFull.Summary),
+                  "count=" + fullForces.Count + " " + string.Join(" | ", fullForces.Select(x => x.Text)));
             Check("老单缺 ForceText 时回退 Summary（不会弹空白）",
-                  fullForces.Any(x => x == dLegacy.Summary),
-                  string.Join(" | ", fullForces));
+                  fullForces.Any(x => x.Text == dLegacy.Summary),
+                  string.Join(" | ", fullForces.Select(x => x.Text)));
+            Check("未勾等待处理的强提醒仍走旧全屏窗",
+                  fullForces.All(x => !x.WaitDecision),
+                  string.Join(" | ", fullForces.Select(x => x.WaitDecision.ToString())));
 
             Store.SetAppDir(classDir);   // 坏台账要写在「当前机器」的数据目录里，别测到另一台机器上
             File.WriteAllText(Path.Combine(classDir, BoardSyncConsts.StateFile), "{ broken");
@@ -13664,6 +13994,8 @@ public partial class App : System.Windows.Application
             try { BoardSyncService.LoadState(); }
             catch (InvalidDataException) { threw = true; }
             Check("坏台账大声失败（不静默当空表）", threw);
+            // ★ 断言完就把这份坏台账清掉：留着会毒到后面每一个要读台账的断言（r236 就踩到了）
+            try { File.Delete(Path.Combine(classDir, BoardSyncConsts.StateFile)); } catch { }
 
             Store.SetAppDir(cbDir);
             // ---- r146：课表更新回执（文件夹通道 / 序号 / 四态判定 / 脱敏 / 发布端面板） ----
@@ -13854,6 +14186,271 @@ public partial class App : System.Windows.Application
                 try { if (Directory.Exists(ddir)) Directory.Delete(ddir, true); } catch { }
             }
             catch (Exception dex) { Check("今日页回执诊断自身异常", false, dex.GetType().Name + ": " + dex.Message); }
+
+            // ---- r236：读前判重 + 文件名 seq 契约 + 水位 + 回执只认自己的单 ----
+            try
+            {
+                // ① 纯函数：新/旧文件名生成与解析
+                var at = new DateTime(2026, 12, 4, 15, 30, 12);
+                string mName = BoardSyncIds.MessageFileName("a-teacher", "m-0123456789ab", at);
+                bool mOk = BoardSyncIds.TryParseMessageName(mName, out string mSeq, out string mId);
+                Check("r236 消息文件名：seq 与 guid 双侧定长可解析",
+                      mName == "m-20261204153012-a-teacher-0123456789ab.json" &&
+                      mOk && mSeq == "20261204153012" && mId == "m-0123456789ab", mName);
+
+                bool lOk = BoardSyncIds.TryParseMessageName("m-a-teacher-m-0123456789ab.json",
+                                                            out string lSeq, out string lId);
+                Check("r236 旧消息文件名：仍能认出 guid，seq 为空（靠台账判重）",
+                      lOk && lSeq == "" && lId == "m-0123456789ab");
+
+                string rName = BoardSyncIds.ReceiptFileName("a-classroom", "m-0123456789ab", "rc-ba9876543210", at);
+                bool rOk = BoardSyncIds.TryParseReceiptName(rName, out string rSeq, out string rMsg, out string rId);
+                Check("r236 回执文件名：消息 guid 与回执 guid 都能取到",
+                      rOk && rSeq == "20261204153012" && rMsg == "m-0123456789ab" &&
+                      rId == "rc-ba9876543210", rName);
+
+                Check("r236 旧回执文件名：判为不可解析（跳过不读，计入 legacy）",
+                      !BoardSyncIds.TryParseReceiptName("r-a-classroom-m-0123456789ab-delivered.json",
+                                                       out _, out _, out _));
+
+                // ② 稳态零下载：第二轮不该再下载任何已入账文件
+                // ★ 用教师机跑：它的台账里有自己发出的 DirOut 记录，所以连「自己发的消息」都能被
+                //   台账挡掉；教室机那条在本诊断里被前面的「坏台账」用例删过，会出现几份孤儿文件。
+                UseMachine(teacherDir, "a-teacher");
+                BoardSyncService.Pull(new[] { cls });
+                BoardSyncService.Pull(new[] { cls });
+                var s2 = BoardSyncService.LastStats;
+                Check("r236 稳态零下载：第二轮不再下载任何消息",
+                      s2.MsgRead == 0 && s2.SkipKnown > 0, s2.Brief);
+                Check("r236 有未终结单时：消息桶与回执桶各 LIST 一次",
+                      s2.ListCalls == 2, "ListCalls=" + s2.ListCalls);
+
+                // ③ 水位单调
+                string Wm() => BoardSyncService.LoadState().Watermarks.TryGetValue(cf, out var w) ? w : "";
+                string wm1 = Wm();
+                BoardSyncService.Pull(new[] { cls });
+                string wm2 = Wm();
+                Check("r236 水位单调不减（只增不减）",
+                      wm1.Length == 14 && string.CompareOrdinal(wm2, wm1) >= 0, wm1 + " → " + wm2);
+
+                // ④ 时钟回拨：seq 比水位小的新消息仍必须收到
+                var skewed = new BoardChangeOrder
+                {
+                    Rev = BoardSyncConsts.Rev,
+                    MsgId = "m-5c0e00000001",
+                    ActorId = "a-skewed",
+                    ClassKey = cls,
+                    ClassFolder = cf,
+                    Entity = BoardSyncConsts.EntityNotice,
+                    Op = BoardSyncConsts.OpUpsert,
+                    ItemId = "nt-skew-1",
+                    Summary = "时钟回拨测试",
+                    Fields = new System.Collections.Generic.Dictionary<string, string> { ["text"] = "回拨" },
+                    ValidDay = DateTime.Today.ToString("yyyy-MM-dd"),
+                    CreatedAt = DateTime.Now.AddHours(-5)
+                };
+                File.WriteAllText(
+                    Path.Combine(msgDir, BoardSyncIds.MessageFileName(skewed.ActorId, skewed.MsgId, skewed.CreatedAt)),
+                    System.Text.Json.JsonSerializer.Serialize(skewed));
+                var pSkew = BoardSyncService.Pull(new[] { cls });
+                Check("r236 时钟回拨不漏消息（seq 小于水位也照样收到）", pSkew.Added == 1, pSkew.Report);
+
+                // ⑤ 目录被清空：水位不动，之后的新消息仍能收到
+                foreach (var f in Directory.GetFiles(msgDir, "*.json")) File.Delete(f);
+                BoardSyncService.Pull(new[] { cls });
+                string wm3 = Wm();
+                Check("r236 消息目录被清空：水位保持不变", wm3 == wm2, wm2 + " → " + wm3);
+
+                var fresh = new BoardChangeOrder
+                {
+                    Rev = BoardSyncConsts.Rev,
+                    MsgId = "m-a7e000000002",
+                    ActorId = "a-tchr2",
+                    ClassKey = cls,
+                    ClassFolder = cf,
+                    Entity = BoardSyncConsts.EntityNotice,
+                    Op = BoardSyncConsts.OpUpsert,
+                    ItemId = "nt-after-wipe",
+                    Summary = "清空后新消息",
+                    Fields = new System.Collections.Generic.Dictionary<string, string> { ["text"] = "清空后" },
+                    ValidDay = DateTime.Today.ToString("yyyy-MM-dd"),
+                    CreatedAt = DateTime.Now
+                };
+                File.WriteAllText(
+                    Path.Combine(msgDir, BoardSyncIds.MessageFileName(fresh.ActorId, fresh.MsgId, fresh.CreatedAt)),
+                    System.Text.Json.JsonSerializer.Serialize(fresh));
+                var pAfter = BoardSyncService.Pull(new[] { cls });
+                Check("r236 目录清空后的新消息仍能收到", pAfter.Added == 1, pAfter.Report);
+
+                // ⑥ 回执只读「与自己有关的」：已处理过的不再下载；旧格式回执跳过不读
+                BoardSyncService.Pull(new[] { cls });      // 先把待读回执吸收干净
+                File.WriteAllText(Path.Combine(rcDir, "r-a-oldclass-m-0123456789ab-delivered.json"), "{}");
+                BoardSyncService.Pull(new[] { cls });
+                var s6 = BoardSyncService.LastStats;
+                Check("r236 已处理过的回执不重复下载", s6.RcRead == 0, s6.Brief);
+                Check("r236 旧格式回执计入 legacy 且不被读取", s6.Legacy >= 1, "legacy=" + s6.Legacy);
+
+                // ⑦ 别人的回执不推进本机入向记录
+                UseMachine(classDir, "a-classroom");
+                BoardSyncService.Pull(new[] { cls });      // 让台账里先有入向记录
+                var sc = BoardSyncService.LastStats;
+                Check("r236 没发过单的机器完全不 LIST 回执桶（整桶跳过）",
+                      sc.ListCalls == 1 && sc.RcRead == 0, sc.Brief);
+                var stIn = BoardSyncService.LoadState();
+                var inRec = stIn.Records.FirstOrDefault(r => r.Direction == BoardSyncConsts.DirIn);
+                if (inRec != null)
+                {
+                    string before = inRec.Status;
+                    string inMsgId = inRec.MsgId;
+                    var fake = new BoardReceipt
+                    {
+                        ReceiptId = "rc-f00d00000001",
+                        MsgId = inMsgId,
+                        ActorId = "a-other-classroom",
+                        ClassFolder = cf,
+                        State = BoardSyncConsts.RcApplied,
+                        DecisionId = "applied",
+                        Note = "别的教室机应用了"
+                    };
+                    File.WriteAllText(Path.Combine(rcDir, fake.FileName),
+                                      System.Text.Json.JsonSerializer.Serialize(fake));
+                    BoardSyncService.Pull(new[] { cls });
+                    var afterRec = BoardSyncService.LoadState().Records.First(r => r.MsgId == inMsgId);
+                    Check("r236 教室机不接受别人的回执（入向记录状态不推进）",
+                          afterRec.Status == before, before + " → " + afterRec.Status);
+                }
+
+                // ⑧ 出向单全部终结后，教师机也不再 LIST 回执桶（按班判断，不是一刀切）
+                UseMachine(teacherDir, "a-teacher");
+                var stT = BoardSyncService.LoadState();
+                foreach (var r in stT.Records.Where(r => r.Direction == BoardSyncConsts.DirOut))
+                    r.Status = BoardSyncConsts.StVerified;
+                BoardSyncService.SaveState(stT);
+                BoardSyncService.Pull(new[] { cls });
+                var s8 = BoardSyncService.LastStats;
+                Check("r236 出向单全部终结后按班跳过回执桶（ListCalls=1）",
+                      s8.ListCalls == 1 && s8.SkipClass >= 1, s8.Brief);
+
+                // ⑨ 旧文件归档：只搬「已终结 + 超 14 天的回执」与「早于上学期的消息」
+                string amDir = Path.Combine(shareDir, "board", cf, BoardSyncConsts.ArchiveMessages);
+                string arDir = Path.Combine(shareDir, "board", cf, BoardSyncConsts.ArchiveReceipts);
+                var veryOld = DateTime.Now.AddDays(-130);
+
+                var deadOrder = new BoardChangeOrder
+                {
+                    Rev = BoardSyncConsts.Rev, MsgId = "m-01d000000001", ActorId = "a-teacher",
+                    ClassKey = cls, ClassFolder = cf, Entity = BoardSyncConsts.EntityNotice,
+                    Op = BoardSyncConsts.OpUpsert, ItemId = "nt-old-1", Summary = "很久以前已核对的单",
+                    ValidDay = veryOld.ToString("yyyy-MM-dd"), CreatedAt = veryOld
+                };
+                var deadRc = new BoardReceipt
+                {
+                    ReceiptId = "rc-01d000000001", MsgId = deadOrder.MsgId, ActorId = "a-classroom",
+                    ClassFolder = cf, State = BoardSyncConsts.RcApplied, DecisionId = "applied",
+                    CreatedAt = veryOld
+                };
+
+                var liveOrder = new BoardChangeOrder
+                {
+                    Rev = BoardSyncConsts.Rev, MsgId = "m-11fe00000001", ActorId = "a-teacher",
+                    ClassKey = cls, ClassFolder = cf, Entity = BoardSyncConsts.EntityNotice,
+                    Op = BoardSyncConsts.OpUpsert, ItemId = "nt-live-1", Summary = "还没人处理的单",
+                    ValidDay = DateTime.Today.ToString("yyyy-MM-dd"),
+                    CreatedAt = DateTime.Now.AddDays(-20)
+                };
+                var liveRc = new BoardReceipt
+                {
+                    ReceiptId = "rc-11fe00000001", MsgId = liveOrder.MsgId, ActorId = "a-classroom",
+                    ClassFolder = cf, State = BoardSyncConsts.RcDelivered, DecisionId = "delivered",
+                    CreatedAt = DateTime.Now.AddDays(-20)
+                };
+
+                var stA = BoardSyncService.LoadState();
+                stA.Records.Add(new BoardMessageRecord
+                {
+                    MsgId = deadOrder.MsgId, Direction = BoardSyncConsts.DirOut,
+                    Status = BoardSyncConsts.StVerified, Order = deadOrder, UpdatedAt = veryOld
+                });
+                stA.Records.Add(new BoardMessageRecord
+                {
+                    MsgId = liveOrder.MsgId, Direction = BoardSyncConsts.DirOut,
+                    Status = BoardSyncConsts.StDelivered, Order = liveOrder, UpdatedAt = DateTime.Now.AddDays(-20)
+                });
+                BoardSyncService.SaveState(stA);
+
+                File.WriteAllText(Path.Combine(msgDir, deadOrder.FileName),
+                                  System.Text.Json.JsonSerializer.Serialize(deadOrder));
+                File.WriteAllText(Path.Combine(rcDir, deadRc.FileName),
+                                  System.Text.Json.JsonSerializer.Serialize(deadRc));
+                File.WriteAllText(Path.Combine(msgDir, liveOrder.FileName),
+                                  System.Text.Json.JsonSerializer.Serialize(liveOrder));
+                File.WriteAllText(Path.Combine(rcDir, liveRc.FileName),
+                                  System.Text.Json.JsonSerializer.Serialize(liveRc));
+
+                var (mvA, amsgA) = BoardSyncService.ArchiveOld(50, force: true);
+                Check("r236 归档：已终结超 14 天的回执搬进 receipts-archive",
+                      File.Exists(Path.Combine(arDir, deadRc.FileName)) &&
+                      !File.Exists(Path.Combine(rcDir, deadRc.FileName)), amsgA);
+                Check("r236 归档：早于上学期的消息搬进 messages-archive",
+                      File.Exists(Path.Combine(amDir, deadOrder.FileName)) &&
+                      !File.Exists(Path.Combine(msgDir, deadOrder.FileName)), amsgA);
+                Check("r236 归档：未终结的单一条都不动",
+                      File.Exists(Path.Combine(msgDir, liveOrder.FileName)) &&
+                      File.Exists(Path.Combine(rcDir, liveRc.FileName)), amsgA);
+
+                UseMachine(classDir, "a-classroom");
+                var (mvC, _) = BoardSyncService.ArchiveOld(50, force: true);
+                Check("r236 归档：教室机不执行（终结判定只在教师机台账）", mvC == 0, "moved=" + mvC);
+
+                // ⑩ 批量归档：50 条已终结旧单 + 50 个回执，连跑到搬不动为止，统计失败数
+                UseMachine(teacherDir, "a-teacher");
+                int arcMsg0 = Directory.Exists(amDir) ? Directory.GetFiles(amDir, "*.json").Length : 0;
+                int arcRc0 = Directory.Exists(arDir) ? Directory.GetFiles(arDir, "*.json").Length : 0;
+                var stB = BoardSyncService.LoadState();
+                var bulkAt = DateTime.Now.AddDays(-140);
+                for (int i = 0; i < 50; i++)
+                {
+                    var o = new BoardChangeOrder
+                    {
+                        Rev = BoardSyncConsts.Rev, MsgId = "m-" + i.ToString("x12"), ActorId = "a-teacher",
+                        ClassKey = cls, ClassFolder = cf, Entity = BoardSyncConsts.EntityNotice,
+                        Op = BoardSyncConsts.OpUpsert, ItemId = "nt-bulk-" + i, Summary = "批量旧单 " + i,
+                        ValidDay = bulkAt.ToString("yyyy-MM-dd"), CreatedAt = bulkAt
+                    };
+                    stB.Records.Add(new BoardMessageRecord
+                    {
+                        MsgId = o.MsgId, Direction = BoardSyncConsts.DirOut,
+                        Status = BoardSyncConsts.StVerified, Order = o, UpdatedAt = bulkAt
+                    });
+                    File.WriteAllText(Path.Combine(msgDir, o.FileName),
+                                      System.Text.Json.JsonSerializer.Serialize(o));
+                    var rc = new BoardReceipt
+                    {
+                        ReceiptId = "rc-" + (0x1000 + i).ToString("x12"),
+                        MsgId = o.MsgId, ActorId = "a-classroom", ClassFolder = cf,
+                        State = BoardSyncConsts.RcApplied, DecisionId = "applied", CreatedAt = bulkAt
+                    };
+                    File.WriteAllText(Path.Combine(rcDir, rc.FileName),
+                                      System.Text.Json.JsonSerializer.Serialize(rc));
+                }
+                BoardSyncService.SaveState(stB);
+
+                int totalMoved = 0, rounds = 0;
+                string lastMsg = "";
+                while (rounds++ < 20)
+                {
+                    var (mvb, msgb) = BoardSyncService.ArchiveOld(50, force: true);
+                    lastMsg = msgb;
+                    totalMoved += mvb;
+                    if (mvb == 0) break;
+                }
+                int arcMsg1 = Directory.Exists(amDir) ? Directory.GetFiles(amDir, "*.json").Length : 0;
+                int arcRc1 = Directory.Exists(arDir) ? Directory.GetFiles(arDir, "*.json").Length : 0;
+                Check("r236 批量归档：50 旧单 + 50 回执全部搬走，0 失败",
+                      totalMoved == 100 && arcMsg1 - arcMsg0 == 50 && arcRc1 - arcRc0 == 50,
+                      $"搬 {totalMoved} 个 / {rounds} 轮；归档增量 消息{arcMsg1 - arcMsg0} 回执{arcRc1 - arcRc0}；末轮：{lastMsg}");
+            }
+            catch (Exception sex) { Check("读前判重诊断自身异常", false, sex.GetType().Name + ": " + sex.Message); }
 
             sb.AppendLine($"RESULT {(fail == 0 ? "PASS" : "FAIL")}  {pass}/{pass + fail}");
             File.WriteAllText(log, sb.ToString());

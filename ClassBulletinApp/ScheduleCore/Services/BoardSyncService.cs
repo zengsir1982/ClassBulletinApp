@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Encodings.Web;
@@ -40,6 +41,9 @@ public static class BoardSyncService
 
     /// <summary>最近一次明确的错误（坏文件 / 写盘失败 / 未配置数据源）。</summary>
     public static string? LastError { get; private set; }
+
+    /// <summary>最近一轮拉取的可观测指标（列目录耗时 / 下载数 / 跳过数）。</summary>
+    public static BoardPullStats LastStats { get; private set; } = new();
 
     static string StatePath => Path.Combine(Store.AppDir, BoardSyncConsts.StateFile);
 
@@ -348,14 +352,14 @@ public static class BoardSyncService
     /// <summary>同一时刻只允许一轮轮询：定时器与手动「立即检查」不会叠着跑。</summary>
     static int _pulling;
 
-    /// <summary>上一轮轮询里「发送方要求课间全屏提醒」的变更单摘要（没有就是空表）。</summary>
-    public static List<string> LastPullForce { get; private set; } = new();
+    /// <summary>上一轮轮询里「发送方要求课间全屏提醒」的提示项（没有就是空表）。</summary>
+    public static List<BoardForcePrompt> LastPullForce { get; private set; } = new();
 
     /// <summary>
-    /// 上一轮轮询里「发送方明确允许上课期间提醒」的强提醒文本（没有就是空表）。
+    /// 上一轮轮询里「发送方明确允许上课期间提醒」的强提醒提示项（没有就是空表）。
     /// <para>教室机默认上课期间静默；只有这一表非空才放行上课期间的提示卡 / 全屏。</para>
     /// </summary>
-    public static List<string> LastPullForceDuringClass { get; private set; } = new();
+    public static List<BoardForcePrompt> LastPullForceDuringClass { get; private set; } = new();
 
     /// <summary>
     /// 上一轮轮询里「发送方要求不提醒」的条数（只静默入档，不弹提示卡）。
@@ -375,6 +379,13 @@ public static class BoardSyncService
     /// </summary>
     public static int LastPullAutoApplied { get; private set; }
 
+    /// <summary>「稍后处理」后同一个全屏提示的静默期（分钟）。只是防抖，不是裁决。</summary>
+    const int PromptSuppressMinutes = 30;
+
+    static bool RecentlyPrompted(BoardMessageRecord rec)
+        => rec.LastPromptAt.HasValue
+           && DateTime.Now - rec.LastPromptAt.Value < TimeSpan.FromMinutes(PromptSuppressMinutes);
+
     /// <summary>
     /// 一次轮询：列目录（快路径）→ 只处理没见过的 MsgId → 写「已送达」回执 → 读回执推进状态。
     /// <para>★ 全程网络 I/O，<b>必须</b>在后台线程调用。早先它跑在 DispatcherTimer 的 UI 线程里，
@@ -391,8 +402,8 @@ public static class BoardSyncService
 
     static (int Added, int Bad, string Report) PullCore(IEnumerable<string> classKeys)
     {
-        LastPullForce = new List<string>();
-        LastPullForceDuringClass = new List<string>();
+        LastPullForce = new List<BoardForcePrompt>();
+        LastPullForceDuringClass = new List<BoardForcePrompt>();
         LastPullSilent = 0;
         LastPullVoice = new List<(string Text, bool Immediate)>();
         LastPullAutoApplied = 0;
@@ -410,17 +421,47 @@ public static class BoardSyncService
         var notes = new List<string>();
         var incoming = new List<(string Cf, BoardChangeOrder Order)>();
 
-        // ① 纯网络阶段：列目录 + 读消息文件，不碰本机台账
+        var stats = new BoardPullStats { Classes = keys.Length };
+        var swTotal = Stopwatch.StartNew();
+        // ★ 判重集合每轮建一次：原来是每个文件都 known.Records.Any(...)，台账一多就是 O(n²)
+        var knownIds = new HashSet<string>(known.Records.Select(r => r.MsgId), StringComparer.Ordinal);
+        var maxSeq = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // ① 纯网络阶段：列目录 + 只读「台账里没有的」消息文件，不碰本机台账
+        //    ★ 关键改动：判重从「读完再判」挪到「读之前判」。文件名里就带着 MsgId，
+        //      已入账的文件连下载都不做 —— 稳态下每轮只有 LIST，没有一次下载。
         foreach (var ck in keys)
         {
             string cf = BoardSyncIds.ClassFolder(ck);
-            foreach (var name in SafeList(t, cf, BoardSyncConsts.Messages, notes))
-            {
-                if (!name.StartsWith("m-", StringComparison.Ordinal) ||
-                    !name.EndsWith(".json", StringComparison.Ordinal)) continue;
+            var swList = Stopwatch.StartNew();
+            var names = SafeList(t, cf, BoardSyncConsts.Messages, notes);
+            swList.Stop();
+            stats.ListCalls++;
+            stats.ListMs += swList.ElapsedMilliseconds;
+            stats.NameCount += names.Count;
 
+            foreach (var name in names)
+            {
+                if (!BoardSyncIds.TryParseMessageName(name, out string seq, out string msgId))
+                {
+                    if (name.StartsWith("m-", StringComparison.Ordinal) &&
+                        name.EndsWith(".json", StringComparison.Ordinal))
+                        stats.Legacy++;            // 认不出：不计坏文件、不下载，下轮照旧
+                    continue;
+                }
+
+                if (seq.Length > 0 &&
+                    (!maxSeq.TryGetValue(cf, out string? cur) || string.CompareOrdinal(seq, cur) > 0))
+                    maxSeq[cf] = seq;
+
+                if (knownIds.Contains(msgId)) { stats.SkipKnown++; continue; }   // ★ 读之前就跳过
+
+                var swRead = Stopwatch.StartNew();
                 string? text = SafeRead(t, cf, BoardSyncConsts.Messages, name, notes);
+                swRead.Stop();
                 if (text == null) continue;
+                stats.MsgRead++;
+                stats.ReadMs += swRead.ElapsedMilliseconds;
 
                 BoardChangeOrder o;
                 try
@@ -440,8 +481,8 @@ public static class BoardSyncService
                     continue;      // 大声失败但绝不让它拖垮整轮轮询
                 }
 
-                if (o.ActorId == known.ActorId) continue;                  // 自己发的，不当收件
-                if (known.Records.Any(r => r.MsgId == o.MsgId)) continue;   // 幂等
+                if (o.ActorId == known.ActorId) continue;   // 自己发的，不当收件
+                if (!knownIds.Add(o.MsgId)) continue;       // 文件名与内容不一致时兜底幂等
                 incoming.Add((cf, o));
             }
         }
@@ -459,14 +500,15 @@ public static class BoardSyncService
             foreach (var (cf, o) in incoming)
             {
                 if (st.Records.Any(r => r.MsgId == o.MsgId)) continue;   // 锁内再判一次
-                st.Records.Add(new BoardMessageRecord
+                var rec = new BoardMessageRecord
                 {
                     MsgId = o.MsgId,
                     Direction = BoardSyncConsts.DirIn,
                     Status = BoardSyncConsts.StDelivered,
                     Order = o,
                     UpdatedAt = DateTime.Now
-                });
+                };
+                st.Records.Add(rec);
                 added++;
                 if (o.ForceBreakReminder)
                 {
@@ -476,9 +518,18 @@ public static class BoardSyncService
                         ? o.ForceText.Trim() : o.Summary;
                     if (!string.IsNullOrWhiteSpace(forceText))
                     {
-                        LastPullForce.Add(forceText);
+                        // 自动增加 / 不提醒 / 30 分钟内刚「稍后处理」过的单，不进裁决队列。
+                        bool wait = o.WaitDecision && !o.AutoApply && !o.NoRemind && !RecentlyPrompted(rec);
+                        var prompt = new BoardForcePrompt
+                        {
+                            MsgId = o.MsgId,
+                            Text = forceText,
+                            AllowDuringClass = o.AllowDuringClass,
+                            WaitDecision = wait
+                        };
+                        LastPullForce.Add(prompt);
                         // 「上课也提醒」只放行明确勾了的单；老单这个字段为 false，照旧课间才弹。
-                        if (o.AllowDuringClass) LastPullForceDuringClass.Add(forceText);
+                        if (o.AllowDuringClass) LastPullForceDuringClass.Add(prompt);
                     }
                 }
                 if (o.NoRemind) LastPullSilent++;
@@ -520,6 +571,7 @@ public static class BoardSyncService
 
             ApplyRevokes(st);
             ExpireOld(st);       // 日期过期与回执无关，先结算一次
+            AdvanceWatermarks(st, maxSeq);
             SaveState(st);
         }
 
@@ -531,7 +583,7 @@ public static class BoardSyncService
         }
 
         // ④ 读回执（网络）→ ⑤ 锁内推进状态（本机）
-        var (rcs, rcNotes) = ReadReceiptFiles(t, keys);
+        var (rcs, rcNotes) = ReadReceiptFiles(t, keys, known, stats);
         notes.AddRange(rcNotes);
         int updated;
         lock (_stateGate)
@@ -567,27 +619,216 @@ public static class BoardSyncService
             catch (Exception ex) { notes.Add("快照异常：" + ex.Message); }
         }
 
-        string report = $"新消息 {added} 条，回执推进 {updated} 条，坏文件 {bad} 个";
+        // 教师机：顺带把「终结超 14 天的回执 / 上学期以前的消息」搬进归档桶。
+        // 按小时限频、每轮最多 10 个，留在后台慢慢消化，绝不跟正常收发抢连接。
+        if (!IsClassroomMachine)
+        {
+            try
+            {
+                var (movedFiles, archiveMsg) = ArchiveOld(10);
+                if (movedFiles > 0) notes.Add(archiveMsg);
+            }
+            catch (Exception ex) { notes.Add("归档异常：" + ex.Message); }
+        }
+
+        swTotal.Stop();
+        stats.TotalMs = swTotal.ElapsedMilliseconds;
+        LastStats = stats;
+
+        string report = $"新消息 {added} 条，回执推进 {updated} 条，坏文件 {bad} 个；{stats.Brief}";
         if (notes.Count > 0) report += "；" + string.Join("；", notes.Take(6));
         return (added, bad, report);
     }
 
-    /// <summary>教师机 / 教室机共用：只读自己订阅班级的回执桶（纯网络，不碰台账）。</summary>
+    /// <summary>水位只增不减：推进到「本轮列目录里出现过的最大 seq」。</summary>
+    static void AdvanceWatermarks(BoardSyncState st, Dictionary<string, string> maxSeq)
+    {
+        if (maxSeq == null || maxSeq.Count == 0) return;
+        st.Watermarks ??= new Dictionary<string, string>();
+        foreach (var kv in maxSeq)
+        {
+            if (!st.Watermarks.TryGetValue(kv.Key, out string? old) ||
+                string.CompareOrdinal(kv.Value, old) > 0)
+                st.Watermarks[kv.Key] = kv.Value;
+        }
+    }
+
+    // ---------------- 旧文件归档（只搬不丢） ----------------
+
+    /// <summary>回执要「终结 + 冷却这么多天」才归档：放假 / 断网可能让一条单拖很久。</summary>
+    const int ReceiptArchiveDays = 14;
+    /// <summary>归档动作本身的限频（小时）：一学期才需要跑几次，没必要每轮都去扫目录。</summary>
+    const int ArchiveEveryHours = 6;
+
+    /// <summary>
+    /// 把「确定没用了」的旧文件搬进归档桶（<c>messages-archive/</c>、<c>receipts-archive/</c>），
+    /// 让活跃目录不再随学期无限长大 —— 这是 LIST 体积（也就是带宽）的唯一根治手段。
+    ///
+    /// <para>★ 只有教师机能判断「哪些单已经终结」，所以只有它执行；教室机一律 0。
+    /// ★ 回执：所属消息<b>已终结</b>且创建超过 14 天。只按时间删会把在途单的回执删掉，
+    ///   那不是少一条历史，而是六态闭环断链（界面永远挂着「已发出」）。
+    /// ★ 消息：seq 早于本学期第一周；没配校历就退回「120 天前」。
+    /// ★ 顺序永远是「读 → 写归档桶 → 删原件」，写归档失败就保留原件。FTP 没有 rename
+    ///   （FtpWebRequest 不支持 RNFR/RNTO），一个文件最多 3 次往返，所以按 <paramref name="maxFiles"/> 限量，
+    ///   留在后台几轮慢慢搬，不跟正常的收发抢连接。
+    /// </summary>
+    public static (int Moved, string Message) ArchiveOld(int maxFiles = 10, bool force = false)
+    {
+        if (IsClassroomMachine) return (0, "教室机不归档（终结判定只存在于教师机台账）。");
+        var t = GetTransport();
+        if (t == null) return (0, "未配置数据源，跳过归档。");
+        maxFiles = Math.Clamp(maxFiles, 1, 200);
+
+        BoardSyncState st;
+        lock (_stateGate) st = LoadState();
+        if (!force && st.LastArchiveAt.Year > 2000 &&
+            (DateTime.Now - st.LastArchiveAt).TotalHours < ArchiveEveryHours)
+            return (0, "归档未到期。");
+
+        // ① 可以归档的回执：属于「已终结 + 超过 14 天」的出向单
+        var cutoff = DateTime.Now.AddDays(-ReceiptArchiveDays);
+        var rcMsg = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var r in st.Records)
+        {
+            if (r.Direction != BoardSyncConsts.DirOut || !r.IsTerminal || r.Order == null) continue;
+            DateTime at = r.Order.CreatedAt.Year > 2000 ? r.Order.CreatedAt : r.UpdatedAt;
+            if (at >= cutoff) continue;
+            rcMsg.Add(BoardSyncIds.Guid12Of(r.MsgId));
+        }
+
+        // ② 可以归档的消息：早于本学期第一周（没校历就 120 天前）
+        string seqCut = MessageArchiveSeqCutoff();
+        var notes = new List<string>();
+        int moved = 0, failed = 0;
+
+        foreach (var ck in SubscribedClasses())
+        {
+            if (moved >= maxFiles) break;
+            string cf = BoardSyncIds.ClassFolder(ck);
+
+            if (rcMsg.Count > 0)
+            {
+                foreach (var name in SafeList(t, cf, BoardSyncConsts.Receipts, notes))
+                {
+                    if (moved >= maxFiles) break;
+                    if (!BoardSyncIds.TryParseReceiptName(name, out _, out string msgId, out _)) continue;
+                    if (!rcMsg.Contains(BoardSyncIds.Guid12Of(msgId))) continue;
+                    if (MoveToArchive(t, cf, BoardSyncConsts.Receipts, BoardSyncConsts.ArchiveReceipts, name))
+                        moved++;
+                    else failed++;
+                }
+            }
+
+            foreach (var name in SafeList(t, cf, BoardSyncConsts.Messages, notes))
+            {
+                if (moved >= maxFiles) break;
+                if (!BoardSyncIds.TryParseMessageName(name, out string seq, out _)) continue;
+                if (seq.Length != 14 || string.CompareOrdinal(seq, seqCut) >= 0) continue;
+                if (MoveToArchive(t, cf, BoardSyncConsts.Messages, BoardSyncConsts.ArchiveMessages, name))
+                    moved++;
+                else failed++;
+            }
+        }
+
+        lock (_stateGate)
+        {
+            var st2 = LoadState();
+            st2.LastArchiveAt = DateTime.Now;
+            SaveState(st2);
+        }
+
+        string msg = $"归档 {moved} 个文件（失败 {failed}），消息基线 {seqCut[..8]}，回执涉及 {rcMsg.Count} 条已终结单";
+        if (notes.Count > 0) msg += "；" + string.Join("；", notes.Take(3));
+        return (moved, msg);
+    }
+
+    /// <summary>消息归档的分界线：本学期第一周的 0 点；没有校历就退回 120 天前。</summary>
+    static string MessageArchiveSeqCutoff()
+    {
+        string raw = (Store.LoadSettings().SemesterStartMonday ?? "").Trim();
+        if (DateTime.TryParse(raw, out DateTime d) && d.Year > 2000) return BoardSyncIds.Seq(d);
+        return BoardSyncIds.Seq(DateTime.Today.AddDays(-120));
+    }
+
+    /// <summary>搬一个文件：读得到才写归档桶，写成功（或归档里已有）才删原件。</summary>
+    static bool MoveToArchive(IBoardTransport t, string cf, string from, string to, string name)
+    {
+        try
+        {
+            string? text = t.Read(cf, from, name);
+            if (text == null) return false;          // 读不到就别动它，留到下轮
+            t.WriteNew(cf, to, name, text);          // 返回 false = 归档里已有同名，等同成功
+            return t.Delete(cf, from, name);         // 只有确认写过去了才删
+        }
+        catch (Exception ex)
+        {
+            LastError = "归档失败 " + name + "：" + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 教师机 / 教室机共用：只读「与自己有关」的回执（纯网络，不碰台账）。
+    /// <para>★ 判定同样挪到读之前：文件名里带着「被回执的消息 guid」与「回执自己的 guid」，
+    /// 于是别人发的单的回执、本机已处理过的回执，都连下载都不做。
+    /// 教室机没有出向记录 → 整个回执目录一次都不下载。</para>
+    /// </summary>
     static (List<BoardReceipt> Items, List<string> Notes) ReadReceiptFiles(
-        IBoardTransport t, string[] keys)
+        IBoardTransport t, string[] keys, BoardSyncState known, BoardPullStats stats)
     {
         var items = new List<BoardReceipt>();
         var notes = new List<string>();
+
+        var outMsg = new HashSet<string>(
+            known.Records.Where(r => r.Direction == BoardSyncConsts.DirOut).Select(r => r.MsgId),
+            StringComparer.Ordinal);
+        var doneRc = new HashSet<string>(
+            known.Records.SelectMany(r => r.ReceiptIds ?? new List<string>()), StringComparer.Ordinal);
+
+        // ★ 跳过一：自己一张单都没发过（教室机、或从不发布的机器）→ 回执对我没有任何信息量，
+        //   这个桶一次都不 LIST。90 台教室机靠这一句把整次列目录省掉。
+        if (outMsg.Count == 0) return (items, notes);
+
+        // ★ 跳过二：按班判断 —— 只有「这个班还有未终结的出向记录（已发出 / 已送达 / 已阅）」
+        //   才需要读这个班的回执。单都核对完了，回执目录对我就是空转。
+        //   300 台教师机的大部分班订阅靠这一句省掉，比上面那条的收益更大。
+        var pendingClass = new HashSet<string>(
+            known.Records.Where(r => r.Direction == BoardSyncConsts.DirOut
+                                     && !r.IsTerminal
+                                     && r.Order != null
+                                     && !string.IsNullOrWhiteSpace(r.Order.ClassFolder))
+                         .Select(r => r.Order!.ClassFolder),
+            StringComparer.Ordinal);
+
         foreach (var ck in keys)
         {
             string cf = BoardSyncIds.ClassFolder(ck);
-            foreach (var name in SafeList(t, cf, BoardSyncConsts.Receipts, notes))
-            {
-                if (!name.StartsWith("r-", StringComparison.Ordinal) ||
-                    !name.EndsWith(".json", StringComparison.Ordinal)) continue;
+            if (!pendingClass.Contains(cf)) { stats.SkipClass++; continue; }
+            var swList = Stopwatch.StartNew();
+            var names = SafeList(t, cf, BoardSyncConsts.Receipts, notes);
+            swList.Stop();
+            stats.ListCalls++;
+            stats.ListMs += swList.ElapsedMilliseconds;
+            stats.NameCount += names.Count;
 
+            foreach (var name in names)
+            {
+                if (!BoardSyncIds.TryParseReceiptName(name, out _, out string msgId, out string receiptId))
+                {
+                    if (name.StartsWith("r-", StringComparison.Ordinal) &&
+                        name.EndsWith(".json", StringComparison.Ordinal))
+                        stats.Legacy++;        // 旧格式回执：末尾是 decision 不是 guid，跳过不读
+                    continue;
+                }
+                if (!outMsg.Contains(msgId)) { stats.SkipNoNeed++; continue; }    // 别人的单，与我无关
+                if (doneRc.Contains(receiptId)) { stats.SkipKnown++; continue; }  // 已处理过
+
+                var swRead = Stopwatch.StartNew();
                 string? text = SafeRead(t, cf, BoardSyncConsts.Receipts, name, notes);
+                swRead.Stop();
                 if (text == null) continue;
+                stats.RcRead++;
+                stats.ReadMs += swRead.ElapsedMilliseconds;
 
                 try
                 {
@@ -595,6 +836,7 @@ public static class BoardSyncService
                              ?? throw new JsonException("回执内容为空");
                     if (string.IsNullOrWhiteSpace(rp.ReceiptId) || string.IsNullOrWhiteSpace(rp.MsgId))
                         throw new InvalidDataException("回执缺少 ReceiptId / MsgId");
+                    doneRc.Add(rp.ReceiptId);
                     items.Add(rp);
                 }
                 catch (Exception ex)
@@ -618,6 +860,9 @@ public static class BoardSyncService
         {
             var rec = st.Records.FirstOrDefault(r => r.MsgId == rp.MsgId);
             if (rec == null) continue;                               // 回执比消息先到：下轮再读
+            // ★ 只有「自己发出去的单」才接受回执。教室机台账里同一个 MsgId 还有一条入向记录，
+            //   不挡的话，别的教室机点了「已应用」，本机记录也会被推成已应用 —— 390 台规模下的串状态。
+            if (rec.Direction != BoardSyncConsts.DirOut) continue;
             if (rec.ReceiptIds.Contains(rp.ReceiptId, StringComparer.Ordinal)) continue;
             rec.ReceiptIds.Add(rp.ReceiptId);
 
@@ -851,6 +1096,37 @@ public static class BoardSyncService
     }
 
     // ---------------- 接收端（教室机）应用 ----------------
+
+    /// <summary>只读取出台账里的一条记录，给全屏裁决窗显示当前可选按钮用。</summary>
+    public static BoardMessageRecord? FindRecord(string msgId)
+    {
+        if (string.IsNullOrWhiteSpace(msgId)) return null;
+        lock (_stateGate)
+        {
+            return LoadState().Records.FirstOrDefault(r => r.MsgId == msgId);
+        }
+    }
+
+    /// <summary>
+    /// 全屏弹窗里点「稍后处理」：非终态延期，不写裁决、不发回执、不改本机内容。
+    /// <para>只记 LastPromptAt 做 30 分钟防抖，记录仍是已送达 / 未处理，以后仍可正式裁决。</para>
+    /// </summary>
+    public static bool DeferPrompt(string msgId)
+    {
+        if (string.IsNullOrWhiteSpace(msgId)) return false;
+        lock (_stateGate)
+        {
+            var st = LoadState();
+            var rec = st.Records.FirstOrDefault(r => r.MsgId == msgId);
+            if (rec == null || rec.Direction != BoardSyncConsts.DirIn || rec.IsTerminal) return false;
+            rec.LastPromptAt = DateTime.Now;
+            const string note = "全屏弹窗：已选择稍后处理（未裁决，内容未改动）。";
+            if (!rec.Note.Contains("全屏弹窗：已选择稍后处理"))
+                rec.Note = string.IsNullOrWhiteSpace(rec.Note) ? note : rec.Note + "\n" + note;
+            SaveState(st);
+            return true;
+        }
+    }
 
     /// <summary>
     /// 电教管理员裁决并应用。bypassRole 只给 --sync-check 诊断用：

@@ -23,6 +23,9 @@ public static class BoardSyncConsts
     public const string Messages = "messages";
     public const string Receipts = "receipts";
     public const string Snapshots = "snapshots";
+    /// <summary>归档桶：只写不读（读端永远不 LIST 它们），用来把旧文件挪出活跃目录。</summary>
+    public const string ArchiveMessages = "messages-archive";
+    public const string ArchiveReceipts = "receipts-archive";
     public const string StateFile = "board_sync.json";
     public const int Rev = 1;
 
@@ -285,6 +288,99 @@ public static class BoardSyncIds
 
     public static string New(string prefix) => prefix + "-" + Guid.NewGuid().ToString("N")[..12];
 
+    // ---------------- 文件名契约（seq + 定长尾部 guid，见《同步协议改造_决策记录》） ----------------
+
+    /// <summary>14 位定长时间戳：字典序即时间序，用于文件名前缀与水位比较。</summary>
+    public static string Seq(DateTime at)
+        => (at.Year < 2000 ? DateTime.Now : at).ToString("yyyyMMddHHmmss");
+
+    /// <summary>从 <c>m-&lt;guid12&gt;</c> / <c>rc-&lt;guid12&gt;</c> 这类 Id 里取尾部 12 位。</summary>
+    public static string Guid12Of(string? id)
+    {
+        string s = (id ?? "").Trim();
+        int i = s.LastIndexOf('-');
+        if (i >= 0 && s.Length - i - 1 == 12) return s[(i + 1)..];
+        return s.Length >= 12 ? s[^12..] : Hash(s)[..12];
+    }
+
+    /// <summary>
+    /// 消息文件名：<c>m-&lt;seq14&gt;-&lt;actorId&gt;-&lt;msgGuid12&gt;.json</c>。
+    /// <para>★ actorId 允许含 '-'，所以只做「定长前缀 + 定长尾部」解析，中间段不切分。</para>
+    /// </summary>
+    public static string MessageFileName(string actorId, string msgId, DateTime at)
+        => "m-" + Seq(at) + "-" + (actorId ?? "") + "-" + Guid12Of(msgId) + ".json";
+
+    /// <summary>
+    /// 回执文件名：<c>r-&lt;seq14&gt;-&lt;actorId&gt;-&lt;msgGuid12&gt;-&lt;rcGuid12&gt;.json</c>。
+    /// <para>★ 回执自己的 guid 放最后、被回执的消息 guid 放它前面：两侧都能定长取，中间 actorId 不参与解析。</para>
+    /// </summary>
+    public static string ReceiptFileName(string actorId, string msgId, string receiptId, DateTime at)
+        => "r-" + Seq(at) + "-" + (actorId ?? "") + "-" + Guid12Of(msgId) + "-" + Guid12Of(receiptId) + ".json";
+
+    /// <summary>前缀是不是 14 位数字 + '-'（新格式的判定，旧文件一律不满足）。</summary>
+    static bool HasSeqPrefix(string name, out string seq)
+    {
+        seq = "";
+        if (name.Length < 16) return false;
+        for (int i = 0; i < 14; i++) if (!char.IsDigit(name[i])) return false;
+        if (name[14] != '-') return false;
+        seq = name[..14];
+        return true;
+    }
+
+    /// <summary>
+    /// 解析消息文件名。返回 true = 认得出是消息（含旧格式），<paramref name="seq"/> 为空表示无序号。
+    /// <para>旧格式 <c>m-&lt;actorId&gt;-m-&lt;guid&gt;.json</c> 的末尾 12 位仍是 guid，
+    /// 所以「尾部定长」这一招对新旧都成立，只有 seq 拿不到。</para>
+    /// </summary>
+    public static bool TryParseMessageName(string name, out string seq, out string msgId)
+    {
+        seq = ""; msgId = "";
+        if (string.IsNullOrEmpty(name)) return false;
+        if (!name.StartsWith("m-", StringComparison.Ordinal)) return false;
+        if (!name.EndsWith(".json", StringComparison.Ordinal)) return false;
+
+        string body = name[2..^5];                 // 去掉 "m-" 与 ".json"
+        if (body.Length < 12) return false;
+
+        string tail = body[^12..];
+        if (tail.Any(c => !Uri.IsHexDigit(c))) return false;
+        msgId = "m-" + tail;
+
+        // 新格式：seq 在 "m-" 之后；旧格式第一位就不是数字，seq 留空
+        HasSeqPrefix(body, out seq);
+        return true;
+    }
+
+    /// <summary>
+    /// 解析回执文件名。只认新格式；旧格式 <c>r-&lt;actorId&gt;-m-&lt;msgGuid&gt;-&lt;decision&gt;.json</c>
+    /// 末尾是 decision 不是 guid，无法定长解析 → 返回 false（调用方计入 legacy，跳过不读）。
+    /// </summary>
+    public static bool TryParseReceiptName(string name, out string seq, out string msgId, out string receiptId)
+    {
+        seq = ""; msgId = ""; receiptId = "";
+        if (string.IsNullOrEmpty(name)) return false;
+        if (!name.StartsWith("r-", StringComparison.Ordinal)) return false;
+        if (!name.EndsWith(".json", StringComparison.Ordinal)) return false;
+
+        string body = name[2..^5];
+        if (!HasSeqPrefix(body, out seq)) return false;       // 旧格式回执：直接放弃
+        // body = seq14 '-' actorId '-' msg12 '-' rc12  → 最短 14+1+0+1+12+1+12 = 41
+        if (body.Length < 41) return false;
+
+        string rc = body[^12..];
+        if (rc.Any(c => !Uri.IsHexDigit(c))) return false;
+        if (body[^13] != '-') return false;
+
+        string msg = body[^25..^13];
+        if (msg.Any(c => !Uri.IsHexDigit(c))) return false;
+        if (body[^26] != '-') return false;
+
+        receiptId = "rc-" + rc;
+        msgId = "m-" + msg;
+        return true;
+    }
+
     /// <summary>班级目录名只用 ASCII：中文班名在 GBK FTP 上会乱码。</summary>
     public static string ClassFolder(string classKey) => "c-" + Hash(classKey ?? "")[..12];
 
@@ -419,6 +515,15 @@ public class BoardChangeOrder
     public bool ForceBreakReminder { get; set; }
 
     /// <summary>
+    /// 发送方要求这条全屏强提醒<b>停留等待电教管理员直接裁决</b>（增加 / 替换 / 稍后处理），
+    /// 不再按 15 秒自动关闭。
+    /// <para>★ 默认 false：老消息与未勾选的强提醒仍走原「课表变化全屏窗」，行为不变。</para>
+    /// <para>★ 只在 <see cref="ForceBreakReminder"/> 为 true 时有意义；与 AutoApply / NoRemind 互斥。</para>
+    /// <para>★ 老客户端反序列化时忽略这个新字段，不会崩。</para>
+    /// </summary>
+    public bool WaitDecision { get; set; }
+
+    /// <summary>
     /// 发送方明确允许<b>上课期间</b>也弹提示卡 / 全屏提醒（特殊情况才用）。
     /// <para>★ 默认 false：老单没有这个字段，教室机上课期间照旧静默入档，行为不变。</para>
     /// <para>发布窗「提醒时机」下拉选「上课也提醒」时写入，且必须由老师二次确认；
@@ -458,8 +563,20 @@ public class BoardChangeOrder
     [JsonIgnore] public bool IsRevoke => Op == BoardSyncConsts.OpRevoke;
     /// <summary>是不是「一次安排一周」的整周值日单。</summary>
     [JsonIgnore] public bool IsWeeklyDuty => Entity == BoardSyncConsts.EntityDuty && WeekRows.Count > 0;
-    [JsonIgnore] public string FileName => $"m-{ActorId}-{MsgId}.json";
+    [JsonIgnore] public string FileName => BoardSyncIds.MessageFileName(ActorId, MsgId, CreatedAt);
     [JsonIgnore] public string DisplayFields => BoardSyncConsts.FormatFields(Fields);
+}
+
+/// <summary>
+/// 全屏强提醒提示项：从 LastPullForce 里取代裸字符串，带 MsgId 才能直接裁决。
+/// <para>只活在内存中，不进台账 JSON、不进共享目录。</para>
+/// </summary>
+public sealed class BoardForcePrompt
+{
+    public string MsgId { get; set; } = "";
+    public string Text { get; set; } = "";
+    public bool AllowDuringClass { get; set; }
+    public bool WaitDecision { get; set; }
 }
 
 /// <summary>
@@ -513,7 +630,7 @@ public class BoardReceipt
     public string Note { get; set; } = "";
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
-    [JsonIgnore] public string FileName => $"r-{ActorId}-{MsgId}-{DecisionId}.json";
+    [JsonIgnore] public string FileName => BoardSyncIds.ReceiptFileName(ActorId, MsgId, ReceiptId, CreatedAt);
 }
 
 /// <summary>本机消息台账里的一条（同一 MsgId 只有一条，靠 MsgId 幂等）。</summary>
@@ -532,6 +649,12 @@ public class BoardMessageRecord
     public string ArchivedBoard { get; set; } = "";
     public string Note { get; set; } = "";
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
+
+    /// <summary>
+    /// 上一次在全屏弹窗里选择「稍后处理」的时间。只是防抖，不是裁决。
+    /// <para>非终态：记录仍是已送达 / 未处理，以后仍可正式裁决。</para>
+    /// </summary>
+    public DateTime? LastPromptAt { get; set; }
 
     // ---- 回执明细（教师机核对视图排版用，全部由回执带回，不猜、不重新拼） ----
     public Dictionary<string, string> AppliedFields { get; set; } = new();
@@ -557,6 +680,52 @@ public class BoardSyncState
     public int Rev { get; set; } = BoardSyncConsts.Rev;
     public string ActorId { get; set; } = "";
     public List<BoardMessageRecord> Records { get; set; } = new();
+
+    /// <summary>
+    /// 每个班级目录的读取水位（14 位 seq）：只推进到「本轮列目录里出现过的最大 seq」，
+    /// 不推进到「已读」。未知文件无论如何都会被读，所以推过它也不会丢消息。
+    /// <para>★ 现在的作用是给「将来修剪台账」留安全网：修剪条件必须是
+    /// 「seq &lt; 水位」且文件已不在目录里，否则老文件会因 MsgId 被 prune 而复活、重弹一次提醒。</para>
+    /// </summary>
+    public Dictionary<string, string> Watermarks { get; set; } = new();
+
+    /// <summary>上一次执行「旧文件归档」的时间（教师机才有意义）；用来限频，避免每轮都去搬。</summary>
+    public DateTime LastArchiveAt { get; set; }
+}
+
+/// <summary>
+/// 一轮拉取的可观测指标（每轮重算，进 Pull 报告）。
+/// <para>★ 判断「要不要给目录分学期 / 要不要上 manifest」的唯一依据是 <see cref="ListMs"/> 与
+/// <see cref="ReadMs"/> 的比值，不是感觉。</para>
+/// </summary>
+public sealed class BoardPullStats
+{
+    public int Classes { get; set; }
+    public int ListCalls { get; set; }
+    public long ListMs { get; set; }
+    public int NameCount { get; set; }
+    /// <summary>实际下载的消息文件数（0 = 纯增量，本轮没有新消息）。</summary>
+    public int MsgRead { get; set; }
+    /// <summary>实际下载的回执文件数（教室机不发单时应恒为 0）。</summary>
+    public int RcRead { get; set; }
+    public int ReadCount => MsgRead + RcRead;
+    public long ReadMs { get; set; }
+    /// <summary>因已入账跳过（零下载）。</summary>
+    public int SkipKnown { get; set; }
+    /// <summary>因与自己无关跳过（零下载）：别人的回执、解析不出的名字。</summary>
+    public int SkipNoNeed { get; set; }
+    /// <summary>整桶跳过（零 LIST）：不需要读回执的班级。</summary>
+    public int SkipClass { get; set; }
+    /// <summary>旧格式 / 无法解析：消息的旧文件名仍能用，这里主要指旧格式回执。</summary>
+    public int Legacy { get; set; }
+    public long TotalMs { get; set; }
+
+    public void Reset() { Classes = ListCalls = NameCount = MsgRead = RcRead = SkipKnown = SkipNoNeed = SkipClass = Legacy = 0; ListMs = ReadMs = TotalMs = 0; }
+
+    public string Brief => $"班级 {Classes}，列目录 {ListCalls} 次/{ListMs}ms，"
+                         + $"文件名 {NameCount}，下载 {ReadCount} 个（消息 {MsgRead} / 回执 {RcRead}）/{ReadMs}ms，"
+                         + $"跳过 {SkipKnown + SkipNoNeed}（已入账 {SkipKnown} / 无关 {SkipNoNeed}），"
+                         + $"整桶跳过 {SkipClass}，旧格式 {Legacy}，整轮 {TotalMs}ms";
 }
 
 /// <summary>教室机内容快照里的一条：稳定 Id + 字段 + 当前值签名。</summary>

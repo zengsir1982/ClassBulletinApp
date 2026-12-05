@@ -175,15 +175,22 @@ public partial class WorkbenchSettingsWindow : Window
         if (_classroom)
         {
             // 列数变了就清掉旧比例：2 列的比例拿去分 3 列会算出一堆怪数字
+            // r240：锁定宽度同样按列序存，列数一变也必须一起清，否则第 2 列的锁定值会落到第 3 列
             if (WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2) != cols)
+            {
                 st.ClassroomColRatios = "";
+                st.ClassroomColBases = "";
+            }
             st.ClassroomColumnCount = cols;
             st.ClassroomWorkspaceModules = Collect();
         }
         else
         {
             if (WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3) != cols)
+            {
                 st.WorkspaceColRatios = "";
+                st.WorkspaceColBases = "";
+            }
             st.WorkspaceColumnCount = cols;
             st.WorkspacePreset = CurrentPreset;
             st.WorkspaceModules = Collect();

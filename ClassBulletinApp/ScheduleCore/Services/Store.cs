@@ -423,8 +423,34 @@ public static class Store
     public static DutyBoard LoadDuty()
     {
         var board = ReadJsonOrNull<DutyBoard>(DutyPath) ?? new DutyBoard();
+        bool hasViewMode = false;
+        if (File.Exists(DutyPath))
+        {
+            try
+            {
+                string raw = File.ReadAllText(DutyPath);
+                hasViewMode = raw.IndexOf("\"ViewMode\"", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { }
+        }
+        ApplyDutyCompat(board, hasViewMode);
         EnsureIdsInMemory(board);
         return board;
+    }
+
+    /// <summary>
+    /// 读盘后的兼容修正，纯函数 —— 诊断可以直接喂对象，不必真的写文件。
+    /// <para>r238：老文件没有 ViewMode，清成空串后 <see cref="DutyBoard.EffectiveViewMode"/> 继续听 OnlyToday，
+    /// 不会把老师原来「看整周」的便签悄悄切成今日主表。</para>
+    /// <para>r240：老版本会把默认标题「值日生名单」原样写进 duty.json。不清掉的话 Title 永远非空，
+    /// 「看当天 = 今天值日 / 看整周 = 值日安排表」就再也不会生效。用户自己起的名不动。</para>
+    /// </summary>
+    public static void ApplyDutyCompat(DutyBoard board, bool hasViewModeField)
+    {
+        if (board == null) return;
+        if (!hasViewModeField) board.ViewMode = "";
+        if (string.Equals((board.Title ?? "").Trim(), DutyBoard.LegacyDefaultTitle, StringComparison.Ordinal))
+            board.Title = "";
     }
 
     /// <summary>

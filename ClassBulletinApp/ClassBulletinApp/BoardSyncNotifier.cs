@@ -30,6 +30,7 @@ public static class BoardSyncNotifier
     static DispatcherTimer? _snapshotTimer;
     static BoardSyncPopup? _popup;
     static FullScreenReminderWindow? _full;
+    static BoardDecisionFullScreenWindow? _decisionFull;
 
     /// <summary>轮询防重入：上一轮还没回来就不再发起新的（定时器到点也不排队）。</summary>
     static int _ticking;
@@ -206,9 +207,9 @@ public static class BoardSyncNotifier
     /// 回到 UI 线程后再决定弹什么 / 念什么：上课时间不弹窗、不念「课间播」的语音，只入档。
     /// <para>语音与弹窗是两条独立的路：教室机可能关掉了弹提示卡，但仍希望把通知念出来。</para>
     /// </summary>
-    static void OnPulled(int added, List<string> forces,
+    static void OnPulled(int added, List<BoardForcePrompt> forces,
                          List<(string Text, bool Immediate)> voices, int autoApplied = 0,
-                         List<string>? forcesDuringClass = null, int silent = 0)
+                         List<BoardForcePrompt>? forcesDuringClass = null, int silent = 0)
     {
         try
         {
@@ -264,7 +265,7 @@ public static class BoardSyncNotifier
 
             // 上课期间默认静默；只有发送方明确勾了「上课也提醒」的强提醒才放行。
             // 老单没有这个标记 → forcesClass 为空 → 行为和原来完全一样。
-            var allow = forcesDuringClass ?? new List<string>();
+            var allow = forcesDuringClass ?? new List<BoardForcePrompt>();
             bool duringClassAlert = inClass && allow.Count > 0;
             if (inClass && !duringClassAlert) return;
 
@@ -302,34 +303,60 @@ public static class BoardSyncNotifier
         }
     }
 
-    /// <summary>课间全屏提醒：复用「课表变化提醒」的整屏窗与外观，只是换个标签与文案。</summary>
-    static void ShowFullScreen(List<string> forces, AppSettings s)
+    /// <summary>
+    /// 课间全屏提醒分流：带 WaitDecision 的新单走专用裁决窗；老单仍走原「课表变化提醒」窗。
+    /// </summary>
+    static void ShowFullScreen(List<BoardForcePrompt> forces, AppSettings s)
     {
         try
         {
-            if (_full == null)
-            {
-                _full = new FullScreenReminderWindow();
-                _full.Closed += (_, _) => _full = null;
-            }
+            var wait = forces.Where(p => p.WaitDecision).ToList();
+            var legacy = forces.Where(p => !p.WaitDecision).Select(p => p.Text).ToList();
 
-            string title = forces.Count == 1
-                ? forces[0]
-                : $"有 {forces.Count} 条信息需要全班注意";
-            string detail = forces.Count == 1
-                ? "教师机发来一条需要当场提醒的信息，请电教管理员在信息管理器里确认后应用。"
-                : "分别是：" + string.Join("；", forces.Take(3))
-                  + (forces.Count > 3 ? $"……（共 {forces.Count} 条）" : "")
-                  + "\n请电教管理员在信息管理器里逐条确认后应用。";
-
-            int sec = Math.Clamp(s.Reminder?.ChangeSeconds ?? 15, 5, 60);
-            _full.ShowReminder(title, detail, sec, s.Reminder, "班级信息");
+            if (wait.Count > 0) ShowDecision(wait, s);
+            if (legacy.Count > 0) ShowLegacyFullScreen(legacy, s);
         }
         catch (Exception ex)
         {
-            _full = null;      // 窗被关掉 / 出错就重造一个，别让强提醒从此失效
+            _full = null;           // 窗被关掉 / 出错就重造一个，别让强提醒从此失效
+            _decisionFull = null;
             Debug.WriteLine("[BoardSync fullscreen] " + ex.Message);
         }
+    }
+
+    /// <summary>新单：打开 / 追加专用全屏裁决窗，不自动关闭。</summary>
+    static void ShowDecision(List<BoardForcePrompt> prompts, AppSettings s)
+    {
+        if (!UserSession.IsStudent) return;
+        if (_decisionFull == null)
+        {
+            _decisionFull = new BoardDecisionFullScreenWindow();
+            _decisionFull.Closed += (_, _) => _decisionFull = null;
+        }
+        if (_decisionFull.IsVisible) _decisionFull.Append(prompts);
+        else _decisionFull.ShowDecision(prompts, s.Reminder, "班级信息 · 等待处理");
+    }
+
+    /// <summary>老单：复用「课表变化提醒」的整屏窗与外观，15 秒自动关闭。</summary>
+    static void ShowLegacyFullScreen(List<string> forces, AppSettings s)
+    {
+        if (_full == null)
+        {
+            _full = new FullScreenReminderWindow();
+            _full.Closed += (_, _) => _full = null;
+        }
+
+        string title = forces.Count == 1
+            ? forces[0]
+            : $"有 {forces.Count} 条信息需要全班注意";
+        string detail = forces.Count == 1
+            ? "教师机发来一条需要当场提醒的信息，请电教管理员在信息管理器里确认后应用。"
+            : "分别是：" + string.Join("；", forces.Take(3))
+              + (forces.Count > 3 ? $"……（共 {forces.Count} 条）" : "")
+              + "\n请电教管理员在信息管理器里逐条确认后应用。";
+
+        int sec = Math.Clamp(s.Reminder?.ChangeSeconds ?? 15, 5, 60);
+        _full.ShowReminder(title, detail, sec, s.Reminder, "班级信息");
     }
 }
 

@@ -206,6 +206,19 @@ public class BoardSyncWindow : Window
         var btnSnap = new Wpf.Button { Content = "👀 教室机当前内容", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 10, 0) };
         btnSnap.Click += (_, _) => ShowSnapshot();
         head.Children.Add(btnSnap);
+        // r236：手动归档入口。会删除活跃目录里的原件，所以教室机 / 学生禁用，且点击必须二次确认。
+        var btnArchive = new Wpf.Button
+        {
+            Content = "🧹 立即归档旧文件…",
+            Padding = new Thickness(12, 5, 12, 5),
+            Margin = new Thickness(0, 0, 10, 0),
+            IsEnabled = !BoardSyncService.IsClassroomMachine && !UserSession.IsStudent,
+            ToolTip = BoardSyncService.IsClassroomMachine
+                ? "归档只在教师机执行：终结判定存储在教师机台账里。"
+                : "把「已终结超 14 天的回执」和「上学期以前的消息」搬进归档目录，活跃目录里的原件会被删除。归档失败则原件保留。"
+        };
+        btnArchive.Click += (_, _) => DoArchiveNow();
+        head.Children.Add(btnArchive);
         _send.Click += (_, _) => DoSend();
         head.Children.Add(_send);
 
@@ -566,6 +579,34 @@ public class BoardSyncWindow : Window
         catch (Exception ex)
         {
             _status.Text = "检查失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// r236：手动触发一次归档。绕过 6 小时限频，但限量 200 个（FTP 上每个文件最多 4 次往返），
+    /// 网络 I/O 走后台线程，绝不在 UI 线程等共享盘。
+    /// </summary>
+    async void DoArchiveNow()
+    {
+        var ask = MessageBox.Show(this,
+            "将把以下旧文件搬进归档目录，活跃目录里的原件会被删除：\n"
+            + "• 已终结且超过 14 天的回执\n"
+            + "• 上学期以前的消息\n\n"
+            + "顺序是「先写进归档目录，成功才删原件」，失败的文件会原样保留，不会丢数据。\n"
+            + "一次最多搬 200 个，没搬完可以再点一次。确定继续吗？",
+            "立即归档旧文件", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (ask != MessageBoxResult.Yes) return;
+
+        _status.Text = "正在归档旧文件（每个文件要往返几次共享盘，可能要几十秒）…";
+        try
+        {
+            var (moved, msg) = await Task.Run(() => BoardSyncService.ArchiveOld(200, force: true));
+            _status.Text = msg + (moved == 0 ? "；没有需要归档的文件。" : "。");
+            Refresh();
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "归档失败：" + ex.Message;
         }
     }
 

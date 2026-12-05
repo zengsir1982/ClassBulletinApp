@@ -1,9 +1,9 @@
 <Window x:Class="ClassBulletinApp.DutyWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="值日生名单" WindowStyle="None" ResizeMode="CanResize"
+        Title="值日安排" WindowStyle="None" ResizeMode="CanResize"
         ShowInTaskbar="False" AllowsTransparency="True" Background="Transparent"
-        Width="320" Height="300" MinWidth="220" MinHeight="150"
+        Width="440" Height="320" MinWidth="280" MinHeight="180"
         Loaded="Window_Loaded" SourceInitialized="Window_SourceInitialized"
         LocationChanged="Window_LocationChanged" SizeChanged="Window_SizeChanged">
     <Border x:Name="NoteBorder" CornerRadius="12" BorderThickness="1"
@@ -24,7 +24,7 @@
                     <Button x:Name="BtnHide" DockPanel.Dock="Right" Content="✕" Click="BtnHide_Click"
                             Style="{StaticResource FloatCloseButton}" Foreground="#1B5E20"
                             ToolTip="隐藏值日生名单（可在控制面板、托盘或悬浮课表「值日」重新打开）"/>
-                    <TextBlock x:Name="TxtTitle" Text="值日生名单" Style="{StaticResource FloatTitle}"
+                    <TextBlock x:Name="TxtTitle" Text="今天值日" Style="{StaticResource FloatTitle}"
                                Foreground="#1B5E20"/>
                 </DockPanel>
             </Border>
@@ -45,6 +45,9 @@
                     <Button x:Name="BtnLock" DockPanel.Dock="Left" Content="🔓" Click="BtnLock_Click"
                             Style="{StaticResource FloatFooterButton}" Margin="6,0,0,0"
                             ToolTip="锁定后不能移动 / 缩放 / 编辑，防止误操作"/>
+                    <Button x:Name="BtnView" DockPanel.Dock="Left" Content="视图" Click="BtnView_Click"
+                            Style="{StaticResource FloatFooterButton}" Margin="6,0,0,0"
+                            ToolTip="循环切换：今天 → 全周矩阵 → 岗位视图"/>
                     <Button x:Name="BtnWp" DockPanel.Dock="Right" Content="设为背景" Click="BtnWp_Click"
                             Style="{StaticResource FloatFooterButton}" Margin="6,0,0,0"
                             ToolTip="按「现在的位置和大小」一键设为桌面背景，并隐藏本便签"/>

@@ -7,7 +7,39 @@ using System.Runtime.CompilerServices;
 namespace ScheduleCore.Models;
 
 /// <summary>
-/// 值日生名单便签：按星期列出每天的值日安排，默认高亮「今天」。
+/// 值日展示模式（r238 岗位矩阵）。<br/>
+/// 模式只影响显示，不动条目、不产生变更单字段。老数据 ViewMode 为空时按 OnlyToday 兼容。
+/// </summary>
+public static class DutyViewModes
+{
+    /// <summary>只显示今天：岗位 / 值日人员两列的小表（默认）。</summary>
+    public const string TodayFold = "TodayFold";
+
+    /// <summary>岗位横向、星期纵向的全周矩阵。</summary>
+    public const string Week = "Week";
+
+    /// <summary>按岗位分组的岗位视图。</summary>
+    public const string Role = "Role";
+
+    public static bool IsValid(string? mode) => mode is TodayFold or Week or Role;
+}
+
+/// <summary>
+/// 班级自己的岗位定义。一个班一份（跟着 <see cref="DutyBoard.ClassKey"/>），预设只是复制起点。
+/// </summary>
+public sealed class DutyRole
+{
+    /// <summary>岗位稳定标识；改名不影响 Id。</summary>
+    public string Id { get; set; } = "";
+
+    /// <summary>岗位显示名（矩阵表头）。</summary>
+    public string Name { get; set; } = "";
+
+    public DutyRole Clone() => new() { Id = Id, Name = Name };
+}
+
+/// <summary>
+/// 值日生名单便签：按岗位 × 星期矩阵列出值日安排，默认高亮「今天」。
 /// 风格与作业/缺交便签一致（主题 + 标题样式 + 内容样式），可悬浮、可设为桌面背景。
 /// </summary>
 public class DutyBoard
@@ -26,7 +58,8 @@ public class DutyBoard
     [System.Text.Json.Serialization.JsonIgnore]
     public int LiveCount => (Items ?? new List<DutyItem>()).Count(x => !x.Deleted);
 
-    public string Title { get; set; } = "值日生名单";
+    /// <summary>用户自定义标题；空 = 按展示模式给默认标题（今天 / 整周）。</summary>
+    public string Title { get; set; } = "";
 
     /// <summary>标题样式：字号 / 颜色 / 加粗；空 = 主题标题色 + 加粗 + 标准档。</summary>
     // r69：新建字段默认「特大 + 默认墨色」（与作业公示一致）。JSON 里带 sizeLevel 的老数据
@@ -58,24 +91,52 @@ public class DutyBoard
     /// </summary>
     public bool OnlyToday { get; set; }
 
+    /// <summary>
+    /// r238：班级自己的岗位表。<br/>
+    /// 预设只是起点，选完复制到本班；这里为空时从条目的 <see cref="DutyItem.Duty"/> 推导。
+    /// </summary>
+    public List<DutyRole> Roles { get; set; } = new();
+
+    /// <summary>
+    /// r238：展示模式（<see cref="DutyViewModes"/>）。<br/>
+    /// 空值留给老数据：按 <see cref="OnlyToday"/> 兼容。新模式只影响显示，不写变更单字段。
+    /// </summary>
+    public string ViewMode { get; set; } = DutyViewModes.TodayFold;
+
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
 
     /// <summary>
     /// 便签 / 桌面背景上真正显示的标题：用户填了就用用户的；
-    /// 留空时按模式给默认值（只看今天 =「今天值日」，看整周 =「值日生名单」）。
+    /// 留空时按模式给默认值（只看今天 =「今天值日」，看整周 / 岗位视图 =「值日安排表」）。
     /// </summary>
     public string DisplayTitle()
     {
         string t = (Title ?? "").Trim();
         if (t.Length > 0) return t;
-        return OnlyToday ? TodayDutyTitle : AllDutyTitle;
+        // 只有「今日主表」算当天；全周矩阵和岗位视图展示的都是整周安排
+        return EffectiveViewMode() == DutyViewModes.TodayFold ? TodayDutyTitle : AllDutyTitle;
     }
 
-    /// <summary>整周名单的默认标题。</summary>
-    public const string AllDutyTitle = "值日生名单";
+    /// <summary>
+    /// 真正生效的展示模式：新板默认「只显示今天」；<br/>
+    /// 老数据没写 ViewMode 时继续听 OnlyToday，不把老师原来的「看整周」偷偷改掉。
+    /// </summary>
+    public string EffectiveViewMode()
+        => DutyViewModes.IsValid(ViewMode)
+            ? ViewMode
+            : (OnlyToday ? DutyViewModes.TodayFold : DutyViewModes.Week);
+
+    /// <summary>整周安排的默认标题（全周矩阵 / 岗位视图都用它）。</summary>
+    public const string AllDutyTitle = "值日安排表";
 
     /// <summary>只看今天时的默认标题。</summary>
     public const string TodayDutyTitle = "今天值日";
+
+    /// <summary>
+    /// v1.0.36 及以前写进 <c>duty.json</c> 的默认标题。读盘时见到它必须清掉 ——
+    /// 否则 <see cref="Title"/> 永远非空，标题就再也不会跟着模式变了。
+    /// </summary>
+    public const string LegacyDefaultTitle = "值日生名单";
 
     /// <summary>
     /// 按「周一…周日」排序，「每天」排在最前。

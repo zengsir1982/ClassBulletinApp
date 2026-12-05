@@ -39,6 +39,13 @@ public interface IBoardTransport
     /// </summary>
     bool WriteOwn(string classFolder, string bucket, string name, string text);
 
+    /// <summary>
+    /// 删除一个文件（不存在视为成功）。<b>只给「归档搬走」用</b>：
+    /// 调用方必须先把它写进归档目录并确认成功，再删原件 —— 删是不可逆的。
+    /// FTP 没有 rename（FtpWebRequest 不支持 RNFR/RNTO），归档只能 RETR → STOR → DELE。
+    /// </summary>
+    bool Delete(string classFolder, string bucket, string name);
+
     (bool Ok, string Message) Test();
 }
 
@@ -152,6 +159,18 @@ public class FolderBoardTransport : IBoardTransport
         }
     }
 
+    public bool Delete(string classFolder, string bucket, string name)
+    {
+        try
+        {
+            var p = Path.Combine(DirOf(classFolder, bucket), name);
+            if (File.Exists(p)) File.Delete(p);
+            return true;                 // 本来就不在 = 目标已达成，幂等成功
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     public (bool Ok, string Message) Test()
     {
         try
@@ -165,7 +184,6 @@ public class FolderBoardTransport : IBoardTransport
         }
     }
 }
-
 /// <summary>
 /// FTP 兼容实现：RETR / STOR / NLST / MKD。
 /// 服务器不支持列目录时，慢路径全量对账会失败并明确报错，不会静默丢消息。
@@ -294,6 +312,24 @@ public class FtpBoardTransport : IBoardTransport
         using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
         using var resp = (FtpWebResponse)req.GetResponse();
         return true;
+    }
+
+    public bool Delete(string classFolder, string bucket, string name)
+    {
+        try
+        {
+            var req = Make(DirUrl(classFolder, bucket) + name, WebRequestMethods.Ftp.DeleteFile);
+            using var resp = (FtpWebResponse)req.GetResponse();
+            return true;
+        }
+        catch (WebException we) when (IsMissing(we))
+        {
+            return true;                 // 已经不在了：等价于删成功
+        }
+        catch (WebException)
+        {
+            return false;                // 权限 / 被占用：归档这一步失败，原件保留，下轮再来
+        }
     }
 
     public (bool Ok, string Message) Test()

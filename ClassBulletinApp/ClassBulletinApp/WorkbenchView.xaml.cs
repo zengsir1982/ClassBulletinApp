@@ -22,6 +22,20 @@ public sealed class WorkbenchColumns
     /// <summary>每列占的星号比例，长度 = 当前列数。空 = 用该列数的默认比例。</summary>
     public double[] Ratios { get; set; } = System.Array.Empty<double>();
 
+    /// <summary>
+    /// 每列锁定的像素宽度，长度 = 当前列数；0 = 该列不锁、仍按 <see cref="Ratios"/> 的比例分。
+    /// <para>★ 锁住的列在 Grid 里是 Pixel 宽度：窗口变宽它不动，多出来的宽度全归按比例分的那些列。
+    /// 这正是「倒计时内容固定，多出来的宽度让给中间列」的落点。</para>
+    /// </summary>
+    public double[] Bases { get; set; } = System.Array.Empty<double>();
+
+    /// <summary>第 i 列锁定的像素宽；没锁 / 越界返回 0。</summary>
+    public double BaseOf(int i)
+        => Bases != null && i >= 0 && i < Bases.Length && Bases[i] > 0 ? Bases[i] : 0;
+
+    /// <summary>这一列是否被锁。</summary>
+    public bool IsLocked(int i) => BaseOf(i) > 0;
+
     /// <summary>兼容旧调用：三列时的第一列比例。</summary>
     public double A => Ratios.Length > 0 ? Ratios[0] : 0.25;
 
@@ -676,6 +690,12 @@ public partial class WorkbenchView : UserControl
     /// <summary>当前列数；0 = 还没按设置铺过列。</summary>
     private int _columnCount;
 
+    /// <summary>
+    /// 窗口窄到装不下「锁定宽度之和」时临时为 true：锁定列降级成比例，免得 Pixel 列把内容顶出去。
+    /// <para>纯显示层降级，不动 <see cref="WorkbenchColumns.Bases"/>、不写盘，宽度回来就自动恢复。</para>
+    /// </summary>
+    private bool _squeezeBases;
+
     private void InitCards()
     {
         _panels = new Panel[] { ColAPanel, ColBPanel, ColCPanel, ColDPanel };
@@ -710,7 +730,11 @@ public partial class WorkbenchView : UserControl
             card.DragOver += Card_DragOver;
             card.Drop += Card_Drop;
             card.DragLeave += (_, _) => HideDropLine();
+            AttachCardWidthMenu(card);
         }
+
+        // 窗口被拉窄到装不下锁定宽度时降级成比例（r240），宽度回来自动恢复
+        LayoutGrid.SizeChanged += (_, e) => CheckSqueeze(e.NewSize.Width);
 
         // 列的空白处也能接：拖到某列最后一张卡下面 = 放到这一列末尾
         foreach (var panel in _panels)
@@ -1052,6 +1076,28 @@ public partial class WorkbenchView : UserControl
     /// <summary>当前生效的列数（1–4）。</summary>
     internal int DiagColumnCount => _columnCount;
 
+    /// <summary>诊断（r240）：各列 ColumnDefinition 的宽度，<c>p320</c> = 锁定 320 像素，<c>s0.5</c> = 星号 0.5。</summary>
+    internal string DiagColumnWidths => string.Join(",", Enumerable.Range(0, _columnCount).Select(i =>
+    {
+        if (i * 2 >= LayoutGrid.ColumnDefinitions.Count) return "?";
+        var w = LayoutGrid.ColumnDefinitions[i * 2].Width;
+        if (w.IsAbsolute) return "p" + (int)Math.Round(w.Value);
+        if (w.IsStar) return "s" + Math.Round(w.Value, 3)
+            .ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        return "0";
+    }));
+
+    /// <summary>诊断（r240）：走真实的「右键锁定 / 恢复比例」同一条路径。</summary>
+    internal void DiagSetColumnBase(int col, double px) => SetColumnBase(col, px);
+
+    /// <summary>诊断（r240）：第 i 条分隔条现在能不能拖（0 = 列0|列1，1 = 列1|列2，2 = 列2|列3）。</summary>
+    internal bool DiagSplitterEnabled(int i)
+        => _splitters != null && i >= 0 && i < _splitters.Length && _splitters[i].IsEnabled;
+
+    /// <summary>诊断（r240）：当前各列的锁定像素宽，0 = 没锁。</summary>
+    internal string DiagBases => string.Join(",", Enumerable.Range(0, _columnCount)
+        .Select(i => ((int)Math.Round(_columns.BaseOf(i))).ToString()));
+
     /// <summary>各列里的卡片键，用 | 分隔（诊断「切列数不丢卡」用）。</summary>
     internal string DiagCardKeys => string.Join("|", _panels.Take(_columnCount)
         .Select(p => string.Join(",", p.Children.OfType<Border>()
@@ -1291,6 +1337,34 @@ public partial class WorkbenchView : UserControl
         return r;
     }
 
+    /// <summary>某列数下的最小列宽（和 <see cref="RebuildColumnLayout"/> 里设的 MinWidth 同一口径）。</summary>
+    private static double MinColumnWidth(int cols) => cols switch
+    {
+        1 => 320,
+        2 => 240,
+        3 => 200,
+        _ => 150
+    };
+
+    /// <summary>
+    /// 锁定宽清洗：长度不对 / NaN / 非正数一律当「没锁」。
+    /// <para>★ 夹到 <see cref="MinColumnWidth"/> 以上 —— Grid 的 MinWidth 会把更小的值顶开，
+    /// 存 120 却显示 200 等于骗自己，不如当场就存成 200。</para>
+    /// </summary>
+    private static double[] CleanBases(double[]? raw, int cols)
+    {
+        var b = new double[cols];
+        if (raw == null || raw.Length != cols) return b;
+        double min = MinColumnWidth(cols);
+        for (int i = 0; i < cols; i++)
+        {
+            double v = raw[i];
+            if (double.IsNaN(v) || double.IsInfinity(v) || v <= 0) continue;
+            b[i] = Math.Max(min, Math.Round(v));
+        }
+        return b;
+    }
+
     /// <summary>
     /// 按列数重建 Grid 的列定义，并给四个面板 / 三条分隔条排好位次。
     /// <para>★ 列定义必须重建：XAML 里写死的五列（三列 + 两条分隔）应付不了 1 / 2 / 4 列。</para>
@@ -1299,7 +1373,7 @@ public partial class WorkbenchView : UserControl
     {
         int n = WorkspaceModuleKeys.NormalizeColumnCount(cols, ClassroomMode ? 2 : 3);
         LayoutGrid.ColumnDefinitions.Clear();
-        int minWidth = n switch { 1 => 320, 2 => 240, 3 => 200, _ => 150 };
+        double minWidth = MinColumnWidth(n);
         for (int i = 0; i < n; i++)
         {
             if (i > 0) LayoutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
@@ -1349,19 +1423,155 @@ public partial class WorkbenchView : UserControl
         CardLayoutChanged?.Invoke(this, CurrentLayout());
     }
 
-    /// <summary>按列数分配列宽；只有「这一列确实有卡」才占宽度，避免留出能拖空白的缝。</summary>
+    /// <summary>
+    /// 按列数分配列宽；只有「这一列确实有卡」才占宽度，避免留出能拖空白的缝。
+    /// <para>★ r240：锁过的列（<see cref="WorkbenchColumns.Bases"/> &gt; 0）在 Grid 里写成 Pixel ——
+    /// 窗口变宽它不动，多出来的宽度由其余按比例分的列吃掉。整列都锁死时没有 Star 列，
+    /// 余量自然留白，不猜「该给谁」。窗口窄到装不下锁定宽度时临时降级成比例
+    /// （<see cref="_squeezeBases"/>），宽度回来后自动恢复，不碰存档。</para>
+    /// </summary>
     private void ApplyColumns(WorkbenchColumns wanted)
     {
         if (_columnCount <= 0) return;
         var r = CleanRatios(wanted?.Ratios, _columnCount);
-        _columns = new WorkbenchColumns { Ratios = r };
+        var bs = CleanBases(wanted?.Bases, _columnCount);
+        _columns = new WorkbenchColumns { Ratios = r, Bases = bs };
 
         double sum = 0;
-        for (int i = 0; i < _columnCount; i++) if (_colOn[i]) sum += r[i];
-        if (sum <= 0) return;
         for (int i = 0; i < _columnCount; i++)
-            LayoutGrid.ColumnDefinitions[i * 2].Width =
-                new GridLength(_colOn[i] ? r[i] / sum : 0, GridUnitType.Star);
+            if (_colOn[i] && !(bs[i] > 0 && !_squeezeBases)) sum += r[i];
+
+        for (int i = 0; i < _columnCount; i++)
+        {
+            var def = LayoutGrid.ColumnDefinitions[i * 2];
+            if (!_colOn[i]) { def.Width = new GridLength(0); continue; }
+            if (bs[i] > 0 && !_squeezeBases)
+            {
+                def.Width = new GridLength(bs[i], GridUnitType.Pixel);
+                continue;
+            }
+            // 没锁 / 挤压降级：按比例分；sum 为 0 只可能是「全锁了又刚好降级」，此时等分兜底
+            def.Width = new GridLength(sum > 0 ? r[i] / sum : 1, GridUnitType.Star);
+        }
+        UpdateSplitterLockState();
+    }
+
+    // ---------------- 卡片右键：锁定本列宽度（r240） ----------------
+
+    /// <summary>
+    /// 给每张卡挂「锁定本列宽度」右键菜单。
+    /// <para>★ 入口放在卡片上而不是分隔条上：老师的注意力在卡片，不会去右键一条 8px 的缝。
+    /// 锁的是<b>列</b>不是卡片 —— 同一列几张卡右键出来的是同一件事，文案也写「本列」。</para>
+    /// <para>用原生 <see cref="System.Windows.Controls.ContextMenu"/> 继承：右键落在资料管理的列表里时，
+    /// 它自己那份菜单会先命中，不会被这里抢走。</para>
+    /// </summary>
+    private void AttachCardWidthMenu(Border card)
+    {
+        var miLock = new System.Windows.Controls.MenuItem
+        {
+            Header = "锁定本列宽度",
+            IsCheckable = true,
+            ToolTip = "锁住后这一列不再跟着窗口变宽，多出来的宽度让给其他列"
+        };
+        var miRatio = new System.Windows.Controls.MenuItem
+        {
+            Header = "恢复本列比例",
+            ToolTip = "取消锁定，回到按比例分配"
+        };
+
+        var menu = new System.Windows.Controls.ContextMenu();
+        menu.Items.Add(miLock);
+        menu.Items.Add(miRatio);
+        card.ContextMenu = menu;
+
+        // 卡片能在列之间搬家，所以列号只能现查它的父面板
+        int ColumnOf()
+        {
+            int i = _panels == null ? -1 : Array.IndexOf(_panels, card.Parent as Panel);
+            return i >= 0 && i < _columnCount ? i : -1;
+        }
+
+        menu.Opened += (_, _) =>
+        {
+            int col = ColumnOf();
+            bool locked = col >= 0 && _columns.IsLocked(col);
+            miLock.IsChecked = locked;
+            miLock.IsEnabled = col >= 0 && _colOn[col];
+            miRatio.IsEnabled = locked;
+        };
+
+        miLock.Click += (_, _) =>
+        {
+            int col = ColumnOf();
+            if (col < 0) return;
+            if (_columns.IsLocked(col)) SetColumnBase(col, 0);
+            else SetColumnBase(col, _panels[col].ActualWidth);
+        };
+
+        miRatio.Click += (_, _) =>
+        {
+            int col = ColumnOf();
+            if (col >= 0) SetColumnBase(col, 0);
+        };
+    }
+
+    /// <summary>把第 <paramref name="col"/> 列锁到 <paramref name="px"/> 像素（0 = 解锁），立刻生效并存档。</summary>
+    private void SetColumnBase(int col, double px)
+    {
+        if (col < 0 || col >= _columnCount) return;
+        var bases = new double[_columnCount];
+        for (int i = 0; i < _columnCount; i++) bases[i] = _columns.BaseOf(i);
+        bases[col] = px > 0 ? Math.Round(px) : 0;
+
+        _columns = new WorkbenchColumns { Ratios = _columns.Ratios, Bases = bases };
+        _squeezeBases = false;   // 先按真实宽度排一次，SizeChanged 会再校正要不要降级
+        ApplyColumns(_columns);
+        SplitRatioChanged?.Invoke(this, _columns);
+    }
+
+    /// <summary>
+    /// 牵涉已锁列的拖动条一律置灰：拖了也不会生效，不如当场说明白。
+    /// <para>★ <c>IsEnabled=false</c> 对 GridSplitter 的默认模板不改变外观，置灰得自己压 Opacity。</para>
+    /// </summary>
+    private void UpdateSplitterLockState()
+    {
+        if (_splitters == null) return;
+        for (int i = 0; i < _splitters.Length; i++)
+        {
+            var sp = _splitters[i];
+            if (sp == null) continue;
+            bool live = i + 1 < _columnCount && _colOn[i] && _colOn[i + 1];
+            bool lockedTouch = live && !_squeezeBases
+                && (_columns.IsLocked(i) || _columns.IsLocked(i + 1));
+            sp.IsEnabled = live && !lockedTouch;
+            sp.Opacity = lockedTouch ? 0.35 : 1.0;
+            sp.Cursor = lockedTouch
+                ? System.Windows.Input.Cursors.Arrow
+                : System.Windows.Input.Cursors.SizeWE;
+            sp.ToolTip = lockedTouch ? "这一列已锁定宽度，右键卡片可解锁" : "拖动调整两列宽度";
+        }
+    }
+
+    /// <summary>
+    /// 窗口窄到装不下「锁定宽度之和」时，把锁定列临时降级成比例，避免 Pixel 列硬撑把内容挤出边界。
+    /// <para>只改显示，不动 <see cref="WorkbenchColumns.Bases"/>、也不写盘；宽度回来后自动恢复。</para>
+    /// </summary>
+    private void CheckSqueeze(double totalWidth)
+    {
+        if (_columnCount <= 0 || totalWidth <= 0) return;
+        double need = 0;
+        int n = 0;
+        for (int i = 0; i < _columnCount; i++)
+        {
+            if (!_colOn[i]) continue;
+            n++;
+            need += _columns.BaseOf(i);
+        }
+        if (n > 1) need += (n - 1) * 8;      // 列间那几条 8px 分隔条
+        bool squeeze = need > 0 && totalWidth < need;
+        if (squeeze == _squeezeBases) return;
+        _squeezeBases = squeeze;
+        ApplyColumns(_columns);
     }
 
     private void SplitterA_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -1384,7 +1594,8 @@ public partial class WorkbenchView : UserControl
         for (int i = 0; i < _columnCount; i++)
             r[i] = _colOn[i] ? Math.Round(_panels[i].ActualWidth / total, 3) : 0;
         if (r.Count(x => x > 0) < 2) return;   // 只有一列有卡时没有「比例」可言
-        _columns = new WorkbenchColumns { Ratios = r };
+        // ★ 锁定列不参与拖动（分隔条已置灰），它的 Base 要原样带过去，不能被这次反算冲掉
+        _columns = new WorkbenchColumns { Ratios = r, Bases = _columns.Bases };
         SplitRatioChanged?.Invoke(this, _columns);
     }
 

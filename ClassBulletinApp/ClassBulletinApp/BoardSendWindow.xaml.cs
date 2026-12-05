@@ -165,6 +165,15 @@ public class BoardSendWindow : Window
         Width = 168, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
         ToolTip = "课间提醒（默认）＝下课才弹；上课也提醒＝上课期间也弹，会打断课堂，仅特殊情况使用（选中时需二次确认）"
     };
+    /// <summary>
+    /// 大屏提醒的弹窗方式：默认 15 秒自动关闭；也可停在「增加 / 替换 / 稍后处理」等待电教管理员裁决。
+    /// 只在勾了大屏提醒时有效，与「直接增加」互斥。
+    /// </summary>
+    readonly Wpf.ComboBox _popupMode = new()
+    {
+        Width = 220, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+        ToolTip = "停留等待处理＝教室机全屏弹窗不自动关闭，电教管理员直接点增加 / 替换 / 稍后处理；与「直接增加」互斥"
+    };
     // 语音提醒：把这条信息在教室里念一遍（讲台离得远、学生未必看得到小卡片）。
     // 通知默认勾上；时机默认「课间播」，最急的可以改成「收到就播」。
     readonly Wpf.CheckBox _voice = new()
@@ -247,6 +256,20 @@ public class BoardSendWindow : Window
     internal Wpf.Panel? ReminderRow => _reminderRow;
     internal Wpf.ComboBox ForceBox => _force;
     internal Wpf.CheckBox ForceCheck => _forceCheck;
+    internal Wpf.ComboBox PopupModeBox => _popupMode;
+    internal bool WaitDecisionMode => _popupMode.SelectedIndex == 1;
+    internal void DiagSetPopupMode(bool wait)
+    {
+        bool guard = _opSync;
+        _opSync = true;
+        try
+        {
+            _popupMode.SelectedIndex = wait ? 1 : 0;
+            _auto.IsEnabled = !wait;
+            if (wait && _auto.IsChecked == true) _auto.IsChecked = false;
+        }
+        finally { _opSync = guard; }
+    }
     /// <summary>诊断用：提醒时机下拉的当前档位（0 课间 / 1 上课也提醒）。</summary>
     internal int RemindWhenIndex => _force.SelectedIndex;
     /// <summary>诊断用：合并档位（0 不提醒 / 1 课间 / 2 上课也提醒）。</summary>
@@ -256,12 +279,18 @@ public class BoardSendWindow : Window
     {
         bool guard = _opSync;
         _opSync = true;
-        try
-        {
-            _forceCheck.IsChecked = on;
-            if (whenIndex >= 0 && whenIndex < _force.Items.Count) _force.SelectedIndex = whenIndex;
-        }
-        finally { _opSync = guard; }
+            try
+            {
+                _forceCheck.IsChecked = on;
+                if (whenIndex >= 0 && whenIndex < _force.Items.Count) _force.SelectedIndex = whenIndex;
+                _popupMode.IsEnabled = on;
+                if (!on)
+                {
+                    _popupMode.SelectedIndex = 0;
+                    _auto.IsEnabled = true;
+                }
+            }
+            finally { _opSync = guard; }
     }
     /// <summary>诊断用：把当前输入组装成变更单（不弹窗、不关闭）。</summary>
     internal void DiagConfirm() => Confirm();
@@ -652,14 +681,34 @@ public class BoardSendWindow : Window
         _force.SelectedIndex = 0;
         _forceCheck.IsChecked = false;
 
+        _popupMode.Items.Add(new Wpf.ComboBoxItem { Content = "15 秒后自动关闭（默认）", Tag = false });
+        _popupMode.Items.Add(new Wpf.ComboBoxItem { Content = "停留等待电教管理员处理", Tag = true });
+        _popupMode.SelectedIndex = 0;
+        _popupMode.IsEnabled = false;
+
+        _forceCheck.Checked += (_, _) => { if (!_opSync) _popupMode.IsEnabled = true; };
         // 取消勾选就把时机复位到课间：下次再勾不会突然变成「上课也提醒」。
         _forceCheck.Unchecked += (_, _) =>
         {
             if (_opSync) return;
             bool guard = _opSync;
             _opSync = true;
-            try { _force.SelectedIndex = 0; }
+            try
+            {
+                _force.SelectedIndex = 0;
+                _popupMode.SelectedIndex = 0;
+                _popupMode.IsEnabled = false;
+                _auto.IsEnabled = true;
+            }
             finally { _opSync = guard; }
+        };
+
+        _popupMode.SelectionChanged += (_, _) =>
+        {
+            if (_opSync) return;
+            bool wait = WaitDecisionMode;
+            _auto.IsEnabled = !wait;
+            if (wait && _auto.IsChecked == true) _auto.IsChecked = false;
         };
 
         _force.SelectionChanged += (_, e) =>
@@ -1030,6 +1079,7 @@ public class BoardSendWindow : Window
             _reminderRow.Children.Add(el);
         }
         root.Children.Add(_reminderRow);
+        root.Children.Add(Row(Lab("弹窗方式"), _popupMode));
         // 播报文字另起一行，左边缘与所有输入框对齐（标签列留白）
         root.Children.Add(Row(Lab("播报文字"), _voiceText));
 
@@ -1462,6 +1512,7 @@ public class BoardSendWindow : Window
         var flags = RemindFlags(remindIndex);
         bool force = flags.Force;
         bool duringClass = flags.DuringClass;
+        bool waitDecision = force && WaitDecisionMode;
 
         // 全屏提醒 = 本次发送的完整内容（标题 + 正文 + 新增字段），自动带出、无需另填。
         // 老单没有这个字段时教室机回退到 Summary，历史消息不会变空白卡片。
@@ -1497,12 +1548,13 @@ public class BoardSendWindow : Window
                 TargetText = targetText,
                 FromSnapshot = fromSnapshot,
                 ForceBreakReminder = force,
+                WaitDecision = waitDecision,
                 AllowDuringClass = duringClass,
                 NoRemind = flags.Silent,
                 ForceText = forceText,
                 VoiceText = voiceText,
                 VoiceImmediate = voiceNow,
-                AutoApply = auto,
+                AutoApply = waitDecision ? false : auto,
                 DueAt = isNotice ? dueAt : null,
                 OverwriteSame = overwriteSame,
                 WeekRows = weekly ? new List<BoardDutyRow>(weekRows) : new List<BoardDutyRow>(),
