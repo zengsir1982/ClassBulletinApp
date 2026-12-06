@@ -536,9 +536,16 @@ public static class BoardSyncService
                 if (!string.IsNullOrWhiteSpace(o.VoiceText))
                     LastPullVoice.Add((o.VoiceText.Trim(), o.VoiceImmediate));
 
-                // 只自动「新增一条通知」：替换 / 删除 / 整周值日单 / 撤回全部仍要人工裁决。
-                if (allowAuto && o.AutoApply && o.Entity == BoardSyncConsts.EntityNotice
-                    && o.Op == BoardSyncConsts.OpUpsert && !o.IsRevoke && !o.IsWeeklyDuty)
+                // 自动落地只放行两类，且都不整表抹掉教室机原有内容：
+                //   ① 本班通知 + 新增（新增一条，原通知不动）
+                //   ② 整周值日 + 逐格覆盖（只覆盖表里写到的格子）
+                // 替换 / 删除 / 老的「整周追加」/ 撤回一律仍要人工裁决。
+                bool autoNotice = o.Entity == BoardSyncConsts.EntityNotice
+                                  && o.Op == BoardSyncConsts.OpUpsert && !o.IsWeeklyDuty;
+                bool autoDutyCells = o.Entity == BoardSyncConsts.EntityDuty
+                                     && o.Op == BoardSyncConsts.OpUpsert
+                                     && o.IsWeeklyDuty && o.DutyCellPatch;
+                if (allowAuto && o.AutoApply && !o.IsRevoke && (autoNotice || autoDutyCells))
                     autoIds.Add(o.MsgId);
 
                 if (o.IsRevoke && !string.IsNullOrWhiteSpace(o.RevokeOf))
@@ -1108,10 +1115,13 @@ public static class BoardSyncService
     }
 
     /// <summary>
-    /// 全屏弹窗里点「稍后处理」：非终态延期，不写裁决、不发回执、不改本机内容。
+    /// 点「稍后处理」：<b>非终态延期</b>，不写裁决、不发回执、不改本机内容。
     /// <para>只记 LastPromptAt 做 30 分钟防抖，记录仍是已送达 / 未处理，以后仍可正式裁决。</para>
+    /// <para>★ 和「忽略」完全两回事：忽略是终态（写回执告知教师机这条作废），
+    /// 稍后处理只是「还没定主意、先留着」。台账与全屏窗都走这一个入口。</para>
     /// </summary>
-    public static bool DeferPrompt(string msgId)
+    /// <param name="where">写进备注的来源，便于日后回看是在哪个界面延期的。</param>
+    public static bool DeferPrompt(string msgId, string where = "全屏弹窗")
     {
         if (string.IsNullOrWhiteSpace(msgId)) return false;
         lock (_stateGate)
@@ -1120,8 +1130,9 @@ public static class BoardSyncService
             var rec = st.Records.FirstOrDefault(r => r.MsgId == msgId);
             if (rec == null || rec.Direction != BoardSyncConsts.DirIn || rec.IsTerminal) return false;
             rec.LastPromptAt = DateTime.Now;
-            const string note = "全屏弹窗：已选择稍后处理（未裁决，内容未改动）。";
-            if (!rec.Note.Contains("全屏弹窗：已选择稍后处理"))
+            string note = $"{where}：已选择稍后处理（未裁决，内容未改动）。";
+            // 连点几次只留第一条备注，别把台账备注刷成一串重复行
+            if (!rec.Note.Contains("已选择稍后处理"))
                 rec.Note = string.IsNullOrWhiteSpace(rec.Note) ? note : rec.Note + "\n" + note;
             SaveState(st);
             return true;
@@ -1413,9 +1424,83 @@ public static class BoardSyncService
                             if (!x.Deleted) x.Deleted = true;   // 软删除，物理删会让晚到的旧指令把它复活
                     }
 
-                    var landed = new List<BoardDutyRow>();
-                    for (int i = 0; i < o.WeekRows.Count; i++)
+                    // 逐格覆盖（教师机用矩阵表发的值日）：只动表里出现的 (星期, 岗位)。
+                    // 有人名 = 覆盖、"-" = 清空、没出现的格子一概不碰。
+                    // 先整表存档，撤回时整表还原（和「整表替换」共用同一条还原通道）。
+                    bool cellPatch = o.DutyCellPatch && decision == BoardSyncConsts.DecAppend;
+                    if (cellPatch)
                     {
+                        archivedBoard = JsonSerializer.Serialize(board, Opt);
+                        archived = "WEEKLY_CELL";   // 非空标记：让「撤回」按钮出现
+                        archivedFields = new Dictionary<string, string>
+                        {
+                            ["day"] = BoardSyncConsts.WeekDayTag,
+                            ["duty"] = "原值日表 " + board.LiveCount + " 条",
+                            ["names"] = BoardSyncConsts.WeekRowsBrief(
+                                board.LiveItems.Select(x => new BoardDutyRow
+                                { Day = x.Day, Duty = x.Duty, Names = x.Names }))
+                        };
+                    }
+
+                    var landed = new List<BoardDutyRow>();
+
+                    if (cellPatch)
+                    {
+                        foreach (var r in o.WeekRows)
+                        {
+                            string day = NormalizeDutyDay(r.Day);
+                            string role = (r.Duty ?? "").Trim();
+                            string names = (r.Names ?? "").Trim();
+                            if (role.Length == 0) continue;
+
+                            // ★ 按 (星期, 岗位) 找现有条目，而不是按 Id：老整周单的 Id 里带着
+                            //   行号和 msgId，重发一次就换一个 Id，按 Id 找必然找不到 → 越堆越多。
+                            var cell = board.Items.Where(x => !x.Deleted
+                                        && string.Equals((x.Day ?? "").Trim(), day, StringComparison.Ordinal)
+                                        && string.Equals((x.Duty ?? "").Trim(), role, StringComparison.Ordinal))
+                                          .ToList();
+
+                            if (names == "-")
+                            {
+                                // 清空这一格：打墓碑，物理删会让晚到的旧指令把它复活
+                                foreach (var x in cell) x.Deleted = true;
+                                // ★ 清空的格子也要进 landed：核对是拿「变更单字段」逐字比「落地后快照」，
+                                // 少这一格会让天数 / 摘要都对不上，整单被判成「核对不一致」。
+                                landed.Add(new BoardDutyRow { Day = day, Duty = role, Names = "-" });
+                                continue;
+                            }
+                            if (names.Length == 0) continue;
+
+                            if (cell.Count > 0)
+                            {
+                                var keep = cell[0];
+                                keep.Names = names;
+                                // 同一格的历史重复项合并掉，否则便签里会继续显示「张三、李四」
+                                foreach (var dup in cell.Skip(1)) dup.Deleted = true;
+                                appliedItemIds.Add(keep.Id);
+                                if (appliedId.Length == 0) appliedId = keep.Id;
+                                // 用 day / role（而不是 keep.Day）回填：核对是逐字比字符串，
+                                // 老条目里若带空格就会被判成不一致。
+                                landed.Add(new BoardDutyRow { Day = day, Duty = role, Names = names });
+                            }
+                            else
+                            {
+                                string id = BoardSyncIds.DerivedItemId("dutycell-" + day + "-" + role, o.MsgId);
+                                var it = new DutyItem
+                                { Id = id, Parent = "", Origin = "remote", Deleted = false };
+                                FillDuty(it, new Dictionary<string, string>
+                                { ["day"] = day, ["duty"] = role, ["names"] = names });
+                                board.Items.Add(it);
+                                appliedItemIds.Add(id);
+                                if (appliedId.Length == 0) appliedId = id;
+                                landed.Add(new BoardDutyRow { Day = day, Duty = role, Names = names });
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < o.WeekRows.Count; i++)
+                        {
                         var r = o.WeekRows[i];
                         string id = BoardSyncIds.DerivedItemId("week-" + (r.Day ?? "") + "-" + i, o.MsgId);
                         var it = board.Items.FirstOrDefault(x => x.Id == id && !x.Deleted);
@@ -1435,6 +1520,7 @@ public static class BoardSyncService
                         if (appliedId.Length == 0) appliedId = id;
                         landed.Add(new BoardDutyRow
                         { Day = it.Day ?? "", Duty = it.Duty ?? "", Names = it.Names ?? "" });
+                        }
                     }
 
                     // ★ 原来为空 / 全新添加 → 整板默认特大加粗；已有内容 → 保留原格式
@@ -1508,10 +1594,23 @@ public static class BoardSyncService
             ? o.TargetText
             : archivedFields.Count > 0 ? BoardSyncConsts.Brief(archivedFields) : "（原文未记录）";
         string newText = BoardSyncConsts.Brief(o.Fields);
+        // 逐格覆盖的「写了几格、清了几格」：只说「N 格」会把清空也算成写入，看起来像多写了内容
+        int cellCleared = o.WeekRows.Count(r => (r.Names ?? "").Trim() == "-");
+        int cellWritten = o.WeekRows.Count - cellCleared;
+        string cellStat = cellCleared > 0
+            ? cellWritten + " 格写入、" + cellCleared + " 格清空"
+            : cellWritten + " 格写入";
         string note = decision switch
         {
             BoardSyncConsts.DecReplace when o.IsWeeklyDuty =>
                 "已把教室机值日表整表换成这一周（" + o.WeekRows.Count + " 天）；原表已完整存档，可按底部「撤回」整周还原。",
+            // 逐格覆盖：只有表里写到的格子会动，没写到的保持原样
+            BoardSyncConsts.DecAppend when o.IsWeeklyDuty && o.DutyCellPatch && auto =>
+                "⚡ 教师机指定「直接写入」：教室机已按格子写入值日表（" + cellStat
+                + "，无需电教管理员确认）；表里没写到的格子保持原样，可撤回整表还原。",
+            BoardSyncConsts.DecAppend when o.IsWeeklyDuty && o.DutyCellPatch =>
+                "已按格子写入教室机值日表（" + cellStat
+                + "）；表里没写到的格子保持原样，可按底部「撤回」整表还原。",
             BoardSyncConsts.DecAppend when o.IsWeeklyDuty =>
                 "已把这一周 " + o.WeekRows.Count + " 天追加到教室机值日表；原有条目全部保留。",
             BoardSyncConsts.DecAppend when auto =>
@@ -1574,7 +1673,7 @@ public static class BoardSyncService
         Verify(rec, rp);      // 教室机本机也推进到「已核对」
         SaveState(st);
 
-        return (true, "已按「" + BoardSyncConsts.DecisionName(decision) + "」应用" +
+        return (true, "已按「" + BoardSyncConsts.DecisionShort(decision) + "」应用" +
                       (drift ? "（检测到 base 漂移）" : "") + "，回执已写。", rp);
     }
 
@@ -1801,7 +1900,10 @@ public static class BoardSyncService
         }
 
         string note = o.IsWeeklyDuty
-            ? "已撤回这次整周替换，教室机值日表已整表还原（" + BoardSyncConsts.Brief(restoredFields) + "）。"
+            // 逐格覆盖与整表替换共用同一条还原通道，但说法要分开：一格一格写的，不能说成「整表换成这周」
+            ? (o.DutyCellPatch
+                ? "已撤回这次整周写入，教室机值日表已整表还原（" + BoardSyncConsts.Brief(restoredFields) + "）。"
+                : "已撤回这次整周替换，教室机值日表已整表还原（" + BoardSyncConsts.Brief(restoredFields) + "）。")
             : "已撤回这次" +
               (rec.Decision == BoardSyncConsts.DecDelete ? "删除" : "替换") +
               "，原文已还原到教室机（「" + BoardSyncConsts.Brief(restoredFields) + "」）。";
@@ -2004,6 +2106,16 @@ public static class BoardSyncService
     /// 手写一个「星期一」会让这一条在便签里排到最后（DayOrder 认不出来），
     /// 表面上是「发出去了但教室机看不到」。</para>
     /// </summary>
+    /// <summary>
+    /// 星期归一：只认 <see cref="DutyItem.DayNames"/>，其余（含空、手写的「星期一」）一律按周一。
+    /// 与 <c>FillDuty</c> 同一口径 —— 手写「星期一」会让这一条在便签里排到最后。
+    /// </summary>
+    static string NormalizeDutyDay(string? d)
+    {
+        string s = (d ?? "").Trim();
+        return Array.IndexOf(DutyItem.DayNames, s) >= 0 ? s : "周一";
+    }
+
     static void FillDuty(DutyItem it, Dictionary<string, string> f)
     {
         string day = Get(f, "day").Trim();

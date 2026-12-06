@@ -12,7 +12,8 @@ namespace ClassBulletinApp;
 
 /// <summary>
 /// 班级信息「全屏裁决窗」：强提醒到达后不自动关闭，电教管理员直接在卡片上
-/// 点「增加 / 替换 / 稍后处理」。与课表变化提醒用的 FullScreenReminderWindow 分开，
+/// 点「另加一条 / 替换原条 / 忽略」；「稍后处理」单独一组、走次级样式，不算裁决。
+/// 与课表变化提醒用的 FullScreenReminderWindow 分开，
 /// 避免把只读提醒窗改成事务窗口。
 /// <para>★ 所有写盘 / 回执都交给 BoardSyncService.Apply()，这里只负责展示、防连点和刷新事件。</para>
 /// </summary>
@@ -39,8 +40,12 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
         {
             if (e.Key != Key.Escape) return;
             e.Handled = true;
-            _ = DecideAsync(null);   // Esc = 稍后处理，不是裁决
+            _ = DecideAsync(null);   // Esc = 稍后再说，不是裁决
         };
+
+        // 「稍后处理」是真正的按钮（恢复 r241 前的可见性），但单独一组、走次级样式：
+        // 它和「忽略」差得远 —— 忽略是终态要写回执，它只是"还没定主意，先留着"。
+        BtnLater.Click += (_, _) => _ = DecideAsync(null);
     }
 
     /// <summary>首次显示一组待裁决强提醒。</summary>
@@ -101,6 +106,8 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
             TxtTag.FontSize = Math.Clamp(22 * fs, 16, 34);
             TxtIndex.FontSize = Math.Clamp(16 * fs, 12, 24);
             TxtStatus.FontSize = Math.Clamp(16 * fs, 12, 24);
+            TxtLaterHint.FontSize = Math.Clamp(16 * fs, 12, 24);
+            BtnLater.FontSize = Math.Clamp(16 * fs, 12, 24);
             ApplyGlass();
         }
         catch
@@ -116,9 +123,10 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
         var p = _prompts[_index];
         TxtTag.Text = string.IsNullOrWhiteSpace(_tag) ? "班级信息 · 等待处理" : _tag!;
         TxtTitle.Text = p.Text;
-        TxtDetail.Text = "请直接在下方选择处理方式；「稍后处理」不会改动内容，也不会给教师机回执。";
+        TxtDetail.Text = "请直接在下方选择处理方式。";
         TxtIndex.Text = $"第 {_index + 1} / {_prompts.Count} 条";
         TxtStatus.Text = "";
+        LaterBar.Visibility = Visibility.Visible;
         ActionBar.Children.Clear();
 
         var rec = BoardSyncService.FindRecord(p.MsgId);
@@ -126,30 +134,37 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
         if (rec == null || o == null || rec.IsTerminal ||
             rec.Direction != BoardSyncConsts.DirIn || !UserSession.IsStudent)
         {
-            AddButton("稍后处理（不改动内容）", null, true,
-                "这条已经不能在当前教室机裁决；可在消息台账里核对。");
+            LaterBar.Visibility = Visibility.Collapsed;   // 已经不能再延期，就别摆这个入口
             TxtStatus.Text = "当前身份或记录状态不允许直接裁决，已保留在消息台账里。";
             return;
         }
+
+        // 「另加一条」是推荐项：只有真有这个选项（不是删除类单子）才说。
+        bool hasAppend = BoardSyncConsts.DecisionsFor(o.Op)
+            .Contains(BoardSyncConsts.DecAppend, StringComparer.Ordinal);
+        if (hasAppend)
+            TxtDetail.Text = o.IsWeeklyDuty && o.DutyCellPatch
+                // 整周逐格覆盖：说「另加一条」会被当成往值日表里再加一份，说清只动这几格
+                ? "请直接在下方选择处理方式。★ 是推荐项：只把表里填过的格子写进教室机，没填的格子不动。"
+                : "请直接在下方选择处理方式。★ 是推荐项：教室里原来那条留着，另加一条新的，两条都在。";
+        TxtDetail.Text += "\n拿不准就选下面「稍后处理」——它不算裁决，消息仍然留着。";
 
         foreach (string d in BoardSyncConsts.DecisionsFor(o.Op))
         {
             bool needTarget = !o.IsWeeklyDuty && d is BoardSyncConsts.DecReplace or BoardSyncConsts.DecDelete;
             bool canTarget = !needTarget || BoardSyncService.LocalHasItem(o.Entity, o.ItemId);
-            string label = d == BoardSyncConsts.DecIgnore
-                ? "忽略（终态）"
-                : (o.IsWeeklyDuty ? BoardSyncConsts.WeeklyDecisionName(d) : BoardSyncConsts.DecisionName(d));
-            label += d == BoardSyncConsts.DecAppend ? "（推荐）" : "";
+            bool rec2 = d == BoardSyncConsts.DecAppend;
+            string label = o.IsWeeklyDuty
+                ? BoardSyncConsts.WeeklyDecisionName(d, o.DutyCellPatch)
+                : BoardSyncConsts.DecisionName(d);
+            if (rec2) label = BoardSyncConsts.RecommendedMark + label;
             string tip = !canTarget
                 ? "未找到教室机目标条目，请到「信息管理 → 消息台账」现场指定目标。"
-                : d == BoardSyncConsts.DecIgnore
-                    ? "终态裁决：写「已忽略」回执，教师机看到后这条消息结束。"
-                    : "按教室机当前内容直接应用，并写回执给教师机。";
+                : o.IsWeeklyDuty
+                    ? BoardSyncConsts.WeeklyDecisionTip(d, o.DutyCellPatch)
+                    : BoardSyncConsts.DecisionTip(d);
             AddButton(label, d, canTarget, tip);
         }
-
-        AddButton("稍后处理（不改动内容）", null, true,
-            "只关闭全屏窗，不改内容、不写裁决回执；可在消息台账里继续处理。");
     }
 
     void AddButton(string label, string? decision, bool enabled, string tip)
@@ -184,7 +199,7 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
         _busy = true;
         SetActionsEnabled(false);
         string msgId = _prompts[_index].MsgId;
-        TxtStatus.Text = decision == null ? "正在记录稍后处理…" : "正在应用…";
+        TxtStatus.Text = decision == null ? "正在记录，稍后处理…" : "正在应用…";
 
         bool ok = false;
         try
@@ -193,7 +208,7 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
             {
                 ok = await Task.Run(() => BoardSyncService.DeferPrompt(msgId));
                 TxtStatus.Text = ok
-                    ? "已稍后处理：内容未改动，可在消息台账里继续处理。"
+                    ? "已稍后处理：没做裁决，内容未改动、也没通知教师机；这条仍是待处理，30 分钟内不再全屏提醒，核实完随时来裁决。"
                     : "这条已经不能再延期。";
             }
             else

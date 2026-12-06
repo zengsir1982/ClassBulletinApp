@@ -17,31 +17,40 @@
             <TextBlock Text="只存本机，不随包同步；课表、待办仍由各自页面维护。"
                        FontSize="12" Foreground="{DynamicResource MutedBrush}"
                        VerticalAlignment="Center" Margin="12,0,0,0"/>
-            <ComboBox x:Name="CbRange" Width="130" FontSize="13" DockPanel.Dock="Right"
-                      VerticalAlignment="Center">
-                <ComboBoxItem Content="全部" Tag="all"/>
-                <ComboBoxItem Content="今天" Tag="today"/>
-                <ComboBoxItem Content="未来 7 天" Tag="week"/>
-            </ComboBox>
-            <TextBlock Text="显示" FontSize="12" Foreground="{DynamicResource MutedBrush}"
-                       DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <CheckBox x:Name="ChkMerge" Content="合并周期日程" FontSize="12" VerticalAlignment="Center"
+                          IsChecked="True" Margin="0,0,18,0"
+                          Click="ChkMerge_Click"
+                          ToolTip="勾选：同一条周期日程只占一行，按「下一次发生」排序（默认）&#x0a;不勾选：每次发生各占一行，严格按时间顺序"/>
+                <TextBlock Text="显示" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                           VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <ComboBox x:Name="CbRange" Width="130" FontSize="13" VerticalAlignment="Center">
+                    <ComboBoxItem Content="全部" Tag="all"/>
+                    <ComboBoxItem Content="今天" Tag="today"/>
+                    <ComboBoxItem Content="未来 7 天" Tag="week"/>
+                </ComboBox>
+            </StackPanel>
         </DockPanel>
 
         <Border Grid.Row="1" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="1" CornerRadius="8" Padding="4">
             <Grid>
+                <!-- ★ 行内容必须拉伸到列表宽度：默认 Left 会让长备注把整行撑宽、顶出右边界 -->
                 <ListBox x:Name="AgendaList" BorderThickness="0" Background="Transparent"
+                         HorizontalContentAlignment="Stretch"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          MouseDoubleClick="AgendaList_MouseDoubleClick"
                          KeyDown="AgendaList_KeyDown">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <DockPanel Margin="10,8" LastChildFill="True">
+                            <DockPanel Margin="{Binding RowMargin}" LastChildFill="True">
                                 <!-- r234 行首圆圈：点一下标记完成 / 恢复（周期日程按日期记，别的周 / 天照旧） -->
                                 <Border Tag="agenda-circle" Width="16" Height="16" CornerRadius="8"
                                         DockPanel.Dock="Left" Margin="0,4,10,0" VerticalAlignment="Top"
                                         Background="{Binding CircleBack}" BorderBrush="{Binding KindColor}"
                                         BorderThickness="1.5" Cursor="Hand"
                                         MouseLeftButtonUp="AgendaCircle_Click"
+                                        Visibility="{Binding CircleVisibility}"
                                         ToolTip="点一下标记完成 / 恢复">
                                     <TextBlock Text="✓" FontSize="10" FontWeight="Bold"
                                                Foreground="White" HorizontalAlignment="Center"
@@ -58,12 +67,35 @@
                                         VerticalAlignment="Top" Background="{Binding KindColor}">
                                     <TextBlock Text="{Binding KindName}" FontSize="11" Foreground="White"/>
                                 </Border>
+                                <!-- r243 周期母版行：醒目的周期徽标 + 展开/收起按钮 -->
+                                <Button DockPanel.Dock="Right" Content="{Binding ExpandText}"
+                                        Click="ExpandButton_Click" FontSize="11" Padding="8,3" Margin="0,0,8,0"
+                                        VerticalAlignment="Top" Cursor="Hand"
+                                        Visibility="{Binding ExpandVisibility}"
+                                        ToolTip="展开后可以看到每一次的实例，按天打勾 / 只改这一次"/>
+                                <Border DockPanel.Dock="Right" CornerRadius="9" Padding="9,3" Margin="0,0,8,0"
+                                        VerticalAlignment="Top" Background="#7C3AED"
+                                        Visibility="{Binding CycleBadgeVisibility}"
+                                        ToolTip="周期日程：文件里只存一条母版，这里按规则展开显示">
+                                    <TextBlock Text="{Binding RepeatText}" FontSize="11" Foreground="White"/>
+                                </Border>
                                 <StackPanel Margin="8,0,12,0">
-                                    <TextBlock x:Name="AgendaTitle" Text="{Binding Title}" FontSize="14"
-                                               Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis"/>
+                                    <!-- 标题用 DockPanel：周期小标签靠右，标题占剩下的宽度并省略号截断。
+                                         ★ 不能再用水平 StackPanel —— 它给子元素无限宽度，长标题会顶出边界。 -->
+                                    <DockPanel LastChildFill="True">
+                                        <Border DockPanel.Dock="Right" CornerRadius="7" Padding="6,1" Margin="8,1,0,0"
+                                                Background="#EDE9FE" VerticalAlignment="Top"
+                                                Visibility="{Binding CycleTagVisibility}">
+                                            <TextBlock Text="周期" FontSize="10" Foreground="#6D28D9" FontWeight="SemiBold"/>
+                                        </Border>
+                                        <TextBlock x:Name="AgendaTitle" Text="{Binding Title}" FontSize="14"
+                                                   Foreground="{DynamicResource InkBrush}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <!-- 备注：自动换行，长内容不再被顶出右边界 -->
                                     <TextBlock Text="{Binding Detail}" FontSize="11"
                                                Foreground="{DynamicResource MutedBrush}"
-                                               TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                                               TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </DockPanel>
                             <DataTemplate.Triggers>
@@ -83,12 +115,22 @@
             </Grid>
         </Border>
 
-        <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="False">
-            <TextBlock x:Name="TxtCount" Text="共 0 条" FontSize="12"
+        <!-- 三列：计数固定 / 提示可收缩（省略号 + ToolTip 看全文）/ 按钮固定。
+             ★ 不能用 DockPanel：左侧提示文字不收缩，窄窗时右边整排按钮会被挤出可视区。 -->
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*" MinWidth="0"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="TxtCount" Grid.Column="0" Text="共 0 行" FontSize="12"
                        Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-            <TextBlock Text="点行首圆圈标记完成；双击一行可编辑；Delete 键可删除。" FontSize="12"
-                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0"/>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+            <TextBlock Grid.Column="1" FontSize="12" MinWidth="0"
+                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
+                       Margin="14,0,12,0" TextTrimming="CharacterEllipsis"
+                       Text="点行首圆圈标记完成；双击一行可编辑；Delete 键可删除。周期日程点「展开」可按天操作。"
+                       ToolTip="点行首圆圈标记完成；双击一行可编辑；Delete 键可删除。&#x0a;周期日程点「展开」后，可按天打勾 / 只改这一次。"/>
+            <StackPanel x:Name="ButtonBar" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="导出…" Click="BtnExport_Click" Padding="12,6" FontSize="13"
                         ToolTip="把分类和全部日程导出为 JSON，可用于备份或迁移到另一台机器"/>
                 <Button Content="导入…" Click="BtnImport_Click" Padding="12,6" FontSize="13" Margin="8,0,0,0"
@@ -98,6 +140,6 @@
                 <Button Content="删除" Click="BtnDelete_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
                 <Button Content="关闭" Click="BtnClose_Click" Padding="16,6" FontSize="13" Margin="16,0,0,0"/>
             </StackPanel>
-        </DockPanel>
+        </Grid>
     </Grid>
 </Window>

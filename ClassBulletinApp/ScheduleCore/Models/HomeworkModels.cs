@@ -28,7 +28,7 @@ public abstract class BoardItemBase
     /// <summary>来源：local = 本机编辑；teacher = 教师机变更单；用于信息管理器显示来源标签。</summary>
     public string Origin { get; set; } = "local";
 
-    /// <summary>派生关系：「增加（两条都留）」产生的新条目指回原条目 Id 与变更单。</summary>
+    /// <summary>派生关系：「另加一条（原条保留）」产生的新条目指回原条目 Id 与变更单。</summary>
     public string Parent { get; set; } = "";
 
     /// <summary>字段级版本（字段名 → 变更单 Id / HLC），墓碑必须保留全部字段版本。</summary>

@@ -108,8 +108,10 @@ public sealed class WorkbenchCardStyleWindow : Window
         {
             Text = classroom
                 ? "左边选一张卡，右边只改这一张：字号（5–96，可 1 号微调）、加粗、文字颜色、卡片底色。"
+                  + "文字颜色旁的「跟随便签」会让每行用自己那条便签的标题 / 科目 / 内容颜色。"
                   + "没单独设过的卡跟随「全部卡片（默认）」。只影响这台教室机，不改教师机和数据包。"
                 : "左边选一张卡，右边只改这一张：字号（5–48，可 1 号微调）、加粗、文字颜色、卡片底色。"
+                  + "文字颜色旁的「跟随便签」会让每行用自己那条便签的颜色。"
                   + "没单独设过的卡跟随「全部卡片（默认）」，默认 12.5 号和原来一模一样。",
             FontSize = 12,
             Foreground = TryBrush("MutedBrush", Brushes.Gray),
@@ -370,6 +372,20 @@ public sealed class WorkbenchCardStyleWindow : Window
                 Children.Add(box);
             }
 
+            // 「跟随便签」：不是一种颜色，而是一个取色来源，和固定色块并排放最直观
+            var inherit = new Border
+            {
+                Width = 22, Height = 22, CornerRadius = new CornerRadius(5),
+                Margin = new Thickness(0, 0, 6, 6), Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = "跟随便签：逐行用原来便签的标题 / 科目 / 内容颜色（便签没设色就跟随主题）",
+                Background = Parse(""),
+                BorderBrush = TryBrushStatic("LineBrush", Brushes.LightGray),
+                BorderThickness = new Thickness(1)
+            };
+            inherit.MouseLeftButtonUp += (_, _) => Pick(InheritNoteColor);
+            _boxes.Add((inherit, InheritNoteColor));
+            Children.Add(inherit);
+
             var more = new Button
             {
                 Content = "更多…", FontSize = 12, Padding = new Thickness(8, 2, 8, 2),
@@ -492,7 +508,9 @@ public sealed class WorkbenchCardStyleWindow : Window
         }
         finally { _sync = false; }
 
-        _inkPicker?.SetValue(style.Color);
+        _inkPicker?.SetValue(style is WorkbenchCardStyle card
+                              && string.Equals(card.ColorMode, "note", StringComparison.OrdinalIgnoreCase)
+                                  ? InheritNoteColor : style.Color);
         // r230：底色提到基类了，「全部卡片（默认）」也要能回显自己设的底色
         _bgPicker?.SetValue(style.Background);
         UpdatePreview();
@@ -519,6 +537,7 @@ public sealed class WorkbenchCardStyleWindow : Window
             SizeLevel = _global.SizeLevel,
             Bold = _global.Bold,
             Color = _global.Color
+            // 全局样式没有 ColorMode；新卡默认跟随主题，和升级前一致
         };
         _cards[_current.Key] = copy;
         return copy;
@@ -552,9 +571,26 @@ public sealed class WorkbenchCardStyleWindow : Window
         AfterEdit();
     }
 
+    /// <summary>色块托盘里「跟随便签」这一格用哨兵值，和真正的 #RRGGBB 区分开。</summary>
+    private const string InheritNoteColor = "@note";
+
     private void OnInkPicked(string hex)
     {
-        if (Target() is { } t) t.Color = hex ?? "";
+        if (Target() is { } t)
+        {
+            if (string.Equals(hex, InheritNoteColor, StringComparison.Ordinal))
+            {
+                // 继承模式：Color 留空，避免两处颜色互相打架；老存档没有 ColorMode，空串仍是「跟随主题」
+                if (t is WorkbenchCardStyle card) card.ColorMode = "note";
+                t.Color = "";
+            }
+            else
+            {
+                if (t is WorkbenchCardStyle card2)
+                    card2.ColorMode = string.IsNullOrWhiteSpace(hex) ? "theme" : "solid";
+                t.Color = hex ?? "";
+            }
+        }
         AfterEdit();
     }
 

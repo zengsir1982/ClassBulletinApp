@@ -44,6 +44,22 @@ public sealed class WorkbenchColumns
 }
 
 /// <summary>工作台一屏要显示的全部内容。由 MainWindow 按既有口径算好后交进来。</summary>
+/// <summary>
+/// 「跟随便签」时给工作台行用的包装：把便签那一行自己的颜色带过来。
+/// <para>★ 只在卡片选了「跟随便签」时才包一层；其余卡片仍走原来的 ClassBoardLine / 字符串，
+/// 老外观和选择行为一字不变。</para>
+/// </summary>
+public sealed class WbStyledLine
+{
+    public string Text { get; init; } = "";
+    public string ClassKey { get; init; } = "";
+    public bool HasClass => !string.IsNullOrWhiteSpace(ClassKey);
+    public string? TipOrNull => string.IsNullOrWhiteSpace(Tip) ? null : Tip;
+    public string Tip { get; init; } = "";
+    public System.Windows.Media.Brush Foreground { get; init; } = System.Windows.Media.Brushes.Black;
+    public System.Windows.FontWeight Weight { get; init; } = System.Windows.FontWeights.Normal;
+}
+
 public sealed class WorkbenchModel
 {
     public string LessonMeta { get; set; } = "";
@@ -79,6 +95,9 @@ public sealed class WorkbenchModel
 
     /// <summary>逐张卡片的样式覆盖；没有键的卡跟随 <see cref="CardTextStyle"/>。</summary>
     public Dictionary<string, WorkbenchCardStyle>? CardStyles { get; set; }
+
+    /// <summary>通知公告各行对应的便签颜色，键 = <see cref="NoticeRows"/> 里那一行文字。</summary>
+    public Dictionary<string, NoteStyleColor> NoticeColors { get; set; } = new();
 
     /// <summary>今日值日：一行一个班，只列今天有值日的班。</summary>
     public List<WorkspaceCards.ClassBoardLine> DutyRows { get; set; } = new();
@@ -250,6 +269,10 @@ public partial class WorkbenchView : UserControl
         TxtLessonFoot.Text = foot;
 
         TxtTodoValue.Text = m.TodoValue;
+        // ★ 「3 条待办」用 20 号大字（数字要跳出来），但「没有待办」是一句话，
+        //   同一个 20 号挂着就比同卡其他行大出一圈，看着像标题走错了地方 —— 没待办时退回正文档。
+        TxtTodoValue.SetResourceReference(TextBlock.FontSizeProperty,
+            m.TodoUrgent ? "WbTodoSize" : "WbBodySize");
         TxtTodoDetail.Text = m.TodoDetail;
         TxtTodoPill.Text = m.TodoUrgent ? "需处理" : "正常";
         TxtTodoPill.Foreground = m.TodoUrgent
@@ -293,6 +316,7 @@ public partial class WorkbenchView : UserControl
         ResourceItems.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         ApplyClassroomChrome(m);
+        ApplyNoteColors(m);
         ApplyModules(m.Modules);
         SetColumnCount(m.ColumnCount, m.CardOrder);
         ApplyColumns(m.Columns ?? new WorkbenchColumns());
@@ -513,6 +537,86 @@ public partial class WorkbenchView : UserControl
         }
     }
 
+    /// <summary>
+    /// 「跟随便签」：把这张卡各行原本便签的颜色套到对应行上。
+    /// <para>★ 便签没设颜色（空串）就沿用主题色 —— 和便签自己的「跟随主题」规则一致，
+    /// 不会出现一堆默认黑字硬塞进彩色卡里。多行卡取第一条便签的颜色作卡头标题色。</para>
+    /// </summary>
+    private void ApplyNoteColors(WorkbenchModel m)
+    {
+        var rowTpl = (DataTemplate)Resources[m.ClassroomMode ? "ClassroomRowTemplate" : "ClassBoardRowTemplate"];
+        var textTpl = (DataTemplate)Resources[m.ClassroomMode ? "ClassroomTextRowTemplate" : "WorkbenchRowTemplate"];
+        var noteTpl = (DataTemplate)Resources["WorkbenchNoteRowTemplate"];
+
+        ApplyOne(WorkspaceModuleKeys.Notice, NoticeItems, textTpl, m.NoticeColors);
+        ApplyOne(WorkspaceModuleKeys.ClassroomHomework, HomeworkItems, rowTpl, null);
+        ApplyOne(WorkspaceModuleKeys.ClassroomMissing, MissingItems, rowTpl, null);
+        ApplyOne(WorkspaceModuleKeys.Duty, DutyItems, rowTpl, null);
+
+        void ApplyOne(string key, System.Windows.Controls.ItemsControl host,
+            DataTemplate defaultTpl, Dictionary<string, NoteStyleColor>? noticeColors)
+        {
+            bool inherit = m.CardStyles != null
+                && m.CardStyles.TryGetValue(key, out var st)
+                && string.Equals(st.ColorMode, "note", StringComparison.OrdinalIgnoreCase);
+            if (!inherit)
+            {
+                host.ItemTemplate = defaultTpl;
+                return;
+            }
+
+            var wrapped = new List<WbStyledLine>();
+            string firstTitle = "";
+            foreach (var row in host.ItemsSource ?? Array.Empty<object>())
+            {
+                string text, tip = "", cls = "", color;
+                if (row is WorkspaceCards.ClassBoardLine line)
+                {
+                    text = line.Text; tip = line.Tip; cls = line.ClassKey;
+                    color = string.IsNullOrWhiteSpace(line.BodyColor) ? line.TitleColor : line.BodyColor;
+                    if (firstTitle.Length == 0) firstTitle = line.TitleColor;
+                }
+                else
+                {
+                    text = row?.ToString() ?? "";
+                    color = "";
+                    if (noticeColors != null && noticeColors.TryGetValue(text, out var nc))
+                    {
+                        color = string.IsNullOrWhiteSpace(nc.Body) ? nc.Title : nc.Body;
+                        if (firstTitle.Length == 0) firstTitle = nc.Title;
+                    }
+                }
+                wrapped.Add(new WbStyledLine
+                {
+                    Text = text, Tip = tip, ClassKey = cls,
+                    Foreground = NoteBrush(color, "WbContentBrush")
+                });
+            }
+            host.ItemTemplate = noteTpl;
+            host.ItemsSource = wrapped;
+
+            // 卡片标题用的是 MutedBrush；继承模式下让卡头也跟第一条便签的标题色走
+            if (_cards.TryGetValue(key, out var card) && !string.IsNullOrWhiteSpace(firstTitle))
+                card.Resources["MutedBrush"] = NoteBrush(firstTitle, "MutedBrush");
+        }
+    }
+
+    /// <summary>#RRGGBB → 画刷；空串 / 坏颜色 → 主题画刷（绝不把字画成透明）。</summary>
+    static System.Windows.Media.Brush NoteBrush(string? hex, string themeKey)
+    {
+        if (!string.IsNullOrWhiteSpace(hex))
+        {
+            try
+            {
+                var c = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
+                return new System.Windows.Media.SolidColorBrush(c);
+            }
+            catch { /* 坏颜色串退回主题色 */ }
+        }
+        return System.Windows.Application.Current?.TryFindResource(themeKey) as System.Windows.Media.Brush
+               ?? System.Windows.Media.Brushes.Black;
+    }
+
     /// <summary>卡片局部要覆盖的动态资源键（字号 8 个 + 文字色 6 个）。</summary>
     private static readonly string[] CardFontKeys =
     {
@@ -615,7 +719,10 @@ public partial class WorkbenchView : UserControl
 
     private void DutyItems_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (DutyItems.SelectedItem is WorkspaceCards.ClassBoardLine row && row.HasClass)
+        // 「跟随便签」会把行包成 WbStyledLine，选择行为不能因此失效
+        if (DutyItems.SelectedItem is WbStyledLine styled && styled.HasClass)
+            _dutyClassKey = styled.ClassKey;
+        else if (DutyItems.SelectedItem is WorkspaceCards.ClassBoardLine row && row.HasClass)
             _dutyClassKey = row.ClassKey;
     }
 
@@ -1047,6 +1154,9 @@ public partial class WorkbenchView : UserControl
     }
 
     // ---- 诊断钩子（--ui-check 用）：拖放手势没法脚本化，但「拖完怎么摆、怎么存档」必须能验 ----
+    /// <summary>通知卡第一行当前的数据对象：验「跟随便签」有没有真的换成带颜色的行。</summary>
+    internal object? DiagNoticeFirstItem => NoticeItems.ItemsSource?.Cast<object>().FirstOrDefault();
+    internal bool DiagNoticeUsesStyledTemplate => ReferenceEquals(NoticeItems.ItemTemplate, Resources["WorkbenchNoteRowTemplate"]);
     internal string DiagLayout => CurrentLayout();
     internal void DiagApplyOrder(string? layout) => ApplyCardOrder(layout);
     internal void DiagMoveCard(string key, int column, int index)

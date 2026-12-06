@@ -123,6 +123,13 @@ public class WorkbenchTextStyle : TextStyle
 /// </summary>
 public class WorkbenchCardStyle : WorkbenchTextStyle
 {
+    /// <summary>
+    /// 文字颜色来源：<c>""</c> / <c>theme</c> = 跟随主题，<c>solid</c> = 用 <see cref="TextStyle.Color"/>，
+    /// <c>note</c> = 逐行继承原便签的标题 / 科目 / 内容颜色（继承到颜色时才生效，没设色的便签跟随主题）。
+    /// <para>★ 老存档没有这个字段 → 空串按原行为处理，升级前后外观一字不变。</para>
+    /// </summary>
+    public string ColorMode { get; set; } = "";
+
     /// <summary>深拷贝。底色来自基类（r230 起统一默认也能设）。</summary>
     public new WorkbenchCardStyle Clone() => new()
     {
@@ -130,7 +137,8 @@ public class WorkbenchCardStyle : WorkbenchTextStyle
         Color = Color,
         SizeLevel = SizeLevel,
         Size = Size,
-        Background = Background
+        Background = Background,
+        ColorMode = ColorMode
     };
 }
 

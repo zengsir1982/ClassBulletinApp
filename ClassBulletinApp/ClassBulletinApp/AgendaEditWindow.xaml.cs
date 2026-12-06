@@ -60,10 +60,10 @@ public partial class AgendaEditWindow : Window
             SelectRepeat(item.Repeat, item.RepeatWeekdays, item.RepeatInterval, item.RepeatUnit, item.RepeatUntil);
             BtnDelete.Visibility = Visibility.Visible;
 
+            // 改动范围不再放在编辑窗里占一整行：保存 / 删除时弹窗确认，默认「仅这一次」
             bool seriesInstance = instanceDate != null && IsPeriodic(item);
-            ScopePanel.Visibility = seriesInstance ? Visibility.Visible : Visibility.Collapsed;
             if (seriesInstance)
-                TxtTitle.ToolTip = "改这一次就选「仅这一次」；改所有周 / 天就选「整条系列」。";
+                TxtTitle.ToolTip = "保存或删除时会问改动范围：默认仅这一次，也可选整条系列。";
         }
         else
         {
@@ -85,6 +85,25 @@ public partial class AgendaEditWindow : Window
 
     private static bool IsPeriodic(AgendaItem it)
         => !string.Equals(it.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase);
+
+    private enum EditScope { Once, Series, Cancel }
+
+    /// <summary>
+    /// 周期日程保存 / 删除时问改动范围：默认「仅这一次」，可改「整条系列」，也能取消。
+    /// <para>★ 诊断模式不弹模态框，直接按默认值走，否则自动化会卡在没人点的确认框上。</para>
+    /// </summary>
+    private EditScope AskScope(string action)
+    {
+        if (App.IsDiagnostic) return EditScope.Once;
+        var r = MessageBox.Show(
+            "「" + (_src?.Title ?? "这条日程") + "」是周期日程。这次" + action + "应用到哪里？\n\n"
+            + "是（默认）= 仅这一次：其他周 / 天照常，不受影响\n"
+            + "否 = 整条系列：以后每一次都按这次" + action + "\n"
+            + "取消 = 不" + action,
+            "个人日程", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
+        return r == MessageBoxResult.Yes ? EditScope.Once
+             : r == MessageBoxResult.No ? EditScope.Series : EditScope.Cancel;
+    }
 
     /// <summary>把事项的起止时刻放进控件；shownStart 用于周期实例（那一次的具体日期）。</summary>
     private void LoadTimes(AgendaItem item, DateTime? shownStart)
@@ -166,6 +185,12 @@ public partial class AgendaEditWindow : Window
         string key = (CbRepeat.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? AgendaRepeat.None;
         WeeklyPanel.Visibility = key == AgendaRepeat.Weekly ? Visibility.Visible : Visibility.Collapsed;
         CustomPanel.Visibility = key == AgendaRepeat.Custom ? Visibility.Visible : Visibility.Collapsed;
+        // 「周期生效时间」只对周期重复有意义：不重复时它和上面的「结束日期」看起来就是两个日期框，
+        // 其实一个管活动多久、一个管重复到哪天 —— 不重复时直接收起来，别让人猜。
+        bool periodic = key != AgendaRepeat.None;
+        TxtUntilLabel.Visibility = periodic ? Visibility.Visible : Visibility.Collapsed;
+        DpUntil.Visibility = periodic ? Visibility.Visible : Visibility.Collapsed;
+        if (!periodic) DpUntil.SelectedDate = null;
     }
 
     // ---------- r234 时间两段式：先小时后分钟 ----------
@@ -408,14 +433,23 @@ public partial class AgendaEditWindow : Window
         int interval = int.TryParse(TbInterval.Text, out int n) && n > 0 ? n : 1;
         item.RepeatInterval = interval;
         item.RepeatUnit = (CbIntervalUnit.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "day";
-        item.RepeatUntil = DpUntil.SelectedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+        // 不重复时顺手清掉历史残留：控件收起来不该留下一个看不见、但还在起作用的旧截止日
+        item.RepeatUntil = item.Repeat == AgendaRepeat.None
+            ? ""
+            : DpUntil.SelectedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
         return true;
     }
 
     private void BtnSave_Click(object sender, RoutedEventArgs e)
     {
-        bool once = ScopePanel.Visibility == Visibility.Visible
-                    && (CbScope.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "once";
+        bool seriesInstance = _src != null && _instanceDate != null && IsPeriodic(_src);
+        bool once = false;
+        if (seriesInstance)
+        {
+            var scope = AskScope("保存");
+            if (scope == EditScope.Cancel) return;
+            once = scope == EditScope.Once;
+        }
 
         // 「仅这一次」：母版不动，只把那天记进排除表，并另存一条一次性日程
         var edited = _src != null ? Clone(_src) : new AgendaItem();
@@ -453,13 +487,21 @@ public partial class AgendaEditWindow : Window
     private void BtnDelete_Click(object sender, RoutedEventArgs e)
     {
         if (_src == null) return;
-        bool once = ScopePanel.Visibility == Visibility.Visible
-                    && (CbScope.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "once";
-        string tip = once ? "确定只删这一次的日程？其他周 / 天还会照常出现。"
-                          : IsPeriodic(_src) ? "确定删除整条周期日程？所有实例都不会再出现。"
-                          : "确定删除这条日程？";
-        if (MessageBox.Show(tip, "个人日程", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-            return;
+        bool seriesInstance = _instanceDate != null && IsPeriodic(_src);
+        bool once = false;
+        if (seriesInstance)
+        {
+            var scope = AskScope("删除");
+            if (scope == EditScope.Cancel) return;
+            once = scope == EditScope.Once;
+        }
+        else
+        {
+            string tip = IsPeriodic(_src) ? "确定删除整条周期日程？所有实例都不会再出现。"
+                                          : "确定删除这条日程？";
+            if (MessageBox.Show(tip, "个人日程", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                != MessageBoxResult.Yes) return;
+        }
 
         if (once && _instanceDate != null)
         {
@@ -493,6 +535,19 @@ public partial class AgendaEditWindow : Window
         Done = s.Done,
         DoneDates = new List<string>(s.DoneDates ?? new List<string>())
     };
+
+    // ---- 诊断钩子：文案与「周期生效时间」的条件显示 ----
+    internal string RepeatLabelText => TxtRepeatLabel.Text ?? "";
+    internal string UntilLabelText => TxtUntilLabel.Text ?? "";
+    internal bool UntilVisible => DpUntil.Visibility == Visibility.Visible && TxtUntilLabel.Visibility == Visibility.Visible;
+    internal void DiagSetRepeat(string key)
+    {
+        foreach (ComboBoxItem it in CbRepeat.Items)
+            if (string.Equals(it.Tag?.ToString(), key, StringComparison.OrdinalIgnoreCase))
+            { CbRepeat.SelectedItem = it; return; }
+    }
+    internal void DiagSetUntil(DateTime? date) => DpUntil.SelectedDate = date;
+    internal DateTime? DiagUntil => DpUntil.SelectedDate;
 
     private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent) where T : DependencyObject
     {

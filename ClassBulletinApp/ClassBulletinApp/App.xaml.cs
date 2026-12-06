@@ -420,6 +420,7 @@ public partial class App : System.Windows.Application
                     "workbenchunibg" => DiagWorkbenchUnifiedBgView(),
                     "agendaedit" => DiagAgendaEditWindow(),
                     "agendamanager" => DiagAgendaManagerWindow(),
+                    "agendamanagernomerge" => DiagAgendaManagerWindowNoMerge(),
                     "agendacategory" => DiagAgendaCategoryWindow(),
                     "agendacategoryadd" => DiagAgendaCategoryAddWindow(),
                     "resourcemanager" => DiagResourceManagerWindow(),
@@ -1988,6 +1989,22 @@ public partial class App : System.Windows.Application
             }
 
             Check("MainWindow", () => new MainWindow());
+            // 控制面板拖动边沿必须有下限：XAML 给了 MinWidth/MinHeight，钩子还得把它写进
+            // WM_GETMINMAXINFO 的 ptMinTrackSize（handled=true 会吞掉 WPF 自己那一步）。
+            Check("MainWindow 拖动最小尺寸", () =>
+            {
+                var w = new MainWindow();
+                if (w.MinWidth < 1180 || w.MinHeight < 700)
+                    throw new Exception("控制面板下限太小：" + w.MinWidth + "×" + w.MinHeight);
+                var px = ClassBulletinApp.MainWindow.MinTrackPixels(w.MinWidth, w.MinHeight, 1.0, 1.0);
+                if (px.W < 1180 || px.H < 700)
+                    throw new Exception("ptMinTrackSize 换算错了：" + px.W + "×" + px.H);
+                // 125% DPI：DIP × 1.25 后应向上取整，不能拿 DIP 当物理像素写进结构体
+                var hi = ClassBulletinApp.MainWindow.MinTrackPixels(1180, 700, 1.25, 1.25);
+                if (hi.W != 1475 || hi.H != 875)
+                    throw new Exception("高 DPI 换算不对：" + hi.W + "×" + hi.H);
+                return w;
+            });
             Check("MainWindow 信息管理页", () =>
             {
                 var w = new MainWindow();
@@ -2717,14 +2734,25 @@ public partial class App : System.Windows.Application
                 var dlg = new PeriodTemplateDialog(p, canManageData: true);
                 if (!dlg.DiagCanApplyToSchool)
                     throw new Exception("管理员打开作息弹窗时「保存并设为全校作息」应当可用");
-                dlg.DiagCommitToSchool();
-                if (!dlg.AppliedToSchool) throw new Exception("点了「保存并设为全校作息」却没标记已应用");
 
-                var bell = Store.LoadSchedule()?.Bell;
-                if (bell == null || bell.Name != "诊断作息" || bell.Periods.Count != 1 || bell.FixedSlots.Count != 1)
-                    throw new Exception("设为全校作息后 Bell 没有完整写入课表");
-                if (bell.Periods[0].TimeRange != "08:00-08:45" || bell.FixedSlots[0].Name != "大课间")
-                    throw new Exception("Bell 内容与弹窗里的作息不一致");
+                // ★ 诊断模式默认 EnablePersistence=false（见本文件开头说明：诊断不写盘），
+                //   而这条要验证的恰恰是「真的落到 schedule.json」。不临时打开，SaveSchedule 会直接
+                //   return，断言就退化成「看数据副本里原有的 Bell 是什么」——副本里恰好残留着上一轮的
+                //   「诊断作息」时它就假通过，换一份干净副本又变红（2026-12-05 实测踩到）。
+                bool prevPersist = Store.EnablePersistence;
+                Store.EnablePersistence = true;
+                try
+                {
+                    dlg.DiagCommitToSchool();
+                    if (!dlg.AppliedToSchool) throw new Exception("点了「保存并设为全校作息」却没标记已应用");
+
+                    var bell = Store.LoadSchedule()?.Bell;
+                    if (bell == null || bell.Name != "诊断作息" || bell.Periods.Count != 1 || bell.FixedSlots.Count != 1)
+                        throw new Exception("设为全校作息后 Bell 没有完整写入课表");
+                    if (bell.Periods[0].TimeRange != "08:00-08:45" || bell.FixedSlots[0].Name != "大课间")
+                        throw new Exception("Bell 内容与弹窗里的作息不一致");
+                }
+                finally { Store.EnablePersistence = prevPersist; }
 
                 // 没有权限的人：按钮必须禁用，别等到点了才弹"无权"
                 var dlg2 = new PeriodTemplateDialog(new PeriodTemplate { Name = "只读" }, canManageData: false);
@@ -3364,19 +3392,181 @@ public partial class App : System.Windows.Application
             });
             Check("BoardSendWindow(多班)", () => new BoardSendWindow(
                 new[] { "一班", "二班" }, BoardSyncConsts.EntityMissing));
-            // 一次安排一周：7 天表格、与单日控件互斥、不显示字段级格式条
-            Check("BoardSendWindow(一次安排一周)", () =>
+            // 一次安排整周：岗位 × 星期矩阵、与单日控件互斥、不显示字段级格式条
+            Check("BoardSendWindow(整周矩阵)", () =>
             {
                 var w = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
-                if (w.WeekInputRows != 7)
-                    throw new Exception("周表应有 7 行（周一…周日），实际 " + w.WeekInputRows);
+                // r242：行变成「每天」+ 周一…周日（固定岗位以前被周表跳过，只能单条发）
+                if (w.WeekInputRows != DutyItem.DayNames.Length)
+                    throw new Exception("矩阵应有「每天」+ 周一…周日 共 "
+                                        + DutyItem.DayNames.Length + " 行，实际 " + w.WeekInputRows);
+                if (w.WeekRoles.Count == 0)
+                    throw new Exception("矩阵一个岗位列都没有（至少要给一列「值日」兜底）");
+                if (w.WeekCellCount != w.WeekInputRows * w.WeekRoles.Count)
+                    throw new Exception("格子数 != 行 × 列：" + w.WeekCellCount + " vs "
+                                        + w.WeekInputRows + "×" + w.WeekRoles.Count);
                 if (w.WeekPanelVisible)
-                    throw new Exception("默认是单条模式，不该展开周表");
+                    throw new Exception("默认是单条模式，不该展开矩阵");
                 w.SetWeekModeForDiag(true);
                 if (!w.WeekPanelVisible || w.DayRow.Visibility == Visibility.Visible)
-                    throw new Exception("勾上「一次安排一周」后周表没展开 / 单日星期没让位");
+                    throw new Exception("勾上「一次安排整周」后矩阵没展开 / 单日星期没让位");
                 if (w.FormatRowsVisible)
                     throw new Exception("值日不该显示字段级格式条");
+                // 免裁决对整周值日同样开放，但文案要说「按格子写入」，不能说「直接增加」
+                if (!w.AutoRowVisible || w.AutoBox.IsChecked != true)
+                    throw new Exception("整周值日应默认勾上「直接写入」");
+                if (!w.AutoBoxText.Contains("直接写入"))
+                    throw new Exception("整周值日的勾选框文案没换成「直接写入」：" + w.AutoBoxText);
+                return w;
+            });
+            // 整周矩阵 → 变更单：三态（人名覆盖 / - 清空 / 留空不动）+ 逐格覆盖标记
+            Check("BoardSendWindow(整周矩阵发单)", () =>
+            {
+                var prev = UserSession.Current;
+                UserSession.SignIn(new AppUser { Username = "diag-week", Role = UserRole.Admin });
+                try
+                {
+                    var w = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
+                    w.SetWeekModeForDiag(true);
+                    if (!w.DiagSetWeekCell("周一", "张三")) throw new Exception("矩阵里找不到「周一」那一行");
+                    if (!w.DiagSetWeekCell("周三", "-")) throw new Exception("矩阵里找不到「周三」那一行");
+                    if (!w.DiagSetWeekCell("周五", "  ")) throw new Exception("矩阵里找不到「周五」那一行");
+                    int rows = w.DiagWeekRows.Count;
+                    if (rows != 2)
+                        throw new Exception("留空的格子不该进周表（应 2 格，实际 " + rows + "）");
+                    w.DiagConfirm();
+                    var o = w.Results.FirstOrDefault();
+                    if (o == null) throw new Exception("整周矩阵没发出变更单：" + w.DiagMessage);
+                    if (!o.DutyCellPatch) throw new Exception("整周矩阵没有标记「逐格覆盖」");
+                    if (o.WeekRows.Count != 2)
+                        throw new Exception("周表格子数不对：" + o.WeekRows.Count);
+                    if (o.WeekRows[0].Day != "周一" || o.WeekRows[0].Names != "张三")
+                        throw new Exception("第一格不是「周一 / 张三」：" + o.WeekRows[0].Day + " / " + o.WeekRows[0].Names);
+                    if (o.WeekRows[0].Duty != w.WeekRoles[0])
+                        throw new Exception("格子岗位没跟着表头走：" + o.WeekRows[0].Duty);
+                    if (o.WeekRows[1].Day != "周三" || o.WeekRows[1].Names != "-")
+                        throw new Exception("「-」没被当成清空传下去：" + o.WeekRows[1].Names);
+                    if (!o.AutoApply) throw new Exception("整周值日没带「直接写入」标记（教室机仍要人工裁决）");
+                    if (o.Fields["duty"] != "共 2 天")
+                        throw new Exception("字段快照天数不对：" + o.Fields["duty"]);
+                    // 全屏文案按天归并（不勾大屏提醒时 ForceText 是空的，所以看 DiagFullText）
+                    if (!w.DiagFullText.Contains("周一："))
+                        throw new Exception("整周全屏文案没按天归并：" + w.DiagFullText);
+                    return w;
+                }
+                finally { if (prev != null) UserSession.SignIn(prev); else UserSession.SignOut(); }
+            });
+            // 值日矩阵的表格导入导出：老师习惯在 Excel 里排值日，导出的模板必须能原样导回来
+            Check("BoardSendWindow(值日表格导入导出)", () =>
+            {
+                var w = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
+                w.SetWeekModeForDiag(true);
+                if (!w.DiagSetWeekCell("周一", "张三")) throw new Exception("矩阵里找不到「周一」那一行");
+                string csv = w.BuildWeekCsv();
+                if (!csv.StartsWith("星期,", StringComparison.Ordinal))
+                    throw new Exception("导出的表头不对：" + csv.Split('\n')[0]);
+                if (!csv.Contains("周一") || !csv.Contains("张三"))
+                    throw new Exception("导出的表格里没有内容：" + csv);
+
+                var w2 = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
+                w2.SetWeekModeForDiag(true);
+                if (!w2.ImportWeekCsvText(csv, out string msg2))
+                    throw new Exception("导出的表导不回来：" + msg2);
+                if (w2.DiagWeekRows.Count != 1 || w2.DiagWeekRows[0].Names != "张三"
+                    || w2.DiagWeekRows[0].Day != "周一")
+                    throw new Exception("回导后内容对不上（" + w2.DiagWeekRows.Count + " 格）");
+
+                // 表头里出现本班没有的岗位 → 要真的多画一列，不然这一列的值就没地方放
+                var w3 = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
+                w3.SetWeekModeForDiag(true);
+                int rolesBefore = w3.WeekRoles.Count;
+                if (!w3.ImportWeekCsvText("星期,扫地,擦窗\n周一,李四,王五\n", out string msg3))
+                    throw new Exception("导入自定义岗位失败：" + msg3);
+                if (!w3.WeekRoles.Contains("扫地") || !w3.WeekRoles.Contains("擦窗"))
+                    throw new Exception("导入的新岗位没加成列：" + string.Join("/", w3.WeekRoles));
+                if (w3.DiagWeekRows.Count != 2)
+                    throw new Exception("两格应该都填上（实际 " + w3.DiagWeekRows.Count + " 格）");
+                if (rolesBefore > 0 && w3.WeekCellCount != w3.WeekInputRows * w3.WeekRoles.Count)
+                    throw new Exception("加列后格子数没跟着重算");
+
+                // 认不出的星期必须报错并指回原文，不能悄悄少一行
+                if (BoardSendWindow.TryParseWeekTable("星期,扫地\n周九,张三\n",
+                        new List<string> { "值日" }, out _, out _, out string err)
+                    || !err.Contains("周九"))
+                    throw new Exception("认不出星期时应当报错并指出原文，实际：" + err);
+                // 「星期一 / 一 / 每天」这些写法都要认
+                if (!BoardSendWindow.TryParseWeekTable("星期,扫地\n星期一,张三\n每日,王五\n",
+                        new List<string> { "值日" }, out _, out var v4, out string err4))
+                    throw new Exception("常见星期写法解析失败：" + err4);
+                if (!v4.ContainsKey(("周一", "扫地")) || !v4.ContainsKey(("每天", "扫地")))
+                    throw new Exception("「星期一 / 每日」没归一到「周一 / 每天」");
+                return w3;
+            });
+            // 从教室机快照带出值日：只读快照、只填空格、岗位自动补列，绝不写本机 duty.json
+            Check("BoardSendWindow(从教室机带出值日)", () =>
+            {
+                string dutyBefore = JsonSerializer.Serialize(Store.LoadDuty());
+                var snap = new BoardSnapshot
+                {
+                    ClassKey = "一班", DeviceName = "教室机A",
+                    CreatedAt = new DateTime(2026, 12, 6, 9, 30, 0)
+                };
+                BoardSnapshotItem Duty(string day, string role, string names) => new()
+                {
+                    Entity = BoardSyncConsts.EntityDuty,
+                    Fields = new Dictionary<string, string>
+                    {
+                        ["day"] = day, ["duty"] = role, ["names"] = names
+                    }
+                };
+                var w = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
+                w.SetWeekModeForDiag(true);
+                // 先用矩阵现有第一列预填一格，快照再送同名同岗位的另一人名 —— 验证「只填空格」
+                string existingRole = w.WeekRoles[0];
+                if (!w.DiagSetWeekCellAt("周一", existingRole, "张三"))
+                    throw new Exception("矩阵里找不到「周一 × " + existingRole + "」这一格");
+
+                snap.Items.Add(Duty("周一", existingRole, "李四"));
+                snap.Items.Add(Duty("每天", "擦窗", "王五"));
+                snap.Items.Add(Duty("周二", existingRole, ""));   // 空人名不该造出一格
+
+                w.DiagSetSnapshot(snap);
+                w.DiagFillWeekFromSnapshot();
+
+                // 已填的格子不能被快照盖掉；空人名不进表；新岗位要补成列
+                var rows = w.DiagWeekRows;
+                if (rows.Count != 2)
+                    throw new Exception("应带出 2 格（原有 1 + 新增 1），实际 " + rows.Count);
+                var kept = rows.FirstOrDefault(r => r.Day == "周一" && r.Duty == existingRole);
+                if (kept == null || kept.Names != "张三")
+                    throw new Exception("快照盖掉了老师已填的格子：" + kept?.Names);
+                var added = rows.FirstOrDefault(r => r.Day == "每天" && r.Duty == "擦窗");
+                if (added == null || added.Names != "王五")
+                    throw new Exception("「每天 × 擦窗」没能从快照带出");
+                if (!w.WeekRoles.Contains("擦窗"))
+                    throw new Exception("快照里的新岗位没补成矩阵列：" + string.Join("/", w.WeekRoles));
+                if (rows.Any(r => r.Day == "周二"))
+                    throw new Exception("空人名的条目不该进矩阵");
+                if (!w.DiagMessage.Contains("教室机A") || !w.DiagMessage.Contains("带出 1 格"))
+                    throw new Exception("带出提示没写清设备名 / 实带格数：" + w.DiagMessage);
+                if (JsonSerializer.Serialize(Store.LoadDuty()) != dutyBefore)
+                    throw new Exception("从教室机带出改写了本机值日表 —— 只能改这张待发布的表");
+
+                // 批量发布时快照只对得上第一个班，必须拦住，不能拿一班排班盖所有班
+                var multi = new BoardSendWindow(new[] { "一班", "二班" }, BoardSyncConsts.EntityDuty);
+                multi.SetWeekModeForDiag(true);
+                multi.DiagSetSnapshot(snap);
+                multi.DiagFillWeekFromSnapshot();
+                if (!multi.DiagMessage.Contains("批量发布不从教室机带出") || multi.DiagWeekRows.Count != 0)
+                    throw new Exception("多班批量时没拦住从教室机带出：" + multi.DiagMessage);
+
+                // 没有快照时给明确提示，不能悄悄什么都不做
+                var w2 = new BoardSendWindow(new[] { "一班" }, BoardSyncConsts.EntityDuty);
+                w2.SetWeekModeForDiag(true);
+                w2.DiagSetSnapshot(null);
+                w2.DiagFillWeekFromSnapshot();
+                if (!w2.DiagMessage.Contains("还没读到教室机快照"))
+                    throw new Exception("读不到快照时没给解释：" + w2.DiagMessage);
                 return w;
             });
             // 通知直接增加：默认勾、只在通知里出现；作业类不该看见这个开关
@@ -7171,6 +7361,78 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // ---- r241：共享文件夹的登录凭据 ----
+            Check("r241 共享凭据文件可加密导出，且口令错必须打不开", () =>
+            {
+                string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                    "cbcred_" + Guid.NewGuid().ToString("N")[..8] + ShareCredentialFile.Ext);
+                try
+                {
+                    var p = new ShareCredentialFile.Payload
+                    {
+                        Host = "192.168.40.168",
+                        User = "cbpublish",
+                        Password = "P@ss-值日表-2026"
+                    };
+
+                    var save = ShareCredentialFile.Save(tmp, p, "kouling123");
+                    if (!save.Ok) throw new Exception("导出失败：" + save.Message);
+
+                    // ★ 密码不能以明文躺在文件里 —— 这是走口令加密而不是直接写 JSON 的唯一理由
+                    string raw = System.IO.File.ReadAllText(tmp);
+                    if (raw.Contains("P@ss")) throw new Exception("凭据文件里出现了明文密码");
+                    if (raw.Contains("cbpublish")) throw new Exception("凭据文件里连账号都是明文");
+
+                    var bad = ShareCredentialFile.Load(tmp, "wrong");
+                    if (bad.Ok) throw new Exception("口令错了居然也能打开");
+
+                    var good = ShareCredentialFile.Load(tmp, "kouling123");
+                    if (!good.Ok || good.Data == null) throw new Exception("口令正确却打不开：" + good.Message);
+                    if (good.Data.Host != p.Host || good.Data.User != p.User || good.Data.Password != p.Password)
+                        throw new Exception("往返后内容不一致");
+
+                    // 空口令也要能用（导出时选「不设口令」的人不能直接撞墙）
+                    var save2 = ShareCredentialFile.Save(tmp, p, "");
+                    if (!save2.Ok) throw new Exception("空口令导出失败：" + save2.Message);
+                    var noPwd = ShareCredentialFile.Load(tmp, "");
+                    if (!noPwd.Ok || noPwd.Data == null || noPwd.Data.Password != p.Password)
+                        throw new Exception("空口令往返失败");
+                    return null;
+                }
+                finally { try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { } }
+            });
+
+            Check("r241 共享凭据主机归一与 UNC 判定", () =>
+            {
+                if (SmbCredential.TargetOf(@"\\192.168.40.168\dfzx\update") != "192.168.40.168")
+                    throw new Exception(@"UNC 路径没取到主机名");
+                if (SmbCredential.TargetOf(@"  //nas01/课表/update  ") != "nas01")
+                    throw new Exception("正斜杠写法没取到主机名");
+                if (SmbCredential.TargetOf("ftp://10.0.0.5/schedule") != "")
+                    throw new Exception("FTP 地址不该被当成 SMB 主机");
+                if (SmbCredential.ShareOf(@"\\192.168.40.168\dfzx\update") != "dfzx")
+                    throw new Exception("没取到共享名");
+
+                if (!UpdateSettingsWindow.LooksUnc(@"\\nas01\课表")) throw new Exception(@"\\ 开头应判为 UNC");
+                if (!UpdateSettingsWindow.LooksUnc(@"  //nas01/课表  ")) throw new Exception("带空格的正斜杠 UNC 判错了");
+                if (UpdateSettingsWindow.LooksUnc(@"F:\课表")) throw new Exception("本地盘不该判为 UNC");
+                if (UpdateSettingsWindow.LooksUnc(@"ftp://10.0.0.5/s")) throw new Exception("FTP 不该判为 UNC");
+                if (UpdateSettingsWindow.LooksUnc("")) throw new Exception("空串不该判为 UNC");
+                return null;
+            });
+
+            Check("r241 自动更新设置窗可构建（含共享凭据区块）", () =>
+            {
+                var w = new UpdateSettingsWindow();
+                try
+                {
+                    // 构造即验证：加了几行之后 row 计数、控件初始化不能出岔子
+                    if (w.Content == null) throw new Exception("窗口内容为空");
+                }
+                finally { w.Close(); }
+                return null;
+            });
+
             // ---- 悬浮课表「停止播报」按钮（所有登录方式都显示，只停本次 + 状态栏短提示）----
             Check("r165 悬浮课表停止播报按钮", () =>
             {
@@ -8099,6 +8361,34 @@ public partial class App : System.Windows.Application
 
                 // 三列都有可见卡片 → 两条分隔条都该在（拖完不能把列宽按默认硬编码）
                 if (v2.DiagVisibleColumns != 3) throw new Exception("三列没全算成「有卡」");
+                return null;
+            });
+
+            // 工作台卡片颜色「跟随便签」：逐行取便签自己的颜色；没开的卡外观和以前一模一样
+            Check("工作台卡片颜色跟随便签（离线）", () =>
+            {
+                const string row = "置顶 · 明天带跳绳 · 12-06";
+                var m = new WorkbenchModel();
+                m.NoticeRows.Add(row);
+                m.NoticeColors[row] = new NoteStyleColor { Title = "#FF0000", Body = "#008000" };
+                m.CardStyles = new Dictionary<string, WorkbenchCardStyle>
+                {
+                    [WorkspaceModuleKeys.Notice] = new WorkbenchCardStyle { ColorMode = "note" }
+                };
+                var v = new WorkbenchView();
+                v.Render(m);
+                if (!v.DiagNoticeUsesStyledTemplate) throw new Exception("继承模式没换用带颜色的行模板");
+                if (v.DiagNoticeFirstItem is not WbStyledLine line)
+                    throw new Exception("继承模式的行没带上便签颜色");
+                if (line.Foreground is not System.Windows.Media.SolidColorBrush b
+                    || b.Color != System.Windows.Media.Color.FromRgb(0x00, 0x80, 0x00))
+                    throw new Exception("没取到便签正文色：" + line.Foreground);
+
+                // 关掉继承：恢复普通行，老外观零变化
+                m.CardStyles.Clear();
+                v.Render(m);
+                if (v.DiagNoticeUsesStyledTemplate || v.DiagNoticeFirstItem is WbStyledLine)
+                    throw new Exception("关掉继承后没回到普通行");
                 return null;
             });
 
@@ -9386,6 +9676,134 @@ public partial class App : System.Windows.Application
                 var rows2 = ScheduleCore.Services.PersonalAgendaService.CustomEntriesForDate(board, DateTime.Today);
                 if (rows2[0].CircleBack != row.Color)
                     throw new Exception("完成行的圆圈底色应为分类色");
+                return null;
+            });
+
+            // 分类拖拽排序：组内可挪、改完顺序真的落到 board（诊断禁止写盘，不能靠重读文件验）
+            Check("日程分类可拖拽排序（组内）", () =>
+            {
+                var w = new AgendaCategoryWindow();
+                string before = w.DiagCategoryOrder;
+                var keys = before.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                if (keys.Length < 2)
+                    throw new Exception("内置分类都没齐，没法验排序：" + before);
+                string moving = keys[1];
+                if (!w.DiagMoveCategory(moving, -1)) throw new Exception("组内上移被拒：" + moving);
+                if (w.DiagCategoryOrder.Split(',')[0] != moving)
+                    throw new Exception("上移后顺序没变：" + w.DiagCategoryOrder);
+                if (!w.DiagMoveCategory(moving, 1)) throw new Exception("组内下移被拒");
+                if (w.DiagCategoryOrder != before)
+                    throw new Exception("挪回来顺序对不上：" + w.DiagCategoryOrder);
+                return null;
+            });
+            // 窄窗时底部按钮排不能被提示文字挤到窗口外
+            Check("日程管理窄窗按钮不被吃掉", () =>
+            {
+                var w = new AgendaManagerWindow();
+                // XAML MinWidth=700；诊断窗口没 Show 时用 MinWidth 当最窄宽度验布局
+                w.Width = w.MinWidth;
+                w.UpdateLayout();
+                var (barW, winW) = w.DiagButtonBarBounds();
+                // 按钮排在 Auto 列，自然宽度必须完整保留，且塞得进最窄窗口（扣掉两侧 16 Margin）
+                if (barW <= 0 || barW > winW - 32)
+                    throw new Exception("最窄窗口下按钮排放不下：按钮宽=" + barW
+                                        + " 窗口宽=" + winW);
+                if (!w.DiagHintText.Contains("点行首圆圈"))
+                    throw new Exception("提示文字不在可收缩列里，窄窗仍会挤按钮");
+                return w;
+            });
+            // r243 周期日程在管理窗合并成一条母版行，点展开才列出各次实例
+            Check("日程管理周期合并显示与展开", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b);
+                PersonalAgendaService.Upsert(b, new AgendaItem
+                {
+                    Title = "每周教研", Date = DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"),
+                    Start = "09:00", End = "10:00", Kind = AgendaKind.Other,
+                    Repeat = AgendaRepeat.Weekly, RepeatWeekdays = "1"
+                });
+                var w = new AgendaManagerWindow();
+                if (w.CbRange.Items.Count > 0) w.CbRange.SelectedIndex = 0;
+                w.DiagSetBoard(b);
+                if (w.DiagPeriodicGroupCount != 1)
+                    throw new Exception("一条每周日程应合并成 1 行母版，实际 "
+                                        + w.DiagPeriodicGroupCount + " 行 / 共 " + w.DiagRows.Count);
+                if (w.DiagChildCount != 0) throw new Exception("默认不该展开实例行");
+                if (w.DiagFirstGroupBadge != "每周 周一")
+                    throw new Exception("周期徽标规则文字不对：" + w.DiagFirstGroupBadge);
+                if (!w.DiagFirstGroupExpand.Contains("展开"))
+                    throw new Exception("母版行没有展开按钮：" + w.DiagFirstGroupExpand);
+                if (w.DiagFirstGroupHasCircle)
+                    throw new Exception("母版行不该显示「整条完成」圆圈（完成按天记）");
+
+                w.DiagToggleFirstGroup();
+                if (w.DiagChildCount < 3)
+                    throw new Exception("展开后应列出多次实例，实际 " + w.DiagChildCount + " 行");
+                if (!w.DiagFirstGroupExpand.Contains("收起"))
+                    throw new Exception("展开后按钮没变成「收起」：" + w.DiagFirstGroupExpand);
+                w.DiagToggleFirstGroup();
+                if (w.DiagChildCount != 0) throw new Exception("再点一次应收回实例行");
+
+                // 默认合并：一条每天重复的日程应「按下一次发生」排序，而不是按第一次出现沉到最前
+                var b2 = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b2);
+                PersonalAgendaService.Upsert(b2, new AgendaItem
+                {
+                    Title = "每天晨会", Date = DateTime.Today.AddDays(-30).ToString("yyyy-MM-dd"),
+                    Start = "08:00", End = "08:15", Kind = AgendaKind.Teaching,
+                    Repeat = AgendaRepeat.Daily
+                });
+                PersonalAgendaService.Upsert(b2, new AgendaItem
+                {
+                    Title = "今天的考试", Date = DateTime.Today.ToString("yyyy-MM-dd"),
+                    Start = "09:30", End = "10:30", Kind = AgendaKind.Other
+                });
+                var w2 = new AgendaManagerWindow();
+                w2.CbRange.SelectedIndex = 0;
+                w2.DiagSetBoard(b2);
+                if (!w2.DiagMergeChecked) throw new Exception("合并开关默认应为勾选");
+                var dates = w2.DiagRowDates;
+                if (dates.Count != 2)
+                    throw new Exception("两条日程应只占 2 行，实际 " + dates.Count + " 行：" + string.Join(" / ", dates));
+                if (!dates[0].StartsWith("下次 ", StringComparison.Ordinal))
+                    throw new Exception("合并行没显示「下次」日期：" + dates[0]);
+                if (!dates[0].Contains("每天晨会"))
+                    throw new Exception("每天晨会没排到今天的位置（按下次发生排序失败）：" + string.Join(" / ", dates));
+
+                // 取消合并：每次各占一行，严格按时间顺序（用「未来 7 天」避免展开几百行）
+                w2.CbRange.SelectedIndex = 2;
+                w2.DiagSetMerge(false);
+                if (w2.DiagMergeChecked) throw new Exception("取消勾选后仍是合并模式");
+                if (w2.DiagPeriodicGroupCount != 0)
+                    throw new Exception("取消合并后不该再有母版行");
+                // 7 天 × 每天晨会 + 今天考试 = 8 行，且第一行应是今天 08:00 的晨会
+                if (w2.DiagRows.Count != 8)
+                    throw new Exception("取消合并后行数不对（应 8 行），实际 " + w2.DiagRows.Count);
+                var plain = w2.DiagRowDates;
+                if (!plain[0].Contains("每天晨会"))
+                    throw new Exception("不合并时第一行应是今天最早的晨会：" + string.Join(" / ", plain));
+                if (!plain[1].Contains("今天的考试"))
+                    throw new Exception("不合并时同一天应按时间排序：" + string.Join(" / ", plain));
+                return w;
+            });
+            // 周期重复 / 周期截止时间：不重复时不显示第二个日期框，也清掉历史残留
+            Check("日程周期重复文案与截止时间条件显示", () =>
+            {
+                var dlg = new AgendaEditWindow();
+                if (dlg.RepeatLabelText != "周期重复")
+                    throw new Exception("标签还是「重复」：" + dlg.RepeatLabelText);
+                if (dlg.UntilLabelText != "周期截止时间")
+                    throw new Exception("标签不是「周期截止时间」：" + dlg.UntilLabelText);
+                dlg.DiagSetRepeat(AgendaRepeat.None);
+                if (dlg.UntilVisible) throw new Exception("不重复时还显示「周期截止时间」");
+                dlg.DiagSetUntil(DateTime.Today.AddDays(30));
+                dlg.DiagSetRepeat(AgendaRepeat.Weekly);
+                if (!dlg.UntilVisible || dlg.DiagUntil == null)
+                    throw new Exception("选了周期重复却不显示生效时间 / 值丢了");
+                dlg.DiagSetRepeat(AgendaRepeat.None);
+                if (dlg.DiagUntil != null)
+                    throw new Exception("改回不重复时没清掉旧的生效时间");
                 return null;
             });
 
@@ -12307,9 +12725,26 @@ public partial class App : System.Windows.Application
     {
         PrepareWorkbenchShotData();
         var w = new AgendaManagerWindow();
-        // 「全部」会先列出历史造景的旧日期，今天这四条（含完成圆圈）沉到视口外 —— 截图切「今天」
+        // r243：在造景数据里加一条每天重复的周期日程，专门验「周期徽标 + 展开按钮」的版式
+        var shotBoard = Store.LoadPersonalAgenda();
+        PersonalAgendaService.Upsert(shotBoard, new AgendaItem
+        {
+            Title = "每天晨会", Date = DateTime.Today.ToString("yyyy-MM-dd"),
+            Start = "08:00", End = "08:15", Kind = AgendaKind.Teaching,
+            Repeat = AgendaRepeat.Daily, Classes = new List<string> { "截图示例" }
+        });
+        w.DiagSetBoard(shotBoard);
+        // 「全部」会先列出历史造景的旧日期，今天这几条（含完成圆圈）沉到视口外 —— 截图切「今天」
         w.CbRange.SelectedIndex = 1;
         DiagOpaqueBacking(w);
+        return w;
+    }
+
+    /// <summary>r243：不合并模式的截图 —— 每次发生各占一行、严格按时间排。</summary>
+    private static Window DiagAgendaManagerWindowNoMerge()
+    {
+        var w = DiagAgendaManagerWindow();
+        if (w is AgendaManagerWindow a) a.DiagSetMerge(false);
         return w;
     }
 
@@ -13513,7 +13948,15 @@ public partial class App : System.Windows.Application
 
             // r154 起回执由后台泵补发（不在锁内写共享盘）。诊断里换机之前必须等它真写完，
             // 否则「教师机这一轮读不到 restored 回执」—— 那是测试抢先，不是功能坏了。
-            Check("撤回回执已写到共享盘", BoardSyncService.FlushReceipts(),
+            // ★ 这里给几次重试：后台泵和这一句是两条线程，撞上它正在写就会判 0 条成功，
+            //   表现为偶发「积压 2 条」（r242 复现过一次，单跑 sync 又全绿）。
+            bool flushed = false;
+            for (int i = 0; i < 10 && !flushed; i++)
+            {
+                flushed = BoardSyncService.FlushReceipts();
+                if (!flushed) System.Threading.Thread.Sleep(100);
+            }
+            Check("撤回回执已写到共享盘", flushed,
                   "积压 " + BoardSyncService.PendingReceipts + " 条");
 
             UseMachine(teacherDir, "a-teacher");
@@ -13869,6 +14312,101 @@ public partial class App : System.Windows.Application
                   recAuto2?.Status ?? "null");
             Check("教室机没开自动增加时，通知没有偷偷落地",
                   !Store.LoadNotifications().Any(x => x.Title == "关掉自动增加后的通知"));
+
+            // ⑮ 逐格覆盖 + 免裁决（r242）：教师机用矩阵发的整周值日，教室机收到就按格子写，
+            //    不用电教管理员裁决；只动填过的格子，重发不会长出重复条目。
+            var sCellOn = Store.LoadSettings();
+            sCellOn.BoardSyncAutoApply = true;
+            Store.SaveSettings(sCellOn);
+
+            UseMachine(classDir, "a-classroom");
+            var cellBase = new DutyBoard();
+            cellBase.Items.Add(new DutyItem { Id = "cell-mon", Day = "周一", Duty = "扫地", Names = "张三" });
+            cellBase.Items.Add(new DutyItem { Id = "cell-tue", Day = "周二", Duty = "拖地", Names = "李四" });
+            cellBase.Items.Add(new DutyItem { Id = "cell-daily", Day = "每天", Duty = "擦黑板", Names = "王五" });
+            Store.SaveDuty(cellBase);
+
+            UseMachine(teacherDir, "a-teacher");
+            var cellRows = new List<BoardDutyRow>
+            {
+                new() { Day = "周一", Duty = "扫地", Names = "张三新" },   // 覆盖已有格子
+                new() { Day = "周二", Duty = "拖地", Names = "-" },        // 清空该格
+                new() { Day = "周三", Duty = "倒垃圾", Names = "赵六" }    // 新格子
+            };
+            var dCell = new BoardChangeOrder
+            {
+                ClassKey = cls, Entity = BoardSyncConsts.EntityDuty, Op = BoardSyncConsts.OpUpsert,
+                WeekRows = cellRows, Fields = BoardSyncConsts.WeekFields(cellRows),
+                DutyCellPatch = true, AutoApply = true,
+                Sender = "teacher01", SenderRole = "teacher",
+                Summary = "整周值日（逐格）", ValidDay = DateTime.Today.ToString("yyyy-MM-dd")
+            };
+            var sCell = BoardSyncService.Send(dCell);
+            Check("逐格值日能发出（带逐格覆盖标记）",
+                  sCell.Ok && sCell.Order!.DutyCellPatch && sCell.Order.IsWeeklyDuty, sCell.Message);
+
+            UseMachine(classDir, "a-classroom");
+            var pCell = BoardSyncService.Pull(new[] { cls });
+            var recCell = BoardSyncService.LoadState().Records
+                          .FirstOrDefault(r => r.MsgId == sCell.Order!.MsgId);
+            Check("逐格值日免裁决：轮询就落地（没点过一次确认）",
+                  BoardSyncService.LastPullAutoApplied == 1 && recCell != null
+                  && recCell.Status == BoardSyncConsts.StVerified,
+                  pCell.Report + " / auto=" + BoardSyncService.LastPullAutoApplied
+                  + " / " + (recCell?.Status ?? "null") + " / " + (recCell?.Note ?? ""));
+            var cellAfter = Store.LoadDuty();
+            Check("逐格覆盖：填了人名的格子被改写（还是原来那条，不新增）",
+                  cellAfter.LiveCount == 3
+                  && cellAfter.LiveItems.Count(x => x.Day == "周一" && x.Duty == "扫地") == 1
+                  && cellAfter.LiveItems.Any(x => x.Id == "cell-mon" && x.Names == "张三新"),
+                  "LiveCount=" + cellAfter.LiveCount + " nam=" +
+                  string.Join("/", cellAfter.LiveItems.Select(x => x.Day + x.Duty + x.Names)));
+            Check("逐格覆盖：填 - 的格子被清空",
+                  !cellAfter.LiveItems.Any(x => x.Id == "cell-tue"),
+                  string.Join("/", cellAfter.LiveItems.Select(x => x.Id)));
+            Check("逐格覆盖：新格子真的加进来了",
+                  cellAfter.LiveItems.Any(x => x.Day == "周三" && x.Duty == "倒垃圾" && x.Names == "赵六"));
+            Check("逐格覆盖：留空的格子完全没动（固定岗位还在）",
+                  cellAfter.LiveItems.Any(x => x.Id == "cell-daily" && x.Names == "王五"));
+
+            BoardSyncService.Pull(new[] { cls });
+            Check("逐格覆盖幂等：再轮询一次不会重复落地 / 不重复加格子",
+                  BoardSyncService.LastPullAutoApplied == 0 && Store.LoadDuty().LiveCount == 3,
+                  "LiveCount=" + Store.LoadDuty().LiveCount);
+
+            var undoCell = BoardSyncService.RestoreArchived(sCell.Order!.MsgId, bypassRole: true);
+            Check("逐格覆盖可整周撤回（原 3 格原样回来）",
+                  undoCell.Ok && Store.LoadDuty().LiveCount == 3
+                  && Store.LoadDuty().LiveItems.Any(x => x.Id == "cell-mon" && x.Names == "张三")
+                  && Store.LoadDuty().LiveItems.Any(x => x.Id == "cell-tue")
+                  && !Store.LoadDuty().LiveItems.Any(x => x.Duty == "倒垃圾"),
+                  undoCell.Message + " / LiveCount=" + Store.LoadDuty().LiveCount);
+
+            // 关掉免裁决后同一张单必须退回收件箱：谁都别想「自动整表换掉」
+            var sCellOff = Store.LoadSettings();
+            sCellOff.BoardSyncAutoApply = false;
+            Store.SaveSettings(sCellOff);
+            UseMachine(teacherDir, "a-teacher");
+            var dCell2 = new BoardChangeOrder
+            {
+                ClassKey = cls, Entity = BoardSyncConsts.EntityDuty, Op = BoardSyncConsts.OpUpsert,
+                WeekRows = new List<BoardDutyRow> { new() { Day = "周四", Duty = "擦窗", Names = "钱七" } },
+                Fields = BoardSyncConsts.WeekFields(
+                    new List<BoardDutyRow> { new() { Day = "周四", Duty = "擦窗", Names = "钱七" } }),
+                DutyCellPatch = true, AutoApply = true,
+                Sender = "teacher01", SenderRole = "teacher",
+                Summary = "整周值日（人工确认）", ValidDay = DateTime.Today.ToString("yyyy-MM-dd")
+            };
+            var sCell2 = BoardSyncService.Send(dCell2);
+            UseMachine(classDir, "a-classroom");
+            BoardSyncService.Pull(new[] { cls });
+            var recCell2 = BoardSyncService.LoadState().Records
+                           .FirstOrDefault(r => r.MsgId == sCell2.Order!.MsgId);
+            Check("教室机关掉免裁决：逐格值日退回人工裁决，不偷偷写盘",
+                  BoardSyncService.LastPullAutoApplied == 0 && recCell2 != null
+                  && recCell2.Status == BoardSyncConsts.StDelivered && !recCell2.IsTerminal
+                  && !Store.LoadDuty().LiveItems.Any(x => x.Duty == "擦窗"),
+                  recCell2?.Status ?? "null");
 
             // ⑪ 台账保留期 / 清除：只影响显示，删除必须人工，电教管理员不能清
             var now = DateTime.Now;

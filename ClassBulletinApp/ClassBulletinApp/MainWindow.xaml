@@ -5,7 +5,7 @@
         xmlns:ctl="clr-namespace:ClassBulletinApp.Controls"
         xmlns:local="clr-namespace:ClassBulletinApp"
         Title="班级公布栏 · 控制面板" Height="900" Width="1400"
-        MinHeight="600" MinWidth="1000"
+        MinHeight="700" MinWidth="1180"
         WindowStyle="None" ResizeMode="CanResize"
         Background="Transparent"
         WindowStartupLocation="CenterScreen" Loaded="Window_Loaded" KeyDown="Window_KeyDown"

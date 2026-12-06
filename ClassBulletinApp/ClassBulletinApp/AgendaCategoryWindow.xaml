@@ -14,10 +14,16 @@
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0"
-                   Text="内置四类不能删除；自定义分类可改名、换色、删除。删除时其中的事项会迁到「其他」，不会丢失。列表最后一行是新增入口，选中它下方按钮会变成「保存添加」。"
+                   Text="按住一行拖到新位置即可排序（内置四类与自定义分类各自成组，不跨组）；键盘 Alt+↑/↓ 也能挪。删除时其中的事项会迁到「其他」，不会丢失。列表最后一行是新增入口，选中它下方按钮会变成「保存添加」。"
                    FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
 
-        <ListBox x:Name="CategoryList" Grid.Row="1" SelectionChanged="CategoryList_SelectionChanged"
+        <!-- 分类顺序就是保存顺序：拖拽只在「内置组」或「自定义组」内部生效，不跨组 -->
+        <Grid Grid.Row="1">
+        <ListBox x:Name="CategoryList" SelectionChanged="CategoryList_SelectionChanged"
+                 AllowDrop="True" PreviewMouseLeftButtonDown="CategoryList_PreviewMouseDown"
+                 PreviewMouseMove="CategoryList_PreviewMouseMove"
+                 DragOver="CategoryList_DragOver" Drop="CategoryList_Drop"
+                 KeyDown="CategoryList_KeyDown"
                  BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource CardBrush}">
             <ListBox.ItemContainerStyle>
                 <!-- 行要铺满宽度，右边的「内置 / 自定义」标签才会贴到行尾 -->
@@ -50,6 +56,11 @@
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
+            <!-- 拖拽时画的插入线：不参与命中，免得挡住 Drop 事件 -->
+            <Border x:Name="DropLine" Height="2" HorizontalAlignment="Stretch"
+                    VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed"
+                    Background="{DynamicResource PrimaryBrush}" Margin="6,0,6,0"/>
+        </Grid>
 
         <Grid Grid.Row="2" Margin="0,14,0,0">
             <Grid.ColumnDefinitions>

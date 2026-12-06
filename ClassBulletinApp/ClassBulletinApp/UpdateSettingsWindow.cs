@@ -43,6 +43,17 @@ public class UpdateSettingsWindow : Window
     TextBlock _autoPubLabel = new();
     TextBlock _policyLabel = new();
 
+    // ---------- r241：共享文件夹的登录凭据 ----------
+    // ★ 密码只进 Windows 凭据管理器（SmbCredential），绝不写 settings.json：
+    //   那是明文 JSON，会随数据包在机器间流动，落盘等于把共享账号公开。
+    // ★ settings.json 里也不存账号名 —— 已存的账号直接从凭据管理器读，
+    //   免得出现「配置文件写的账号」和「凭据里的账号」两个真相。
+    readonly TextBox _shareUser = new();
+    readonly PasswordBox _sharePwd = new();
+    readonly TextBlock _shareState = new();
+    readonly StackPanel _sharePanel = new();
+    bool _shareBusy;
+
     AppSettings _s = new();
 
     /// <summary>非管理员打开时的权限提示（默认折叠，按身份显示）。</summary>
@@ -121,7 +132,7 @@ public class UpdateSettingsWindow : Window
 
         // ---------- 中间：表单 ----------
         var form = new Grid { Margin = new Thickness(0, 0, 0, 0) };
-        for (int i = 0; i < 13; i++)
+        for (int i = 0; i < 18; i++)
             form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -155,6 +166,16 @@ public class UpdateSettingsWindow : Window
             row++;
         }
 
+        // 整行占满（用于「共享账号」这一整块：它的内部自己排版，不需要外面再给标签列）
+        void AddFullRow(UIElement c)
+        {
+            Grid.SetRow(c, row);
+            Grid.SetColumn(c, 0);
+            Grid.SetColumnSpan(c, 2);
+            form.Children.Add(c);
+            row++;
+        }
+
         _kind.Items.Add(new ComboBoxItem { Content = "关闭（不自动更新）", Tag = "Off" });
         _kind.Items.Add(new ComboBoxItem { Content = "共享文件夹 / U 盘", Tag = "Folder" });
         _kind.Items.Add(new ComboBoxItem { Content = "FTP 服务器", Tag = "Ftp" });
@@ -164,7 +185,16 @@ public class UpdateSettingsWindow : Window
         _folder.FontSize = 14;
         _folder.Padding = new Thickness(8, 6, 8, 6);
         _folder.ToolTip = @"例如 \\server\课表 或 F:\课表（U 盘）";
+        // 路径一改就得重算：既要决定「共享账号」那几行显不显示，也要把账号框刷新成新主机的已存账号
+        _folder.TextChanged += (_, _) =>
+        {
+            SyncVisibility();
+            ReloadShareUserForPath();
+        };
         AddRow("共享路径", _folder, _folderLabel);
+
+        BuildSharePanel();
+        AddFullRow(_sharePanel);
 
         _ftpUrl.FontSize = 14;
         _ftpUrl.Padding = new Thickness(8, 6, 8, 6);
@@ -300,6 +330,393 @@ public class UpdateSettingsWindow : Window
         catch { return System.Windows.Media.Brushes.WhiteSmoke; }
     }
 
+    // ══════════════════════════════════════════════════════════════════
+    //  r241：共享文件夹的登录凭据
+    // ══════════════════════════════════════════════════════════════════
+
+    /// <summary>共享路径 → 凭据 target（主机名/IP）。不是 UNC 或不是 SMB 时返回空串。</summary>
+    string ShareHost() => SmbCredential.TargetOf(_folder.Text.Trim().Trim('"'));
+
+    /// <summary>UNC 判定（<c>\\主机\共享</c> 或 <c>//主机/共享</c>）。internal 供诊断断言用。</summary>
+    internal static bool LooksUnc(string path)
+    {
+        var p = (path ?? "").Trim().Trim('"');
+        return p.StartsWith(@"\\", StringComparison.Ordinal) || p.StartsWith("//", StringComparison.Ordinal);
+    }
+
+    /// <summary>只有「数据源选了共享文件夹」且「路径是 \\主机\共享」时才谈得上账号密码。</summary>
+    bool IsUncFolder() => SelectedKind() == "Folder" && LooksUnc(_folder.Text);
+
+    /// <summary>把「共享账号」那几行搭出来。整块塞进一个 StackPanel，显隐只切一个 Visibility。</summary>
+    void BuildSharePanel()
+    {
+        _sharePanel.Margin = new Thickness(0, 2, 0, 2);
+        _sharePanel.Visibility = Visibility.Collapsed;
+
+        _sharePanel.Children.Add(new TextBlock
+        {
+            Text = "这个共享要账号密码才能进时，在这里填一次。密码存进 Windows 凭据管理器，"
+                 + "不写进 settings.json，也不会随「下发设置」跑到别的机器上。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 18,
+            Foreground = System.Windows.Media.Brushes.Gray,
+            Margin = new Thickness(0, 4, 0, 6)
+        });
+
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 4; i++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        TextBlock MkLabel(string t) => new()
+        {
+            Text = t,
+            FontSize = 13,
+            Foreground = System.Windows.Media.Brushes.DimGray,
+            VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            Margin = new Thickness(0, 4, 8, 4)
+        };
+
+        var lbUser = MkLabel("共享账号");
+        Grid.SetRow(lbUser, 0); Grid.SetColumn(lbUser, 0); g.Children.Add(lbUser);
+
+        _shareUser.FontSize = 14;
+        _shareUser.Padding = new Thickness(8, 6, 8, 6);
+        _shareUser.ToolTip = @"共享服务器上的账号，例如 cbpublish。留空两栏 = 用当前 Windows 登录身份访问。";
+        Grid.SetRow(_shareUser, 0); Grid.SetColumn(_shareUser, 1); g.Children.Add(_shareUser);
+
+        var lbPwd = MkLabel("共享密码");
+        Grid.SetRow(lbPwd, 1); Grid.SetColumn(lbPwd, 0); g.Children.Add(lbPwd);
+
+        _sharePwd.FontSize = 14;
+        _sharePwd.Padding = new Thickness(8, 6, 8, 6);
+        _sharePwd.ToolTip = "留空 = 不改（沿用本机已存的那个密码）。密码永远不会回显，也读不回界面。";
+        Grid.SetRow(_sharePwd, 1); Grid.SetColumn(_sharePwd, 1); g.Children.Add(_sharePwd);
+
+        var btns = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
+        var btnSave = MakeButton("测试并保存到本机",
+            ChromePalette.HexOf(ChromePalette.PrimaryLight, "#E9EFF9"),
+            ChromePalette.HexOf(ChromePalette.PrimaryBorder, "#C2D2E9"));
+        btnSave.ToolTip = "先断开这台主机的旧会话，再把账号密码写进 Windows 凭据管理器，最后实测一次目录能不能读、status/ 能不能写。";
+        btnSave.Click += (_, _) => SaveShareCredentialAsync(probe: true);
+
+        var btnClear = MakeButton("清除本机凭据", "#F3F4F6", "#C7CFDA");
+        btnClear.ToolTip = "把本机保存的这台主机的访问凭据删掉。删了之后需要密码的共享就进不去了。";
+        btnClear.Click += (_, _) => ClearShareCredential();
+
+        var btnExport = MakeButton("导出凭据文件…", "#F3F4F6", "#C7CFDA");
+        btnExport.ToolTip = "配好一台机器后导出成一个小文件，用 U 盘拷到其余教室机一键导入，不用挨台手输密码。";
+        btnExport.Click += (_, _) => ExportShareCredential();
+
+        var btnImport = MakeButton("导入凭据文件…", "#F3F4F6", "#C7CFDA");
+        btnImport.ToolTip = "选别的机器导出的 .cbauth 文件，输入导出时设的口令，直接写进本机凭据管理器。";
+        btnImport.Click += (_, _) => ImportShareCredential();
+
+        btns.Children.Add(btnSave);
+        btns.Children.Add(btnClear);
+        btns.Children.Add(btnExport);
+        btns.Children.Add(btnImport);
+        Grid.SetRow(btns, 2); Grid.SetColumn(btns, 0); Grid.SetColumnSpan(btns, 2); g.Children.Add(btns);
+
+        _shareState.FontSize = 12;
+        _shareState.TextWrapping = TextWrapping.Wrap;
+        _shareState.LineHeight = 18;
+        _shareState.Foreground = System.Windows.Media.Brushes.Gray;
+        _shareState.Margin = new Thickness(0, 2, 0, 4);
+        Grid.SetRow(_shareState, 3); Grid.SetColumn(_shareState, 0); Grid.SetColumnSpan(_shareState, 2);
+        g.Children.Add(_shareState);
+
+        _sharePanel.Children.Add(g);
+    }
+
+    /// <summary>
+    /// 路径变了就把账号框刷新成「新主机在本机已存的账号」，并清空密码框。
+    /// <para>★ 必须清空密码：A 主机填的密码被顺手存到 B 主机上，是这类工具最典型的误操作。</para>
+    /// </summary>
+    void ReloadShareUserForPath()
+    {
+        var host = ShareHost();
+        _shareUser.Text = host.Length == 0 ? "" : (SmbCredential.ReadUser(host) ?? "");
+        _sharePwd.Password = "";
+        RefreshShareState();
+    }
+
+    void RefreshShareState()
+    {
+        var host = ShareHost();
+        if (host.Length == 0)
+        {
+            _shareState.Text = "";
+            return;
+        }
+
+        var saved = SmbCredential.ReadUser(host);
+        _shareState.Text = saved == null
+            ? $"本机还没有保存 {host} 的访问凭据。共享要密码的话，填好账号密码后点「测试并保存到本机」。"
+            : $"本机已保存 {host} 的凭据（账号 {saved}）。只想测试的话，密码框留空直接点「测试并保存到本机」也行。";
+    }
+
+    /// <summary>界面上填了、但还没落到凭据管理器的东西。关窗前用它提醒，避免「以为保存了其实没生效」。</summary>
+    bool HasPendingCredential()
+    {
+        var host = ShareHost();
+        if (host.Length == 0) return false;
+
+        if ((_sharePwd.Password ?? "").Length > 0) return true;   // 输了密码 = 一定还没落盘
+
+        var typed = _shareUser.Text.Trim();
+        var saved = SmbCredential.ReadUser(host);
+        return typed.Length > 0 && !string.Equals(typed, saved ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 把界面上的账号密码写进本机凭据管理器，可选再实测一次。
+    /// <returns>true = 凭据可用（或本来就不需要改、只测了连通性）。</returns>
+    /// </summary>
+    async System.Threading.Tasks.Task<bool> SaveShareCredentialAsync(bool probe)
+    {
+        if (_shareBusy) return false;
+
+        var host = ShareHost();
+        var unc = _folder.Text.Trim().Trim('"');
+        if (host.Length == 0)
+        {
+            _shareState.Text = "✘ 先把「共享路径」填成 \\\\主机\\共享 的样子。";
+            return false;
+        }
+
+        var user = _shareUser.Text.Trim();
+        var pwd = _sharePwd.Password ?? "";
+        var saved = SmbCredential.ReadUser(host);
+        bool changed = pwd.Length > 0 || !string.Equals(user, saved ?? "", StringComparison.OrdinalIgnoreCase);
+
+        if (changed)
+        {
+            if (user.Length == 0)
+            {
+                _shareState.Text = "✘ 账号不能为空。要改用当前 Windows 身份访问，就把账号密码两栏都清空，再点「清除本机凭据」。";
+                return false;
+            }
+            if (pwd.Length == 0)
+            {
+                // 不拿新账号去试旧密码：那会得到 1326，然后人以为是账号错了
+                _shareState.Text = "✘ 换了账号就要一起填密码。密码框留空的含义是「沿用本机已存的密码」，不会套到新账号上。";
+                return false;
+            }
+        }
+
+        _shareBusy = true;
+        _shareState.Text = "正在保存凭据并实测…（共享盘慢的时候要等一会儿，界面不会卡）";
+        try
+        {
+            var (ok, msg) = await System.Threading.Tasks.Task.Run(() =>
+            {
+                // ★ 换身份前必须先断旧会话：凭据管理器里的条目改了，已建立的 SMB 会话仍挂在旧账号上。
+                //   不先断，测出来的是旧账号的结果，会让人以为新账号已经配好了。
+                SmbCredential.DisconnectHost(host);
+                if (changed) SmbCredential.Write(host, user, pwd);
+                return probe ? ProbeUpdateShare(unc) : (true, "");
+            });
+
+            // 只有真的连通了才清空密码框：没通的话把密码留着，用户改完路径/账号可以直接重试，
+            // 不用再敲一遍（凭据其实已经写进去了，他只是还没验证成功）
+            if (ok)
+            {
+                _sharePwd.Password = "";
+                _shareUser.Text = SmbCredential.ReadUser(host) ?? user;
+                RefreshShareState();
+            }
+
+            if (msg.Length > 0) _shareState.Text = (ok ? "✔ " : "✘ ") + msg;
+            else if (changed && ok) _shareState.Text = "✔ 已写入本机凭据管理器（账号 " + user + "）。";
+
+            return ok;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            // CredWrite 的失败几乎都是权限：普通用户不能写「本机」级凭据的极端情况，或策略禁用凭据存储
+            _shareState.Text = "✘ 写不进 Windows 凭据管理器：" + SmbCredential.Explain(ex.NativeErrorCode)
+                             + "\n（错误码 " + ex.NativeErrorCode + "）";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _shareState.Text = "✘ 保存凭据失败：" + ex.Message;
+            return false;
+        }
+        finally { _shareBusy = false; }
+    }
+
+    /// <summary>
+    /// 探一次「更新源目录」。不复用 <c>SmbCredential.Probe</c> 的文案（那套是按「放课表 Excel」写的），
+    /// 但复用它把「无权限 / 路径不存在 / 网络不通」分开报的能力。
+    /// </summary>
+    static (bool Ok, string Msg) ProbeUpdateShare(string dir)
+    {
+        var (ok, msg, _, _) = SmbCredential.Probe(dir);
+        if (!ok) return (false, msg);
+
+        var sb = new System.Text.StringBuilder();
+        bool hasMan = System.IO.File.Exists(System.IO.Path.Combine(dir, FeedSourceFactory.ManifestName));
+        bool hasPkg = System.IO.File.Exists(System.IO.Path.Combine(dir, FeedSourceFactory.PackageName));
+
+        if (hasMan && hasPkg) sb.Append("凭据可用，已读到 manifest.json 与 data.cbpack。");
+        else if (hasMan) sb.Append("凭据可用，有 manifest.json 但没看到 data.cbpack（包可能传到一半）。");
+        else sb.Append("凭据可用，不过这个目录里还没有 manifest.json（还没人往这里发布过）。");
+
+        // ★ 教室机不只是读：它还要往 status/ 写「已应用」回执。
+        //   只读账号在读这一步完全通过，问题要到几小时后「发布机看不到回执」才暴露，所以这里主动测一次写。
+        var stDir = System.IO.Path.Combine(dir, FeedSourceFactory.StatusDir);
+        if (System.IO.Directory.Exists(stDir))
+        {
+            try
+            {
+                var tmp = System.IO.Path.Combine(stDir, "_写入测试_" + Guid.NewGuid().ToString("N")[..6] + ".tmp");
+                using (var fs = new System.IO.FileStream(tmp, System.IO.FileMode.CreateNew,
+                           System.IO.FileAccess.Write, System.IO.FileShare.None))
+                    fs.WriteByte(0x20);
+                System.IO.File.Delete(tmp);
+                sb.Append("\n回执目录 status/ 可写，这台机器能把「已应用」写回去。");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                sb.Append("\n⚠ 回执目录 status/ 写不进去。只读账号会「收得到更新、却永远报不回已应用」——"
+                        + "到共享上给这个账号「修改」权限，或者单独放开 status/ 目录。");
+            }
+            catch (Exception ex)
+            {
+                sb.Append("\n回执目录 status/ 写入测试失败：" + ex.Message);
+            }
+        }
+        else
+        {
+            sb.Append("\n还没有 status/ 目录：本机第一次同步后会自己建（账号没有建目录权限的话，回执照样写不出去）。");
+        }
+
+        return (true, sb.ToString());
+    }
+
+    void ClearShareCredential()
+    {
+        var host = ShareHost();
+        if (host.Length == 0) { _shareState.Text = "✘ 先把「共享路径」填成 \\\\主机\\共享 的样子。"; return; }
+
+        if (SmbCredential.ReadUser(host) == null)
+        {
+            _shareState.Text = "本机本来就没有 " + host + " 的凭据。";
+            _shareUser.Text = "";
+            _sharePwd.Password = "";
+            return;
+        }
+
+        var r = MessageBox.Show(this,
+            "要把本机保存的 " + host + " 访问凭据删掉吗？\n\n"
+            + "删掉之后，如果这个共享需要密码，本机就再也拉不到更新了（改回用当前 Windows 身份访问）。",
+            "删除共享凭据", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+        if (r != MessageBoxResult.OK) return;
+
+        SmbCredential.Delete(host);
+        SmbCredential.DisconnectHost(host);
+        _shareUser.Text = "";
+        _sharePwd.Password = "";
+        RefreshShareState();
+        _shareState.Text = "已删除本机 " + host + " 的访问凭据。";
+    }
+
+    void ExportShareCredential()
+    {
+        var host = ShareHost();
+        if (host.Length == 0) { _shareState.Text = "✘ 先把「共享路径」填成 \\\\主机\\共享 的样子。"; return; }
+
+        var user = _shareUser.Text.Trim();
+        var pwd = _sharePwd.Password ?? "";
+
+        // 界面上没填全，就退回「本机已存的那份」——最常用的场景就是配好之后直接导出给别的机器
+        if (user.Length == 0 || pwd.Length == 0)
+        {
+            var saved = SmbCredential.Read(host);
+            if (saved == null)
+            {
+                _shareState.Text = "✘ 本机没有可导出的凭据。先在「共享账号 / 共享密码」里填一次并保存，再来导出。";
+                return;
+            }
+            user = saved.Value.User;
+            pwd = saved.Value.Password;
+        }
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "导出共享访问凭据",
+            FileName = "共享凭据_" + host + ShareCredentialFile.Ext,
+            Filter = ShareCredentialFile.SaveFilter,
+            DefaultExt = ShareCredentialFile.Ext.TrimStart('.'),
+            AddExtension = true
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        var ask = new ShareCredentialPassWindow(
+            "给导出文件设个口令",
+            "凭据文件里含有 " + host + " 的登录密码（账号 " + user + "），所以要加密。\n"
+            + "导入时输同一个口令即可。口令要自己记牢 —— 忘了只能重新导出一份。",
+            allowEmpty: true) { Owner = this };
+        if (ask.ShowDialog() != true) return;
+
+        var p = new ShareCredentialFile.Payload { Host = host, User = user, Password = pwd };
+        var (ok, msg) = ShareCredentialFile.Save(dlg.FileName, p, ask.Passphrase ?? "");
+        _shareState.Text = (ok ? "✔ " : "✘ ") + msg;
+    }
+
+    void ImportShareCredential()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "导入共享访问凭据",
+            Filter = ShareCredentialFile.OpenFilter,
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        var ask = new ShareCredentialPassWindow(
+            "输入凭据文件的口令",
+            "输入当初导出这个文件时设的口令。没设口令的直接点确定。",
+            allowEmpty: true) { Owner = this };
+        if (ask.ShowDialog() != true) return;
+
+        var (ok, msg, data) = ShareCredentialFile.Load(dlg.FileName, ask.Passphrase ?? "");
+        if (!ok || data == null) { _shareState.Text = "✘ " + msg; return; }
+
+        var r = MessageBox.Show(this,
+            "这个文件里是：\n\n主机：" + data.Host + "\n账号：" + data.User + "\n导出时间：" + data.CreatedAt
+            + "\n\n要把它写进本机的 Windows 凭据管理器吗？（同主机上已存的凭据会被覆盖）",
+            "导入共享凭据", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (r != MessageBoxResult.OK) return;
+
+        try
+        {
+            SmbCredential.DisconnectHost(data.Host);
+            SmbCredential.Write(data.Host, data.User, data.Password);
+        }
+        catch (Exception ex)
+        {
+            _shareState.Text = "✘ 写入本机凭据失败：" + ex.Message;
+            return;
+        }
+
+        // 当前路径若不是这台主机，只提醒、不替用户改共享名：改主机不改共享名会拼出一个不存在的路径
+        var cur = ShareHost();
+        _shareUser.Text = data.User;
+        _sharePwd.Password = "";
+        RefreshShareState();
+
+        var note = "✔ 已导入 " + data.Host + " 的凭据（账号 " + data.User + "）。";
+        if (cur.Length > 0 && !string.Equals(cur, data.Host, StringComparison.OrdinalIgnoreCase))
+            note += "\n⚠ 注意：现在「共享路径」指向的是 " + cur + "，凭据是按 " + data.Host
+                  + " 存的，两者不是同一台机器 —— 路径要不要改由你决定。";
+
+        _shareState.Text = note;
+    }
+
     void Load()
     {
         var kind = (_s.UpdateSourceKind ?? "Off").ToLowerInvariant();
@@ -395,6 +812,10 @@ public class UpdateSettingsWindow : Window
         foreach (var c in new FrameworkElement[] { _ftpUrl, _ftpLabel, _ftpUser, _ftpUserLabel, _ftpPwd, _ftpPwdLabel })
             c.Visibility = ftp ? Visibility.Visible : Visibility.Collapsed;
 
+        // r241：共享账号那几行只在「共享文件夹 + \\主机\共享」时才出现。
+        // 本地盘 / U 盘（F:\课表）没有凭据这回事，露出来只会让人以为填了才生效。
+        _sharePanel.Visibility = IsUncFolder() ? Visibility.Visible : Visibility.Collapsed;
+
         bool pub = _publish.IsChecked == true;
         foreach (var c in new FrameworkElement[] { _sourceDir, _sourceLabel, _autoPub, _autoPubLabel, _policyPanel, _policyLabel })
             c.Visibility = pub ? Visibility.Visible : Visibility.Collapsed;
@@ -458,9 +879,22 @@ public class UpdateSettingsWindow : Window
         return true;
     }
 
-    void SaveAndClose()
+    async void SaveAndClose()
     {
         if (!Save()) return;   // 用户在确认框里点了取消
+
+        // ★ r241：填了共享账号/密码却没点「测试并保存到本机」，这一栏其实没生效。
+        //   不提醒的话，用户会以为已经配好，然后在"拉不到更新"上折腾半天。
+        if (IsUncFolder() && HasPendingCredential())
+        {
+            var r = MessageBox.Show(this,
+                "共享账号 / 密码填了，但还没保存到本机的 Windows 凭据管理器 —— 现在关掉这一栏不会生效。\n\n"
+                + "要现在保存吗？（选「否」= 这次不保存，只留设置）",
+                "共享凭据还没保存", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (r == MessageBoxResult.Cancel) return;
+            if (r == MessageBoxResult.Yes && !await SaveShareCredentialAsync(probe: true)) return;   // 保存失败就别关窗
+        }
+
         DialogResult = true;
         Close();
     }
@@ -471,6 +905,25 @@ public class UpdateSettingsWindow : Window
     {
         if (_testing) return;
         Save(confirm: false);     // 先落盘，保证测试用的是当前填写值（测试连接不必弹策略确认）
+
+        // r241：UNC 共享先单独探一次，把「密码/权限不对」和「路径不存在」分开。
+        // FolderFeedSource.Test() 对这两种情况都只说「目录不存在或无权访问」，
+        // 现场拿到这句话无从判断是该改密码还是该改共享名。
+        string shareNote = "";
+        if (IsUncFolder())
+        {
+            var unc = _folder.Text.Trim().Trim('"');
+            _testing = true;
+            _status.Text = "正在探测共享目录…（共享盘慢的时候要等一会儿）";
+            try
+            {
+                var pr = await System.Threading.Tasks.Task.Run(() => ProbeUpdateShare(unc));
+                if (!pr.Ok) { _status.Text = "✘ " + pr.Msg; return; }
+                shareNote = pr.Msg;
+            }
+            finally { _testing = false; }
+        }
+
         var src = FeedSourceFactory.Create(_s);
         if (src == null)
         {
@@ -500,6 +953,7 @@ public class UpdateSettingsWindow : Window
 
             _status.Text = (ok ? "✔ " : "✘ ") + msg;
             if (ok && checkMsg.Length > 0) _status.Text += "\n　" + checkMsg;
+            if (ok && shareNote.Length > 0) _status.Text += "\n　" + shareNote;
         }
         catch (Exception ex)
         {

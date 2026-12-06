@@ -100,14 +100,47 @@ public static class BoardSyncConsts
         _ => op ?? "?"
     };
 
+    /// <summary>
+    /// 裁决按钮文案（给「要做选择的人」看）。
+    /// ★ 括号里说的是<b>结果</b>，不是机制：教室机上原来那条还在不在。
+    ///   两条并列时必须成对写 —— 只有一边带括号，读的人得自己推另一半，那才是难懂的根源。
+    /// </summary>
     public static string DecisionName(string? d) => d switch
     {
-        DecReplace => "替换",
-        DecAppend => "增加（两条都留）",
-        DecIgnore => "忽略 / 稍后处理",
-        DecDelete => "删除该条",
-        DecKeep => "保留不改",
+        DecReplace => "替换原条（原条删掉）",
+        DecAppend => "另加一条（原条保留）",
+        DecIgnore => "忽略",
+        DecDelete => "删掉原条",
+        DecKeep => "保持不动",
         _ => d ?? "?"
+    };
+
+    /// <summary>
+    /// 同一裁决的短形式（给已经发生的事做记录：列表行、状态条、回执）。
+    /// 列表一行里塞括号说明会把摘要挤没，所以这里不带括号。
+    /// </summary>
+    public static string DecisionShort(string? d) => d switch
+    {
+        DecReplace => "替换原条",
+        DecAppend => "另加一条",
+        DecIgnore => "忽略",
+        DecDelete => "删掉原条",
+        DecKeep => "保持不动",
+        _ => d ?? "?"
+    };
+
+    /// <summary>推荐项的按钮加这个前缀，比「（推荐）」省 3 个字，识别度还更高。</summary>
+    public const string RecommendedMark = "★ ";
+
+    /// <summary>裁决按钮的悬停说明：一句话讲清点下去教室机会变成什么样。</summary>
+    public static string DecisionTip(string? d) => d switch
+    {
+        DecAppend => "推荐：教室里原来那条不动，另加一条新的，两条都留着，不会丢内容。",
+        DecReplace => "用这条盖掉教室里原来那条，原条会被删掉（可在台账里撤回）。",
+        DecIgnore => "不采用这条内容，并回执告知教师机，这条消息到此结束。",
+        DecDelete => "把教室里那条删掉。",
+        DecKeep => "什么都不动，这条消息保持在待处理里。",
+        _ => ""
     };
 
     /// <summary>删除类变更单只能二选一，不能「增加」出一条已删的东西。</summary>
@@ -201,6 +234,35 @@ public static class BoardSyncConsts
     }
 
     /// <summary>
+    /// 逐格补丁的易读排版：按星期归并，一天一行 —— 「周一：扫地 张三；拖地 李四」。
+    /// <para>★ 与 <see cref="WeekRowsText"/> 的区别：那个一格一行（矩阵下会有二三十行，全屏卡片塞不下），
+    /// 这个按天归并后最多八九行，专供全屏提醒卡片。两者都只给人看，不进字段快照。</para>
+    /// </summary>
+    public static string WeekPatchText(System.Collections.Generic.IEnumerable<BoardDutyRow>? rows)
+    {
+        var list = (rows ?? Array.Empty<BoardDutyRow>()).ToList();
+        if (list.Count == 0) return "（空周表）";
+        var sb = new StringBuilder();
+        foreach (var g in list.GroupBy(r => (r.Day ?? "").Trim(), StringComparer.Ordinal))
+        {
+            if (sb.Length > 0) sb.Append('\n');
+            sb.Append(g.Key).Append('：');
+            bool first = true;
+            foreach (var r in g)
+            {
+                if (!first) sb.Append('；');
+                first = false;
+                string duty = (r.Duty ?? "").Trim();
+                string names = (r.Names ?? "").Trim();
+                if (duty.Length > 0) sb.Append(duty).Append(' ');
+                // 「-」= 清空那一格，念「-」没人看得懂，写成「（清空）」
+                sb.Append(names == "-" ? "（清空）" : names);
+            }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// 周安排的字段快照：仍用 day/duty/names 三个键，让台账、回执、核对、摘要都能走老排版，
     /// 逐日明细放在 <c>names</c> 里（<see cref="WeekRowsBrief"/>）。
     /// </summary>
@@ -208,21 +270,52 @@ public static class BoardSyncConsts
         System.Collections.Generic.IEnumerable<BoardDutyRow> rows)
     {
         var list = rows.ToList();
+        // 从 r242 起 WeekRows 的一行 = 一个「格子」而不是「一天」（矩阵下同一天可以有好几个岗位），
+        // 所以这里按 day 去重算天数，否则「共 3 天」会变成「共 9 格」的谎话。
+        int days = list.Select(r => (r.Day ?? "").Trim()).Distinct(StringComparer.Ordinal).Count();
         return new System.Collections.Generic.Dictionary<string, string>
         {
             ["day"] = WeekDayTag,
-            ["duty"] = "共 " + list.Count + " 天",
+            ["duty"] = "共 " + days + " 天",
             ["names"] = WeekRowsBrief(list)
         };
     }
 
-    /// <summary>周安排在教室机裁决栏里的按钮文字（普通「增加 / 替换」会让人以为只改一天）。</summary>
-    public static string WeeklyDecisionName(string? d) => d switch
+    /// <summary>周安排在教室机裁决栏里的按钮文字（普通「另加一条 / 替换原条」会让人以为只改一天）。</summary>
+    public static string WeeklyDecisionName(string? d, bool cellPatch = false) => d switch
     {
-        DecAppend => "追加整周（保留原表）",
-        DecReplace => "整表换成这一周",
-        DecIgnore => "忽略 / 稍后处理",
+        // 逐格覆盖：只动表里写到的格子，所以不能说「追加整周（原表保留）」——
+        // 电教管理员看到「追加」会担心教室里多出一整周重复值日，其实一格都不会多。
+        DecAppend when cellPatch => "按格子写入（其余不动）",
+        DecAppend => "追加整周（原表保留）",
+        DecReplace => "整表换成这周（原表删掉）",
+        DecIgnore => "忽略",
         _ => DecisionName(d)
+    };
+
+    /// <summary>
+    /// 整周裁决的摘要用短标签（列表行 / 状态条）。
+    /// <para>★ 与 <see cref="WeeklyDecisionName"/> 一样分两套：按钮上带结果说明，摘要里只留动词 ——
+    /// 一行里再塞括号会把「谁发的、改了什么」全挤没。</para>
+    /// </summary>
+    public static string WeeklyDecisionShort(string? d, bool cellPatch) => d switch
+    {
+        DecAppend when cellPatch => "按格写入",
+        DecReplace when cellPatch => "整表换掉",
+        DecAppend => "追加整周",
+        DecReplace => "整表换新",
+        _ => DecisionShort(d)
+    };
+
+    /// <summary>整周裁决的悬停说明：说清这次到底动教室机的哪些格子。</summary>
+    public static string WeeklyDecisionTip(string? d, bool cellPatch) => d switch
+    {
+        DecAppend when cellPatch =>
+            "推荐：只把表里填了人名的格子写进教室机值日表，填「-」的清空，没填的格子一概不动；" +
+            "整张值日表会先存档，随时可以整周撤回。",
+        DecReplace when cellPatch =>
+            "把教室机整张值日表换成发布的那几格（其余格子会被清空）；旧表完整存档，可整周撤回。",
+        _ => DecisionTip(d)
     };
 
     /// <summary>
@@ -429,6 +522,11 @@ public class BoardDutyRow
 {
     public string Day { get; set; } = "";
     public string Duty { get; set; } = "";
+    /// <summary>
+    /// 这一格的值日生。
+    /// <para>★ 逐格覆盖模式（<see cref="BoardChangeOrder.DutyCellPatch"/>）下：
+    /// 有人名 = 覆盖该格；<c>-</c> = 清空该格。留空的格子根本不会进 <c>WeekRows</c>，即「不动」。</para>
+    /// </summary>
     public string Names { get; set; } = "";
 }
 
@@ -467,10 +565,19 @@ public class BoardChangeOrder
     public List<BoardDutyRow> WeekRows { get; set; } = new();
 
     /// <summary>
+    /// 整周值日按<b>格子覆盖</b>，而不是「整表替换 / 追加」。
+    /// <para>★ 语义：<c>WeekRows</c> 里出现的 (星期, 岗位) 才动，没出现的格子一概不碰；
+    /// 有人名 = 覆盖，<c>-</c> = 清空。这样重发同一份表是幂等的，不会像「追加」那样把
+    /// 同一格的人名越堆越多（"张三" + 重发"李四" → "张三、李四"）。</para>
+    /// <para>★ 老教室机反序列化时忽略这个字段 → 退回老的「追加」行为，不崩、不丢数据。</para>
+    /// </summary>
+    public bool DutyCellPatch { get; set; }
+
+    /// <summary>
     /// 教师机指定「直接增加」：教室机收到本班通知后自动按「增加」落地并回执，
     /// <b>不需要电教管理员在收件箱里点确认</b>。
-    /// <para>★ 只对「本班通知 + 新增」有效；替换 / 删除仍必须人工裁决 ——
-    /// 自动增加只是新增一条，不覆盖教室机原有内容，所以不违反「教室机本地修改」这条铁律。</para>
+    /// <para>★ 只对「本班通知 + 新增」「整周值日 + 逐格覆盖」有效；替换 / 删除仍必须人工裁决 ——
+    /// 自动落地的都只是新增或逐格覆盖，不整表抹掉教室机原有内容，所以不违反「教室机本地修改」这条铁律。</para>
     /// <para>★ 教室机仍可用 <c>AppSettings.BoardSyncAutoApply</c> 整体关掉这个能力；
     /// 关掉后这类单会退回普通收件箱，绝不丢消息。</para>
     /// </summary>
@@ -515,7 +622,7 @@ public class BoardChangeOrder
     public bool ForceBreakReminder { get; set; }
 
     /// <summary>
-    /// 发送方要求这条全屏强提醒<b>停留等待电教管理员直接裁决</b>（增加 / 替换 / 稍后处理），
+    /// 发送方要求这条全屏强提醒<b>停留等待电教管理员直接裁决</b>（另加一条 / 替换原条 / 忽略），
     /// 不再按 15 秒自动关闭。
     /// <para>★ 默认 false：老消息与未勾选的强提醒仍走原「课表变化全屏窗」，行为不变。</para>
     /// <para>★ 只在 <see cref="ForceBreakReminder"/> 为 true 时有意义；与 AutoApply / NoRemind 互斥。</para>

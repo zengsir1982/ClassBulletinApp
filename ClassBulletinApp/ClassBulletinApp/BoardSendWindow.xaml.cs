@@ -65,25 +65,37 @@ public class BoardSendWindow : Window
     readonly Wpf.StackPanel _dayRow = new();
 
     /// <summary>
-    /// 值日「一次安排一周」：勾上后展开周一…周日 7 行表格，一次发布一张整周变更单。
-    /// <para>★ 与单条模式的控件互斥显示；空行跳过，老师只填需要安排的那几天。</para>
+    /// 值日「一次安排整周」：勾上后展开「岗位 × 星期」矩阵，一次发布一张整周变更单。
+    /// <para>★ 与单条模式的控件互斥显示；留空的格子不动，填了才发 —— 老师只安排需要改的那几格。</para>
     /// </summary>
     readonly Wpf.CheckBox _weekMode = new()
     {
-        Content = "一次安排一周（展开 7 天表格，一张变更单发整周）",
+        Content = "一次安排整周（按岗位 × 星期填表，一张变更单发整周）",
         FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-        ToolTip = "一周值日通常一起换：这里按星期逐行填，教室机只裁决一次、撤回也整周一起撤"
+        ToolTip = "一周值日通常一起换：这里和「值日安排」编辑窗是同一张表，逐格填；" +
+                  "留空 = 这一格不动，填 - = 清空这一格。教室机只裁决一次、撤回也整周一起撤"
     };
     readonly Wpf.StackPanel _weekPanel = new();
-    /// <summary>整周值日裁决方式：问号挂在「一次安排一周」勾选框那一行的行末（r77）。</summary>
+    /// <summary>整周值日裁决方式：问号挂在「一次安排整周」勾选框那一行的行末（r77）。</summary>
     readonly Controls.HelpBubble _weekBubble = new()
     {
-        PopupTitle = "整周值日的裁决方式",
-        Text = "教室机裁决：「追加整周」= 保留原表、把这几天都加进去；" +
-               "「整表换成这一周」= 旧值日全部存档后换成这张表（可整周一键撤回）。"
+        PopupTitle = "整周值日怎么落地",
+        Text = "这张表按格子走：填了人名的格子 = 用这条盖掉教室机那一格；填 - = 清空那一格；" +
+               "留空 = 教室机那一格完全不动。\n\n" +
+               "教室机裁决：「另加一条（原条保留）」= 就按格子写入上面这些格；" +
+               "「替换原条（原条删掉）」= 旧值日整张存档后换成这张表（可整周一键撤回）。"
     };
     Wpf.StackPanel? _weekSwitch;
-    readonly List<(string Day, Wpf.TextBox Duty, Wpf.TextBox Names)> _weekInputs = new();
+    /// <summary>
+    /// 值日矩阵输入格：(星期, 岗位) → 人名输入框。
+    /// <para>★ 从 r242 起发布窗按「岗位 × 星期」矩阵填，和值日编辑窗是同一张表；
+    /// 老的「每天一行、只能填一格」表达不了一天多个岗位（扫地 / 拖地 / 擦窗台…）。</para>
+    /// </summary>
+    readonly List<(string Day, string Role, Wpf.TextBox Cell)> _weekCells = new();
+    /// <summary>矩阵里画出来的岗位列（顺序取自本班值日表的 Roles，与编辑窗一致）。</summary>
+    readonly List<string> _weekRoles = new();
+    /// <summary>CSV 导入时带进来、本班值日表里还没有的岗位 —— 重建矩阵时要继续画出来。</summary>
+    readonly List<string> _weekExtraRoles = new();
 
     /// <summary>通知专用「直接增加」：教室机自动收下，不用电教管理员点确认。</summary>
     readonly Wpf.CheckBox _auto = new()
@@ -166,13 +178,16 @@ public class BoardSendWindow : Window
         ToolTip = "课间提醒（默认）＝下课才弹；上课也提醒＝上课期间也弹，会打断课堂，仅特殊情况使用（选中时需二次确认）"
     };
     /// <summary>
-    /// 大屏提醒的弹窗方式：默认 15 秒自动关闭；也可停在「增加 / 替换 / 稍后处理」等待电教管理员裁决。
+    /// 大屏提醒的弹窗方式：默认 15 秒自动关闭；也可停在「另加一条 / 替换原条 / 稍后处理」等待电教管理员裁决。
     /// 只在勾了大屏提醒时有效，与「直接增加」互斥。
     /// </summary>
     readonly Wpf.ComboBox _popupMode = new()
     {
+        // ★ HorizontalAlignment 必须显式 Left：Row() 的内容列是 Star，
+        // 控件一旦自己有 Width，Stretch 会让它在这个宽列里居中 —— 看上去就像离标签十万八千里。
         Width = 220, FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
-        ToolTip = "停留等待处理＝教室机全屏弹窗不自动关闭，电教管理员直接点增加 / 替换 / 稍后处理；与「直接增加」互斥"
+        HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+        ToolTip = "停留等待处理＝教室机全屏弹窗不自动关闭，电教管理员直接点另加一条 / 替换原条 / 稍后处理；与「直接增加」互斥"
     };
     // 语音提醒：把这条信息在教室里念一遍（讲台离得远、学生未必看得到小卡片）。
     // 通知默认勾上；时机默认「课间播」，最急的可以改成「收到就播」。
@@ -237,7 +252,12 @@ public class BoardSendWindow : Window
     internal Wpf.StackPanel DayRow => _dayRow;
     internal Wpf.CheckBox WeekModeBox => _weekMode;
     internal Wpf.StackPanel WeekPanel => _weekPanel;
-    internal int WeekInputRows => _weekInputs.Count;
+    /// <summary>矩阵行数（每天 + 周一…周日）。诊断用它确认矩阵真的搭出来了。</summary>
+    internal int WeekInputRows => DutyItem.DayNames.Length;
+    /// <summary>矩阵格子总数 = 行数 × 岗位列数。</summary>
+    internal int WeekCellCount => _weekCells.Count;
+    /// <summary>矩阵岗位列（按表头顺序）。</summary>
+    internal IReadOnlyList<string> WeekRoles => _weekRoles;
     internal Wpf.CheckBox AutoBox => _auto;
     internal Wpf.StackPanel AutoRow => _autoRow;
     internal Wpf.DatePicker DueBox => _due;
@@ -293,7 +313,43 @@ public class BoardSendWindow : Window
             finally { _opSync = guard; }
     }
     /// <summary>诊断用：把当前输入组装成变更单（不弹窗、不关闭）。</summary>
-    internal void DiagConfirm() => Confirm();
+    internal void DiagConfirm()
+    {
+        try { Confirm(); }
+        // 没以 ShowDialog 打开时 DialogResult 会抛；这一步之前的 Results 已经填好了，诊断不关心弹窗结果。
+        catch (InvalidOperationException) { }
+    }
+    /// <summary>诊断用：整周矩阵 → 逐格行（与 Confirm 共用一个采集函数，验三态语义）。</summary>
+    internal List<BoardDutyRow> DiagWeekRows => CollectWeekRows();
+    /// <summary>诊断用：注入一份教室机快照（诊断环境没有真实共享盘），再走和界面按钮同一个带出口。</summary>
+    internal void DiagSetSnapshot(BoardSnapshot? snap) => _snapshot = snap;
+    internal void DiagFillWeekFromSnapshot() => FillWeekFromSnapshot();
+    /// <summary>诊断用：给某一行的第一格填内容（岗位列随本机值日表变，按行取更稳）。</summary>
+    internal bool DiagSetWeekCellAt(string day, string role, string text)
+    {
+        foreach (var (d, r, cell) in _weekCells)
+        {
+            if (!string.Equals(d, day, StringComparison.Ordinal)
+                || !string.Equals(r, role, StringComparison.Ordinal)) continue;
+            cell.Text = text;
+            return true;
+        }
+        return false;
+    }
+    internal bool DiagSetWeekCell(string day, string text)
+    {
+        foreach (var (d, _, cell) in _weekCells)
+        {
+            if (!string.Equals(d, day, StringComparison.Ordinal)) continue;
+            cell.Text = text;
+            return true;
+        }
+        return false;
+    }
+    /// <summary>诊断用：错误提示（Confirm 不通过时靠它说明原因）。</summary>
+    internal string DiagMessage => _msg.Text ?? "";
+    /// <summary>诊断用：勾选框上写的字 —— 验「通知 / 整周值日」两套文案真的分开了。</summary>
+    internal string AutoBoxText => _auto.Content as string ?? "";
 
     /// <summary>提醒档位 → 变更单三个标记的纯映射（Confirm 与诊断断言共用同一份口径）。</summary>
     internal static (bool Force, bool Silent, bool DuringClass) RemindFlags(int modeIndex) => modeIndex switch
@@ -612,59 +668,475 @@ public class BoardSendWindow : Window
         RefreshSnapshot();
     }
 
-    // ---------------- 值日「一次安排一周」 ----------------
+    // ---------------- 值日「一次安排整周」 ----------------
 
-    /// <summary>把周一…周日七行表格搭出来（BuildUi 调用一次）。</summary>
+    /// <summary>
+    /// 把「岗位 × 星期」矩阵搭出来（BuildUi 调用一次；导入 CSV 后会再重建一次）。
+    /// <para>★ 岗位列来自本班值日表（<c>DutyPresentation.EffectiveRoles</c>，和值日编辑窗同一份、同一顺序），
+    /// 再加上 CSV 里出现过、本班还没有的岗位（<see cref="_weekExtraRoles"/>）；
+    /// 行是「每天」+ 周一…周日 —— 固定岗位以前被周表跳过、只能单条发，现在一并进表。</para>
+    /// </summary>
     void BuildWeekTable()
     {
+        _weekPanel.Children.Clear();          // 导入 CSV 后要能重建，别叠一层上去
         _weekPanel.Orientation = Wpf.Orientation.Vertical;
         _weekPanel.Margin = new Thickness(FormIndent, 0, 0, 12);
+
         _weekPanel.Children.Add(new Wpf.TextBlock
         {
-            Text = "一周值日安排（留空的行自动跳过）", FontSize = 13, FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Color.FromRgb(0x1F, 0x37, 0x22)),
-            Margin = new Thickness(0, 0, 0, 6)
+            Text = "整周值日安排（岗位 × 星期）", FontSize = 13, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 6),
+            Foreground = new SolidColorBrush(Color.FromRgb(0x1F, 0x37, 0x22))
         });
 
-        var head = new Wpf.Grid { Margin = new Thickness(0, 0, 0, 4) };
-        head.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(62) });
-        head.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(238) });
-        head.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(238) });
-        void Head(string t, int col)
-        {
-            var b = new Wpf.TextBlock
-            {
-                Text = t, FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(0x66, 0x70, 0x85))
-            };
-            Wpf.Grid.SetColumn(b, col);
-            head.Children.Add(b);
-        }
-        Head("星期", 0); Head("值日内容", 1); Head("值日生", 2);
-        _weekPanel.Children.Add(head);
+        // 四个入口：教室机带出 / 本班带出 / 导入 CSV / 导出模板。
+        // ★ 教室机带出排第一：这是「要改现有安排」时的起点，本机表往往还是空的。
+        // ★ 导入导出不是「另一个功能」，是同一张表的离线版 —— 老师习惯在 Excel 里排值日。
+        var btns = new Wpf.StackPanel { Orientation = Wpf.Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        btns.Children.Add(WeekButton("从教室机带出", "读取教室机最近一次快照里的值日安排，只填空格子；不从本机值日表读，也不改本机值日表",
+                                     FillWeekFromSnapshot, 0));
+        btns.Children.Add(WeekButton("从本班带出", "把本机「值日安排」里现有的内容填进这张表（只填空格子，已经填好的不动）",
+                                     FillWeekFromCurrentDuty, 8));
+        btns.Children.Add(WeekButton("导入表格…", "读取 CSV（或用 Excel 另存的表格）：第一行是岗位表头，第一列是星期",
+                                     ImportWeekCsv, 8));
+        btns.Children.Add(WeekButton("导出模板…", "把这张表连同岗位表头存成 CSV，用 Excel 填好再导回来",
+                                     ExportWeekCsv, 8));
+        _weekPanel.Children.Add(btns);
 
-        // 只列周一…周日：「每天」是固定岗位，本来就不属于「某一周」，仍走单条模式
-        foreach (string day in DutyItem.DayNames.Skip(1))
+        _weekPanel.Children.Add(new Wpf.TextBlock
         {
-            var g = new Wpf.Grid { Margin = new Thickness(0, 0, 0, 4) };
-            g.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(62) });
-            g.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(238) });
-            g.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(238) });
+            Text = "留空 = 这一格不动；填 - = 清空这一格。人名用逗号 / 顿号分隔，或每行一个。",
+            FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(0x66, 0x70, 0x85)),
+            Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap
+        });
 
-            var lab = new Wpf.TextBlock
+        // 岗位列：本班值日表现在有哪些岗位就画哪几列，再并上 CSV 里带来的新岗位。
+        // 教室机不需要收到岗位定义 —— 它的矩阵列会按条目里出现过的 Duty 自动补齐。
+        _weekRoles.Clear();
+        foreach (string r in DutyPresentation.EffectiveRoles(Store.LoadDuty()))
+            if (!_weekRoles.Contains(r, StringComparer.Ordinal)) _weekRoles.Add(r);
+        foreach (string r in _weekExtraRoles)
+            if (!_weekRoles.Contains(r, StringComparer.Ordinal)) _weekRoles.Add(r);
+        if (_weekRoles.Count == 0) _weekRoles.Add("值日");
+
+        const double dayW = 56;
+        const double cellW = 96;
+        var table = new Wpf.StackPanel();
+
+        var headRow = new Wpf.StackPanel
+        { Orientation = Wpf.Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
+        headRow.Children.Add(WeekText("星期", dayW, 12, Color.FromRgb(0x66, 0x70, 0x85), false));
+        foreach (string role in _weekRoles)
+            headRow.Children.Add(WeekText(role, cellW, 12, Color.FromRgb(0x33, 0x41, 0x55), true));
+        table.Children.Add(headRow);
+
+        _weekCells.Clear();
+        foreach (string day in DutyItem.DayNames)
+        {
+            var row = new Wpf.StackPanel
+            { Orientation = Wpf.Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+            row.Children.Add(WeekText(day, dayW, 13, Color.FromRgb(0x1B, 0x28, 0x36), day == "每天"));
+            foreach (string role in _weekRoles)
             {
-                Text = day, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x1B, 0x28, 0x36))
-            };
-            var duty = new Wpf.TextBox { Width = 230, FontSize = 12, Margin = new Thickness(0, 0, 8, 0) };
-            var names = new Wpf.TextBox
-            {
-                Width = 230, FontSize = 12, ToolTip = "姓名用逗号 / 顿号分隔，或每行一个"
-            };
-            Wpf.Grid.SetColumn(lab, 0); Wpf.Grid.SetColumn(duty, 1); Wpf.Grid.SetColumn(names, 2);
-            g.Children.Add(lab); g.Children.Add(duty); g.Children.Add(names);
-            _weekPanel.Children.Add(g);
-            _weekInputs.Add((day, duty, names));
+                var cell = new Wpf.TextBox
+                {
+                    // 8 行 × 12 格：输入框压到 28 高才不至于把窗口撑到屏幕外
+                    Width = cellW - 8, Height = 28, FontSize = 12,
+                    Padding = new Thickness(6, 2, 6, 2),
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0),
+                    ToolTip = day + " · " + role + "：填人名就覆盖这一格，填 - 清空，留空不动"
+                };
+                // 重建后新格子也要接上「改了内容就重算播报文案」，否则导入完念的还是旧词
+                cell.TextChanged += (_, _) => RefreshAutoTexts();
+                row.Children.Add(cell);
+                _weekCells.Add((day, role, cell));
+            }
+            table.Children.Add(row);
         }
+
+        // 岗位多的时候窗口放不下，横向滚动比压窄输入框更好用
+        var sc = new Wpf.ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Disabled,
+            MaxWidth = 660
+        };
+        sc.Content = table;
+        _weekPanel.Children.Add(sc);
+    }
+
+    /// <summary>矩阵上方那排小按钮（AppSoftButton + 12 号字）；margin 只给左边，第一个传 0。</summary>
+    Wpf.Button WeekButton(string text, string tip, Action onClick, double leftMargin)
+    {
+        var b = new Wpf.Button
+        {
+            Content = text, FontSize = 12, Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(leftMargin, 0, 0, 0), Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = tip
+        };
+        b.SetResourceReference(FrameworkElement.StyleProperty, "AppSoftButton");
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    static Wpf.TextBlock WeekText(string t, double w, double size, Color c, bool bold)
+        => new()
+        {
+            Text = t, Width = w, FontSize = size,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = new SolidColorBrush(c)
+        };
+
+    /// <summary>把本班当前值日表填进矩阵：只填空格子，已经填好的绝不动。</summary>
+    void FillWeekFromCurrentDuty()
+    {
+        var entries = DutyPresentation.Merge(Store.LoadDuty());
+        int n = 0;
+        foreach (var (day, role, cell) in _weekCells)
+        {
+            if ((cell.Text ?? "").Trim().Length > 0) continue;
+            string v = DutyPresentation.CellText(entries, day, role);
+            if (v.Length == 0) continue;
+            cell.Text = v;
+            n++;
+        }
+        _msg.Text = n > 0
+            ? "已从本班当前值日表带出 " + n + " 格；改完再点「发布」。"
+            : "本班当前值日表是空的（或都已经填过了），没有可带出的内容。";
+    }
+
+    /// <summary>
+    /// 把<b>教室机快照</b>里的值日带进矩阵：按 (星期, 岗位) 归并，只填空格子。
+    /// <para>★ 只读快照，<b>绝不写本机 duty.json</b> —— 老师改的是这张待发布的表，
+    /// 本机值日表保持原样；发布后由教室机按逐格覆盖落地。</para>
+    /// <para>快照里同一格可能有多条（历史单条发布留下的），这里把人名并到一格，
+    /// 教室机里出现过的岗位也会补成新列，不然那一格的值没地方放。</para>
+    /// </summary>
+    void FillWeekFromSnapshot()
+    {
+        // 快照是按第一个班读的；批量发布时带出来再群发，等于拿一班的排班盖所有班
+        if (_classes.Count > 1)
+        {
+            _msg.Text = "批量发布不从教室机带出：快照只对应第一个班。请先只选一个班，带出改好后再决定要不要群发。";
+            return;
+        }
+
+        var snap = _snapshot;
+        var items = snap?.For(BoardSyncConsts.EntityDuty).ToList() ?? new List<BoardSnapshotItem>();
+        if (snap == null)
+        {
+            _msg.Text = "还没读到教室机快照，不能从教室机带出；请等快照读完，或检查同步设置 / 数据源。";
+            return;
+        }
+        if (items.Count == 0)
+        {
+            _msg.Text = "教室机快照里没有值日安排，没什么可带出的。";
+            return;
+        }
+
+        var values = new Dictionary<(string Day, string Role), string>();
+        var extraRoles = new List<string>();
+        int sourceCount = 0;
+        foreach (var x in items)
+        {
+            var f = x.Fields ?? new Dictionary<string, string>();
+            string Field(string key) => f.TryGetValue(key, out string? v) ? v ?? "" : "";
+            string day = NormalizeWeekDay(Field("day"));
+            string role = Field("duty").Trim();
+            string names = Field("names").Trim();
+            // 认不出的星期 / 空岗位 / 空人名都不进表：宁可少带，也不要造出一格假值日
+            if (day.Length == 0 || role.Length == 0 || names.Length == 0 || names == "-") continue;
+
+            sourceCount++;
+            var key = (day, role);
+            if (values.TryGetValue(key, out string? old))
+            {
+                if (!old.Split(new[] { '，', ',', '、', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Any(p => p.Trim() == names))
+                    values[key] = old + "，" + names;
+            }
+            else values[key] = names;
+
+            if (!extraRoles.Contains(role, StringComparer.Ordinal)) extraRoles.Add(role);
+        }
+        if (sourceCount == 0)
+        {
+            _msg.Text = "教室机快照里的值日条目没有完整的星期 / 岗位 / 人名，没能带出。";
+            return;
+        }
+
+        var keep = SnapshotWeek();
+        int filled = 0;
+        foreach (var kv in values)
+        {
+            if (keep.ContainsKey(kv.Key)) continue;   // 老师已经填过的格子一律不动
+            keep[kv.Key] = kv.Value;
+            filled++;
+        }
+        ApplyWeekTable(keep, extraRoles);
+
+        string when = snap.CreatedAt.Year >= 2000 ? snap.CreatedAt.ToString("MM-dd HH:mm") : "";
+        string who = (snap.DeviceName ?? "").Trim();
+        string tag = who.Length > 0
+            ? "（" + who + (when.Length > 0 ? " · " + when : "") + "）"
+            : (when.Length > 0 ? "（快照 " + when + "）" : "");
+        _msg.Text = filled > 0
+            ? "已从教室机" + tag + "带出 " + filled + " 格；其余留空格子仍不动，改完再点「发布」。"
+            : "教室机快照里的 " + sourceCount + " 条值日都已有对应内容，没有新带出的格子。";
+    }
+
+    /// <summary>
+    /// 把矩阵里填了东西的格子收集成逐格行（<b>Confirm 与全屏文案共用这一份采集</b>）。
+    /// <para>★ 留空的格子直接跳过 = 「这一格不动」，不是「清空」；只有明确填了 <c>-</c> 才是清空。
+    /// 这条三态语义与账号表导入是同一套，老师不用另学。</para>
+    /// </summary>
+    List<BoardDutyRow> CollectWeekRows()
+    {
+        var rows = new List<BoardDutyRow>();
+        foreach (var (day, role, cell) in _weekCells)
+        {
+            string n = (cell.Text ?? "").Trim();
+            if (n.Length == 0) continue;
+            rows.Add(new BoardDutyRow { Day = day, Duty = role, Names = n });
+        }
+        return rows;
+    }
+
+    /// <summary>这一批格子里出现了几天（矩阵下同一行可能有好几格，不能拿格子数当天数）。</summary>
+    static int WeekDayCount(List<BoardDutyRow> rows)
+        => rows.Select(r => (r.Day ?? "").Trim()).Distinct(StringComparer.Ordinal).Count();
+
+    // ---------------- 值日矩阵的表格导入 / 导出 ----------------
+
+    /// <summary>矩阵当前内容 → 字典（重建表格前后要把老师已经填的字搬过去）。</summary>
+    Dictionary<(string Day, string Role), string> SnapshotWeek()
+    {
+        var d = new Dictionary<(string, string), string>();
+        foreach (var (day, role, cell) in _weekCells)
+        {
+            string v = cell.Text ?? "";
+            if (v.Trim().Length > 0) d[(day, role)] = v;
+        }
+        return d;
+    }
+
+    /// <summary>
+    /// 把值搬回矩阵：先把 <paramref name="values"/> 并进现有内容，再按可能变多的岗位列重建表格。
+    /// <para>★ 必须先快照再重建 —— 重建会清空 <see cref="_weekCells"/>，不搬就白填了。</para>
+    /// </summary>
+    void ApplyWeekTable(Dictionary<(string Day, string Role), string> values, IEnumerable<string> extraRoles)
+    {
+        foreach (string r in extraRoles)
+            if (r.Length > 0 && !_weekRoles.Contains(r, StringComparer.Ordinal)
+                && !_weekExtraRoles.Contains(r, StringComparer.Ordinal))
+                _weekExtraRoles.Add(r);
+
+        var keep = SnapshotWeek();
+        foreach (var kv in values) keep[kv.Key] = kv.Value;
+        BuildWeekTable();
+        foreach (var (day, role, cell) in _weekCells)
+            if (keep.TryGetValue((day, role), out var v)) cell.Text = v;
+    }
+
+    /// <summary>
+    /// 星期归一：认「周一…周日 / 星期一…星期日 / 一…日 / 每天 / 每日」，认不出来返回空串。
+    /// <para>老师从 Excel 里粘过来的写法五花八门，这里只做归一到 <see cref="DutyItem.DayNames"/>，
+    /// 归一不出来就让整次导入失败并指明第几行 —— 静默丢掉一行值日比报错麻烦得多。</para>
+    /// </summary>
+    static string NormalizeWeekDay(string? s)
+    {
+        string t = (s ?? "").Trim().Replace('　', ' ').Trim();
+        if (t.Length == 0) return "";
+        if (t is "每天" or "每日" or "天天" or "固定") return "每天";
+        if (Array.IndexOf(DutyItem.DayNames, t) >= 0) return t;
+        if (t.StartsWith("星期", StringComparison.Ordinal)) t = "周" + t[2..];
+        else if (t.StartsWith("礼拜", StringComparison.Ordinal)) t = "周" + t[2..];
+        else if (t.Length == 1 && "一二三四五六日天".Contains(t[0]))
+            t = "周" + (t[0] == '天' ? '日' : t[0]);
+        return Array.IndexOf(DutyItem.DayNames, t) >= 0 ? t : "";
+    }
+
+    /// <summary>拆一行 CSV / TSV（支持双引号包住带分隔符的内容，Excel 导出的就是这个格式）。</summary>
+    static List<string> SplitTableLine(string line, char sep)
+    {
+        var cells = new List<string>();
+        var sb = new System.Text.StringBuilder();
+        bool quoted = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (quoted)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; }
+                    else quoted = false;
+                }
+                else sb.Append(c);
+            }
+            else if (c == '"') quoted = true;
+            else if (c == sep) { cells.Add(sb.ToString()); sb.Clear(); }
+            else sb.Append(c);
+        }
+        cells.Add(sb.ToString());
+        return cells;
+    }
+
+    /// <summary>
+    /// 解析值日表格：第一行当表头（第一列「星期」+ 各岗位），第一列是星期。
+    /// <para>没有表头（第一行第一列就是个星期）时，按当前矩阵的岗位列顺序读。</para>
+    /// </summary>
+    internal static bool TryParseWeekTable(string text, List<string> fallbackRoles,
+        out List<string> roles, out Dictionary<(string Day, string Role), string> values, out string error)
+    {
+        roles = new List<string>();
+        values = new Dictionary<(string, string), string>();
+        error = "";
+
+        var lines = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n')
+                                .Split('\n')
+                                .Where(l => l.Trim().Length > 0)
+                                .ToList();
+        if (lines.Count == 0) { error = "文件是空的，没有任何内容。"; return false; }
+
+        char sep = lines[0].Contains('\t') ? '\t' : ',';
+
+        // 表头：第一行第一列认不出星期 → 表头行（第一列写「星期 / 日期 / 值日」都行）
+        int start = 0;
+        var first = SplitTableLine(lines[0], sep);
+        if (NormalizeWeekDay(first.Count > 0 ? first[0] : "") == "")
+        {
+            for (int i = 1; i < first.Count; i++)
+            {
+                string r = first[i].Trim();
+                if (r.Length > 0 && !roles.Contains(r, StringComparer.Ordinal)) roles.Add(r);
+            }
+            start = 1;
+        }
+        if (roles.Count == 0)
+            roles.AddRange(fallbackRoles.Where(r => r.Trim().Length > 0));
+
+        for (int ln = start; ln < lines.Count; ln++)
+        {
+            var cells = SplitTableLine(lines[ln], sep);
+            string day = NormalizeWeekDay(cells.Count > 0 ? cells[0] : "");
+            if (day.Length == 0)
+            {
+                error = "第 " + (ln + 1) + " 行第一列认不出是星期几（写「周一」「星期一」都行）："
+                        + (cells.Count > 0 ? cells[0].Trim() : "");
+                return false;
+            }
+            for (int i = 1; i < cells.Count && i - 1 < roles.Count; i++)
+            {
+                string v = cells[i].Trim();
+                if (v.Length == 0) continue;                 // 空格子 = 不动
+                values[(day, roles[i - 1])] = v;
+            }
+        }
+        if (values.Count == 0) { error = "表格里没有任何值日内容（所有格子都是空的）。"; return false; }
+        return true;
+    }
+
+    /// <summary>CSV 单元格转义：带逗号 / 引号 / 换行的用双引号包起来。</summary>
+    static string CsvCell(string? v)
+    {
+        string s = v ?? "";
+        return s.IndexOfAny(new[] { ',', '"', '\n', '\r' }) >= 0
+            ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
+    }
+
+    /// <summary>把当前矩阵存成 CSV（表头 = 岗位，首列 = 星期），给 Excel 填。</summary>
+    internal string BuildWeekCsv()
+    {
+        var byKey = SnapshotWeek();
+        var sb = new System.Text.StringBuilder();
+        sb.Append("星期");
+        foreach (string r in _weekRoles) sb.Append(',').Append(CsvCell(r));
+        sb.Append('\n');
+        foreach (string day in DutyItem.DayNames)
+        {
+            sb.Append(day);
+            foreach (string r in _weekRoles)
+            {
+                sb.Append(',');
+                sb.Append(byKey.TryGetValue((day, r), out var v) ? CsvCell(v) : "");
+            }
+            sb.Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>导入 CSV：填进矩阵，并顺带把表头里多出来的岗位加成新列。</summary>
+    internal bool ImportWeekCsvText(string text, out string message)
+    {
+        if (!TryParseWeekTable(text, _weekRoles, out var roles, out var values, out string error))
+        {
+            message = "导入失败：" + error;
+            return false;
+        }
+        ApplyWeekTable(values, roles);
+        int cells = values.Count;
+        int days = values.Keys.Select(k => k.Day).Distinct(StringComparer.Ordinal).Count();
+        message = "已导入 " + cells + " 格（" + days + " 天）；核对无误再点「发布」。";
+        return true;
+    }
+
+    /// <summary>
+    /// 读表格文件：认 BOM 的 UTF-8 / 无 BOM 的 UTF-8 / Excel 另存的 GBK。
+    /// <para>★ 中文 Windows 上 Excel 的「CSV（逗号分隔）」默认是 GBK，按 UTF-8 硬读会得到一堆乱码 ——
+    /// 老师会以为导入坏了。这里先试 UTF-8，出现替换字符（U+FFFD）就退回 936。</para>
+    /// </summary>
+    static string ReadTableFile(string path)
+    {
+        var bytes = System.IO.File.ReadAllBytes(path);
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return System.Text.Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        string u8 = System.Text.Encoding.UTF8.GetString(bytes);
+        if (u8.IndexOf('\uFFFD') < 0) return u8;
+        try
+        {
+            System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+            return System.Text.Encoding.GetEncoding(936).GetString(bytes);
+        }
+        catch { return u8; }
+    }
+
+    void ImportWeekCsv()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "导入值日安排表",
+            Filter = "表格 (*.csv;*.txt)|*.csv;*.txt|所有文件 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        string text;
+        try { text = ReadTableFile(dlg.FileName); }
+        catch (Exception ex) { _msg.Text = "读文件失败：" + ex.Message; return; }
+        ImportWeekCsvText(text, out string msg);
+        _msg.Text = msg;
+    }
+
+    void ExportWeekCsv()
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "导出值日表格模板",
+            Filter = "表格 (*.csv)|*.csv|所有文件 (*.*)|*.*",
+            FileName = "值日安排表-" + (_classes.FirstOrDefault() ?? "本班") + "-"
+                       + DateTime.Today.ToString("yyyyMMdd") + ".csv"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            // 带 BOM：不带的话 Excel 打开是一堆乱码，老师会以为导出坏了
+            System.IO.File.WriteAllText(dlg.FileName, BuildWeekCsv(),
+                new System.Text.UTF8Encoding(true));
+            _msg.Text = "已导出模板：" + dlg.FileName + "（用 Excel 填好再导回来即可）";
+        }
+        catch (Exception ex) { _msg.Text = "导出失败：" + ex.Message; }
     }
 
     // ---------------- 语音提醒 ----------------
@@ -794,13 +1266,10 @@ public class BoardSendWindow : Window
         {
             BoardSyncConsts.EntityNotice => "本班通知：" + f1 + tail,
             BoardSyncConsts.EntityMissing => "缺交名单：" + f1 + tail,
-            // 一周安排别去念单日输入框里的残字，直接念「本周值日安排已更新 + 头几天」
+            // 整周表格发布不念具体格子：一张表几十个名字，念出来又长又没人听。
+            // 只说「有新的」——学生抬头看屏幕就行（老师仍可在播报框里自己改）。
             BoardSyncConsts.EntityDuty when _weekMode.IsChecked == true =>
-                "值日安排：本周值日表已更新。" +
-                string.Join("；", _weekInputs
-                    .Where(x => (x.Duty.Text ?? "").Trim().Length > 0 || (x.Names.Text ?? "").Trim().Length > 0)
-                    .Take(3)
-                    .Select(x => x.Day + " " + (x.Duty.Text ?? "").Trim())),
+                "值日安排有更新。",
             // 值日念起来要像人说话：「值日安排：周一 扫地、拖地，张三、李四」
             BoardSyncConsts.EntityDuty =>
                 ("值日安排：" + SelectedDay + " " + f1).Trim() + (f2.Length > 0 ? "，" + f2 : ""),
@@ -820,16 +1289,10 @@ public class BoardSendWindow : Window
 
         if (Entity == BoardSyncConsts.EntityDuty && _weekMode.IsChecked == true)
         {
-            var rows = new List<BoardDutyRow>();
-            foreach (var (day, tbDuty, tbNames) in _weekInputs)
-            {
-                string d = (tbDuty.Text ?? "").Trim();
-                string n = (tbNames.Text ?? "").Trim();
-                if (d.Length == 0 && n.Length == 0) continue;
-                rows.Add(new BoardDutyRow { Day = day, Duty = d, Names = n });
-            }
+            var rows = CollectWeekRows();
+            // 按天归并成「周一：扫地 张三；拖地 李四」—— 一格一行会有二三十行，全屏卡片塞不下。
             return "值日安排（整周）\n" +
-                   (rows.Count > 0 ? BoardSyncConsts.WeekRowsText(rows) : "（尚未填写）");
+                   (rows.Count > 0 ? BoardSyncConsts.WeekPatchText(rows) : "（尚未填写）");
         }
 
         var sb = new System.Text.StringBuilder(BoardSyncConsts.EntityName(Entity));
@@ -1049,11 +1512,8 @@ public class BoardSendWindow : Window
         _field1.TextChanged += (_, _) => RefreshAutoTexts();
         _field2.TextChanged += (_, _) => RefreshAutoTexts();
         _due.SelectedDateChanged += (_, _) => RefreshAutoTexts();
-        foreach (var (_, tbDuty, tbNames) in _weekInputs)
-        {
-            tbDuty.TextChanged += (_, _) => RefreshAutoTexts();
-            tbNames.TextChanged += (_, _) => RefreshAutoTexts();
-        }
+        // 矩阵格子自己接 TextChanged（见 BuildWeekTable）：导入 CSV 会重建整张表，
+        // 在这里统一绑只会绑到重建前那一批，导入完改内容播报文案就再也不刷新了。
 
         // 「提醒方式」这一行：大屏勾选 + 时机下拉 + 语音勾选 + 语音时机，跟语音提醒同一套交互。
         // ★ 手写 Grid 而不是用 Row()：Row 的第一列是 Star，会把后面的勾选推到行中间去。
@@ -1366,8 +1826,10 @@ public class BoardSendWindow : Window
 
         _day.IsEnabled = !canDelete;
 
-        // 通知「直接增加」：只给「本班通知 + 新增」，默认开；用户亲手改过就不再自动改。
-        bool canAuto = notice && !canDelete && !weekly;
+        // 「直接写入」两类：本班通知（新增一条）与整周值日（逐格覆盖）。
+        // ★ 两者都不整表抹掉教室机内容，所以都允许免裁决；文案随类型换，不硬套同一个词。
+        bool canAuto = !canDelete && (notice || (duty && weekly));
+        ApplyAutoLabel(notice, weekly);
         _autoRow.Visibility = canAuto ? Visibility.Visible : Visibility.Collapsed;
         _autoBubble.Visibility = canAuto ? Visibility.Visible : Visibility.Collapsed;
         _auto.IsEnabled = canAuto;
@@ -1385,7 +1847,38 @@ public class BoardSendWindow : Window
         if (!canDue) _overwrite.IsChecked = false;
     }
 
-    /// <summary>「直接增加」勾选后，目标条目那一行就失去意义：收起并写清楚自动增加到底是新增一条。</summary>
+    /// <summary>
+    /// 「直接写入」勾选框与问号的文案随内容类型换。
+    /// <para>★ 通知是「往教室机添一条新通知」，值日矩阵是「按格子盖掉填过的那几格」——
+    /// 两者机制不同，共用「直接增加」四个字会让人以为值日会把原表整张加一份。</para>
+    /// </summary>
+    void ApplyAutoLabel(bool notice, bool weekly)
+    {
+        if (weekly)
+        {
+            _auto.Content = "直接写入（教室机收到就按格子写入，无需电教管理员确认）";
+            _auto.ToolTip = "只改填了人名的格子（填 - 才清空），留空的格子教室机原样不动；" +
+                            "整表替换 / 删除仍必须由电教管理员确认";
+            _autoBubble.PopupTitle = "直接写入教室机值日表";
+            _autoBubble.Text =
+                "勾上后教室机收到就按格子写进值日安排并回执，台账记「已应用」，仍可整周一键撤回。\n\n" +
+                "为什么可以不等裁决：这张表只动填过的格子（留空 = 完全不动），" +
+                "不会把教室机原有值日整张抹掉，所以不违反「教室机本地修改」那条约定。\n\n" +
+                "想留一个确认环节就取消勾选 —— 取消后这条单会停在收件箱里等电教管理员裁决。";
+        }
+        else
+        {
+            _auto.Content = "直接增加（教室机自动收下，无需电教管理员确认）";
+            _auto.ToolTip = "只会往教室机新增一条通知，不替换 / 不删除原有内容；删除或替换仍必须由电教管理员确认";
+            _autoBubble.PopupTitle = "直接增加";
+            _autoBubble.Text =
+                "勾上后教室机收到就自动按「增加」落地并回执，台账记「已应用」，仍可撤回。\n\n" +
+                "注意：自动增加是「新增一条通知」，不是把教室里原有那条改掉；" +
+                "要改旧通知请取消勾选并选中目标条目。";
+        }
+    }
+
+    /// <summary>「直接写入」勾选后，目标条目那一行就失去意义：收起并写清楚自动落地到底动了什么。</summary>
     void ApplyAutoUi()
     {
         bool weekly = Entity == BoardSyncConsts.EntityDuty && _weekMode.IsChecked == true;
@@ -1399,10 +1892,12 @@ public class BoardSendWindow : Window
         _targetHint.Visibility = (weekly || auto) ? Visibility.Collapsed : Visibility.Visible;
         if (auto)
         {
-            _targetHint.Text = "已选「直接增加」：教室机收到就自动新增这一条通知，无需电教管理员确认；原有通知不会被动。";
+            _targetHint.Text = weekly
+                ? "已选「直接写入」：教室机收到就按格子写进值日表，无需电教管理员确认；留空的格子保持不动。"
+                : "已选「直接增加」：教室机收到就自动新增这一条通知，无需电教管理员确认；原有通知不会被动。";
             _targetHint.Foreground = new SolidColorBrush(Color.FromRgb(0x1F, 0x66, 0x3C));
         }
-        else if (_targetHint.Text.StartsWith("已选「直接增加」", StringComparison.Ordinal))
+        else if (_targetHint.Text.StartsWith("已选「直接", StringComparison.Ordinal))
         {
             _targetHint.Text = "选「（新增一条）」= 教室机新增；选已有条目 = 带出教室机原文，改完再发出。";
             _targetHint.Foreground = new SolidColorBrush(Color.FromRgb(0x77, 0x88, 0x99));
@@ -1426,24 +1921,17 @@ public class BoardSendWindow : Window
         bool notice = entity == BoardSyncConsts.EntityNotice;
         bool duty = entity == BoardSyncConsts.EntityDuty;
         bool weekly = duty && _weekMode.IsChecked == true;
-        bool auto = notice && op == BoardSyncConsts.OpUpsert && _auto.IsChecked == true;
+        bool auto = (notice || weekly) && op == BoardSyncConsts.OpUpsert && _auto.IsChecked == true;
         bool multi = _classes.Count > 1;
         if (multi || weekly) op = BoardSyncConsts.OpUpsert;   // 批量 / 整周发布绝不替换或删除单条
 
-        // 一次安排一周：只收「填了内容或名单」的行，空行跳过（老师通常只安排周一到周五）。
-        var weekRows = new List<BoardDutyRow>();
+        // 一次安排整周：只收「填了的格子」—— 留空的格子代表「不动」，根本不该发出去。
+        var weekRows = weekly ? CollectWeekRows() : new List<BoardDutyRow>();
         if (weekly)
         {
-            foreach (var (day, tbDuty, tbNames) in _weekInputs)
-            {
-                string d = (tbDuty.Text ?? "").Trim();
-                string n = (tbNames.Text ?? "").Trim();
-                if (d.Length == 0 && n.Length == 0) continue;
-                weekRows.Add(new BoardDutyRow { Day = day, Duty = d, Names = n });
-            }
             if (weekRows.Count == 0)
             {
-                _msg.Text = "一周安排至少要填一天的值日内容或值日生（留空的行会自动跳过）。";
+                _msg.Text = "整周表格至少填一格（留空 = 这一格不动）；想清空某一格就填 - 。";
                 return;
             }
         }
@@ -1496,12 +1984,14 @@ public class BoardSendWindow : Window
         var styles = new Dictionary<string, BoardTextStyle>();
 
         string newBrief = weekly
-            ? "整周 " + weekRows.Count + " 天：" + BoardSyncConsts.WeekRowsBrief(weekRows)
+            ? "整周表格 " + WeekDayCount(weekRows) + " 天 " + weekRows.Count + " 格：" +
+              BoardSyncConsts.WeekRowsBrief(weekRows)
             : BoardSyncConsts.Brief(fields);
         string summary = op == BoardSyncConsts.OpDelete
             ? "删除 " + BoardSyncConsts.EntityName(entity) + "：" + targetText
             : weekly
-                ? "整周值日安排（" + weekRows.Count + " 天）：" + BoardSyncConsts.WeekRowsBrief(weekRows)
+                ? "整周值日安排（" + WeekDayCount(weekRows) + " 天 " + weekRows.Count + " 格）：" +
+                  BoardSyncConsts.WeekRowsBrief(weekRows)
                 : itemId.Length > 0
                     ? "修改 " + BoardSyncConsts.EntityName(entity) + "：" + targetText + " → " + newBrief
                     : "新增 " + BoardSyncConsts.EntityName(entity) + "：" + newBrief;
@@ -1558,8 +2048,10 @@ public class BoardSendWindow : Window
                 DueAt = isNotice ? dueAt : null,
                 OverwriteSame = overwriteSame,
                 WeekRows = weekly ? new List<BoardDutyRow>(weekRows) : new List<BoardDutyRow>(),
-                Fields = new Dictionary<string, string>(fields),
-                Styles = new Dictionary<string, BoardTextStyle>(styles),
+                // ★ 整周矩阵一律走「逐格覆盖」：填了人名的格子才盖，留空的格子教室机不动。
+                // 不能沿用老的「整周追加」——那条路径每次重发都按 msgId 派生新 Id，重发几遍就多几份。
+                DutyCellPatch = weekly,
+                Fields = new Dictionary<string, string>(fields),                Styles = new Dictionary<string, BoardTextStyle>(styles),
                 Sender = UserSession.Current?.Username ?? "",
                 SenderRole = UserSession.Role,
                 SenderSubject = UserSession.Current?.Subject ?? "",

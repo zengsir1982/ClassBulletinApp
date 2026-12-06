@@ -81,8 +81,8 @@
         <Border Grid.Row="2" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,12">
             <WrapPanel>
-                <TextBlock Text="重复" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"
-                           Foreground="{DynamicResource BodyBrush}"/>
+                <TextBlock x:Name="TxtRepeatLabel" Text="周期重复" FontSize="13" VerticalAlignment="Center"
+                           Margin="0,0,8,0" Foreground="{DynamicResource BodyBrush}"/>
                 <ComboBox x:Name="CbRepeat" Width="150" FontSize="13" VerticalAlignment="Center"
                           SelectionChanged="Repeat_Changed">
                     <ComboBoxItem Content="不重复" Tag="none"/>
@@ -112,19 +112,11 @@
                         <ComboBoxItem Content="周" Tag="week"/>
                     </ComboBox>
                 </StackPanel>
-                <TextBlock Text="截止" FontSize="12" VerticalAlignment="Center" Margin="12,0,6,0"
-                           Foreground="{DynamicResource MutedBrush}"/>
+                <TextBlock x:Name="TxtUntilLabel" Text="周期截止时间" FontSize="12" VerticalAlignment="Center"
+                           Margin="12,0,6,0" Foreground="{DynamicResource MutedBrush}"
+                           ToolTip="这条周期到哪一天为止（含当天）；留空 = 一直有效。和上面「结束」不同：结束是每一次的结束时刻。"/>
                 <DatePicker x:Name="DpUntil" FontSize="13" Width="140" VerticalAlignment="Center"
-                            ToolTip="留空 = 一直有效"/>
-                <StackPanel x:Name="ScopePanel" Orientation="Horizontal" VerticalAlignment="Center"
-                            Margin="12,0,0,0" Visibility="Collapsed">
-                    <TextBlock Text="改动范围" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"
-                               Foreground="{DynamicResource MutedBrush}"/>
-                    <ComboBox x:Name="CbScope" Width="130" FontSize="13" VerticalAlignment="Center">
-                        <ComboBoxItem Content="仅这一次" Tag="once" IsSelected="True"/>
-                        <ComboBoxItem Content="整条系列" Tag="series"/>
-                    </ComboBox>
-                </StackPanel>
+                            ToolTip="这条周期到哪一天为止（含当天）；留空 = 一直有效"/>
             </WrapPanel>
         </Border>
 

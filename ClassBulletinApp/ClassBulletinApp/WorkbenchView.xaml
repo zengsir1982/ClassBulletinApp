@@ -51,6 +51,13 @@
             <TextBlock Text="{Binding}" FontSize="{DynamicResource WbRowSize}" Foreground="{DynamicResource BodyBrush}"
                        Margin="{DynamicResource WbRowMargin}" TextTrimming="CharacterEllipsis"/>
         </DataTemplate>
+        <!-- 「跟随便签」专用行：颜色由那一条便签自己的标题 / 科目 / 内容色决定 -->
+        <DataTemplate x:Key="WorkbenchNoteRowTemplate">
+            <TextBlock Text="{Binding Text}" FontSize="{DynamicResource WbRowSize}"
+                       Foreground="{Binding Foreground}" FontWeight="{Binding Weight}"
+                       Margin="{DynamicResource WbRowMargin}" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350"/>
+        </DataTemplate>
         <!-- 班级行：摘要一行，详情靠悬停（作业哪几科、缺交是谁，一行放不下） -->
         <DataTemplate x:Key="ClassBoardRowTemplate">
             <TextBlock Text="{Binding Text}" FontSize="{DynamicResource WbRowSize}" Foreground="{DynamicResource BodyBrush}"

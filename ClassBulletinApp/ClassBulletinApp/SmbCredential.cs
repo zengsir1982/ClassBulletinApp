@@ -112,6 +112,33 @@ internal static class SmbCredential
     }
 
     /// <summary>
+    /// 连密码一起读出来。返回 null = 本机没存过这个 target 的凭据。
+    /// <para>★ 只有「导出凭据文件」用它。平时界面只调 <see cref="ReadUser"/> 显示账号，
+    /// 密码永远不进任何输入框的回显，也不写进日志。</para>
+    /// <para>★ 这不是提权：同一个 Windows 用户本来就能通过 <c>cmdkey</c> / 控制面板看到这条凭据，
+    /// 这里只是省掉弹命令行。</para>
+    /// </summary>
+    public static (string User, string Password)? Read(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return null;
+
+        if (!CredRead(target, CredTypeDomainPassword, 0, out var ptr)) return null;
+        try
+        {
+            var c = Marshal.PtrToStructure<CREDENTIAL>(ptr);
+            if (string.IsNullOrWhiteSpace(c.UserName)) return null;
+
+            // CredentialBlobSize 是字节数、不含结尾 \0；按 UTF-16 双字节还原
+            string pwd = "";
+            if (c.CredentialBlob != IntPtr.Zero && c.CredentialBlobSize > 0)
+                pwd = Marshal.PtrToStringUni(c.CredentialBlob, c.CredentialBlobSize / 2) ?? "";
+
+            return (c.UserName, pwd);
+        }
+        finally { CredFree(ptr); }
+    }
+
+    /// <summary>
     /// 写入（覆盖）凭据。先删再写，避免旧密码残留导致"改了密码还是用旧的"。
     /// 失败抛 <see cref="Win32Exception"/>，由调用方翻成中文。
     /// </summary>

@@ -418,7 +418,7 @@ public class BoardSyncPopup : Window
         int pending = Math.Max(0, _count - _autoCount);
         _text.Text = pending > 0
             ? $"共有 {pending} 条来自教师机的变更单待确认。\n" +
-              "请由电教管理员逐条选择「增加 / 替换 / 忽略」。"
+              "请由电教管理员逐条选择「另加一条 / 替换原条 / 忽略」。"
             : $"收到 {_autoCount} 条通知，教室机已按发送方指定自动增加（无需确认）。\n" +
               "内容已落地，可在「消息台账 / 回执」里核对或撤回。";
         if (pending > 0 && _autoCount > 0)

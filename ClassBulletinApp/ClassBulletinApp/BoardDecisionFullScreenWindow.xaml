@@ -26,6 +26,20 @@
                     <WrapPanel x:Name="ActionBar" HorizontalAlignment="Center" Margin="0,28,0,0"/>
                     <TextBlock x:Name="TxtStatus" FontSize="16" TextAlignment="Center" TextWrapping="Wrap"
                                Foreground="{DynamicResource BodyBrush}" Margin="0,18,0,0"/>
+                    <!-- 「稍后处理」不是裁决：不写回执、不改内容，消息仍是待处理。
+                         用 AppSoftButton（浅底描边）并单独占一组，和上面三颗裁决键拉开层级 ——
+                         它跟「忽略」差得远（忽略是终态、要回执告知教师机），
+                         光做成一行能点的小字会被误读成「关掉＝忽略」。 -->
+                    <StackPanel x:Name="LaterBar" HorizontalAlignment="Center" Margin="0,22,0,0">
+                        <TextBlock x:Name="TxtLaterHint" Text="还没定主意、要先核实一下？"
+                                   FontSize="16" TextAlignment="Center"
+                                   Foreground="{DynamicResource HintBrush}" Margin="0,0,0,9"/>
+                        <Button x:Name="BtnLater" Style="{DynamicResource AppSoftButton}"
+                                Content="稍后处理（不做裁决，消息留着）"
+                                FontSize="16" Padding="20,10" MinWidth="0" Margin="0"
+                                HorizontalAlignment="Center"
+                                ToolTip="不是忽略：不写裁决、不发回执、不改内容，消息仍留在待办里；30 分钟内不再全屏提醒，核实完随时回来裁决。按 Esc 同效。"/>
+                    </StackPanel>
                 </StackPanel>
             </ScrollViewer>
         </Border>

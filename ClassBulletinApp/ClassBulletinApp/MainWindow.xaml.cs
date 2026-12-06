@@ -374,7 +374,7 @@ public partial class MainWindow : Window
         {
             new BoardSyncWindow().Show();
             TxtStatus.Text = UserSession.IsStudent
-                ? "已打开消息台账：这里看「收件箱」，有教师机发来的变更单时逐条选「增加 / 替换 / 忽略」。"
+                ? "已打开消息台账：这里看「收件箱」，有教师机发来的变更单时逐条选「另加一条 / 替换原条 / 忽略」。"
                 : "已打开消息台账：这里看「发送箱」，逐条核对教室机回执；改错了还能撤回还原。";
         }
         catch (Exception ex) { TxtStatus.Text = "打不开消息台账：" + ex.Message; }
@@ -1119,6 +1119,20 @@ public partial class MainWindow : Window
         catch { /* 拿不到句柄就退回系统默认边界，最坏是最大化时差几个像素 */ }
     }
 
+    /// <summary>
+    /// DIP → 物理像素的最小拖动尺寸。
+    /// <para>★ 这段必须和 <see cref="MaximizeBoundsHook"/> 里写 ptMinTrackSize 的那一句同源：
+    /// 之前钩子只改 ptMax* 就 <c>handled = true</c>，把 WPF 写 ptMinTrackSize 的那一步也吞了，
+    /// 于是 XAML 里的 MinWidth/MinHeight 形同虚设，窗口能一路拖到只剩一条缝。</para>
+    /// </summary>
+    internal static (int W, int H) MinTrackPixels(double minWidthDip, double minHeightDip, double sx, double sy)
+    {
+        double w = double.IsFinite(minWidthDip) && minWidthDip > 0 ? minWidthDip : 1180;
+        double h = double.IsFinite(minHeightDip) && minHeightDip > 0 ? minHeightDip : 700;
+        return ((int)Math.Ceiling(w * (sx > 0 ? sx : 1)),
+                (int)Math.Ceiling(h * (sy > 0 ? sy : 1)));
+    }
+
     private IntPtr MaximizeBoundsHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         // ① 用户拖到屏幕顶 / Snap 时系统问「最大化能占多大」——回答工作区
@@ -1136,6 +1150,12 @@ public partial class MainWindow : Window
                     mmi.ptMaxPosition.Y = w.Top - m.Top;
                     mmi.ptMaxSize.X = w.Right - w.Left;
                     mmi.ptMaxSize.Y = w.Bottom - w.Top;
+                    // ★ 既然这里 handled=true，就得自己把「不允许拖得更小」也答上，
+                    //   否则系统会按 0 处理 —— 这就是「控制面板没有最小尺寸」的根因。
+                    var dpi = VisualTreeHelper.GetDpi(this);
+                    var min = MinTrackPixels(MinWidth, MinHeight, dpi.DpiScaleX, dpi.DpiScaleY);
+                    mmi.ptMinTrackSize.X = min.W;
+                    mmi.ptMinTrackSize.Y = min.H;
                     Marshal.StructureToPtr(mmi, lParam, false);
                     handled = true;
                 }
@@ -4329,6 +4349,7 @@ public partial class MainWindow : Window
         {
             var notices = Store.LoadNotifications();
             model.NoticeRows = WorkspaceCards.NoticeRows(notices, 3);
+            model.NoticeColors = WorkspaceCards.NoticeColorMap(notices, 3);
             model.NoticeMeta = notices.Count + " 条";
         }
         catch { model.NoticeRows = new List<string>(); }
@@ -4413,7 +4434,9 @@ public partial class MainWindow : Window
             homework.Add(new WorkspaceCards.ClassBoardLine
             {
                 ClassKey = cls, Text = (h.Subject ?? "").Trim() + "：" + (h.Content ?? "").Trim(),
-                Tip = "作业公示 · " + (h.Subject ?? "").Trim(), HasSnapshot = true
+                Tip = "作业公示 · " + (h.Subject ?? "").Trim(), HasSnapshot = true,
+                TitleColor = h.SubjectStyle?.Color ?? "",
+                BodyColor = h.ContentStyle?.Color ?? ""
             });
         var missing = new List<WorkspaceCards.ClassBoardLine>();
         var miss = Store.PeekMissingBoard();
@@ -4421,7 +4444,9 @@ public partial class MainWindow : Window
             missing.Add(new WorkspaceCards.ClassBoardLine
             {
                 ClassKey = cls, Text = (m.Subject ?? "").Trim() + "：" + (m.Students ?? "").Trim(),
-                Tip = "缺交名单 · " + (m.Subject ?? "").Trim(), HasSnapshot = true
+                Tip = "缺交名单 · " + (m.Subject ?? "").Trim(), HasSnapshot = true,
+                TitleColor = m.SubjectStyle?.Color ?? "",
+                BodyColor = m.ContentStyle?.Color ?? ""
             });
 
         var duty = new List<WorkspaceCards.ClassBoardLine>();
@@ -4433,7 +4458,9 @@ public partial class MainWindow : Window
             {
                 ClassKey = cls,
                 Text = (d.Duty ?? "").Trim() + (string.IsNullOrWhiteSpace(d.Names) ? "" : " · " + d.Names),
-                Tip = d.DayText(), HasSnapshot = true
+                Tip = d.DayText(), HasSnapshot = true,
+                // 值日条目本身没有逐条样式，只有整张便签的标题色；正文色留空 = 跟随主题
+                TitleColor = dutyBoard.TitleStyle?.Color ?? ""
             });
 
         List<Notification> notices;
@@ -4472,6 +4499,7 @@ public partial class MainWindow : Window
             DutyRows = duty,
             DutyMeta = day + " " + duty.Count + " 条",
             NoticeRows = noticeRows,
+            NoticeColors = WorkspaceCards.NoticeColorMap(notices, 3),
             NoticeMeta = notices.Count + " 条",
             LedgerText = ledger,
             Modules = WorkspaceModuleKeys.NormalizeClassroom(st.ClassroomWorkspaceModules),

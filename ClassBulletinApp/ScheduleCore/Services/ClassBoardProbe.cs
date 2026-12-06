@@ -11,6 +11,13 @@ namespace ScheduleCore.Services;
 /// 绝不读本机的 homework.json / duty.json —— 那三份文件是按「本机当前配置班级」存的一份，
 /// 拿它当任教班现场，等于把别班的内容显示成你的。</para>
 /// </summary>
+/// <summary>一条便签的标题色 / 正文色（#RRGGBB，空 = 跟随主题）。纯字符串，核心层不碰 WPF。</summary>
+public sealed class NoteStyleColor
+{
+    public string Title { get; init; } = "";
+    public string Body { get; init; } = "";
+}
+
 public sealed class ClassBoardDigest
 {
     public string ClassKey { get; init; } = "";
@@ -35,6 +42,13 @@ public sealed class ClassBoardDigest
 
     /// <summary>今天的值日：「岗位 · 姓名」（「每天」的岗位也算今天）。</summary>
     public List<string> Duty { get; init; } = new();
+
+    /// <summary>与 <see cref="Homework"/> 一一对应的便签颜色（工作台卡片「跟随便签」用）。</summary>
+    public List<NoteStyleColor> HomeworkColors { get; init; } = new();
+    /// <summary>与 <see cref="Missing"/> 一一对应的便签颜色。</summary>
+    public List<NoteStyleColor> MissingColors { get; init; } = new();
+    /// <summary>与 <see cref="Duty"/> 一一对应的便签颜色。</summary>
+    public List<NoteStyleColor> DutyColors { get; init; } = new();
 }
 
 /// <summary>
@@ -129,24 +143,31 @@ public static class ClassBoardProbe
             return new ClassBoardDigest { ClassKey = ck, Problem = "教室机还没有上报现场" };
 
         var homework = new List<string>();
+        var homeworkColors = new List<NoteStyleColor>();
         foreach (var it in snap.For(BoardSyncConsts.EntityHomework))
         {
             string subject = Field(it, "subject");
             string content = Field(it, "content");
             if (subject.Length == 0 && content.Length == 0) continue;
             homework.Add(subject.Length == 0 ? content : subject + " · " + content);
+            homeworkColors.Add(new NoteStyleColor
+            { Title = StyleColor(it, "subject"), Body = StyleColor(it, "content") });
         }
 
         var missing = new List<string>();
+        var missingColors = new List<NoteStyleColor>();
         foreach (var it in snap.For(BoardSyncConsts.EntityMissing))
         {
             string subject = Field(it, "subject");
             string students = Field(it, "students");
             if (subject.Length == 0 && students.Length == 0) continue;
             missing.Add(subject.Length == 0 ? students : subject + " · " + students);
+            missingColors.Add(new NoteStyleColor
+            { Title = StyleColor(it, "subject"), Body = StyleColor(it, "students") });
         }
 
         var duty = new List<string>();
+        var dutyColors = new List<NoteStyleColor>();
         foreach (var it in snap.For(BoardSyncConsts.EntityDuty))
         {
             if (!WorkspaceCards.IsTodayDuty(Field(it, "day"), date)) continue;
@@ -155,6 +176,8 @@ public static class ClassBoardProbe
             if (what.Length == 0 && names.Length == 0) continue;
             duty.Add(names.Length == 0 ? (what.Length == 0 ? "值日" : what)
                                        : what.Length == 0 ? names : what + " · " + names);
+            dutyColors.Add(new NoteStyleColor
+            { Title = StyleColor(it, "duty"), Body = StyleColor(it, "names") });
         }
 
         return new ClassBoardDigest
@@ -165,10 +188,17 @@ public static class ClassBoardProbe
             DeviceName = (snap.DeviceName ?? "").Trim(),
             Homework = homework,
             Missing = missing,
-            Duty = duty
+            Duty = duty,
+            HomeworkColors = homeworkColors,
+            MissingColors = missingColors,
+            DutyColors = dutyColors
         };
     }
 
     static string Field(BoardSnapshotItem? it, string key)
         => it?.Fields != null && it.Fields.TryGetValue(key, out var v) ? (v ?? "").Trim() : "";
+
+    /// <summary>便签某个字段的颜色；没设色 / 老快照没有 Styles 都返回空串（= 跟随主题）。</summary>
+    static string StyleColor(BoardSnapshotItem it, string key)
+        => it.Styles != null && it.Styles.TryGetValue(key, out var s) ? (s?.Color ?? "").Trim() : "";
 }

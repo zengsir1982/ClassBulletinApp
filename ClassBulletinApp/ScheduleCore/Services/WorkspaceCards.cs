@@ -46,6 +46,15 @@ public static class WorkspaceCards
         /// <summary>给 ToolTip 用：没有详情时返回 null，WPF 就不会弹空框。</summary>
         public string? TipOrNull => string.IsNullOrWhiteSpace(Tip) ? null : Tip;
 
+        /// <summary>
+        /// 来自原便签「标题 / 科目名」的颜色（#RRGGBB），空 = 便签跟随主题。
+        /// <para>★ 只有卡片设置了「跟随便签」才会用；工作台默认外观完全不受这两项影响。</para>
+        /// </summary>
+        public string TitleColor { get; init; } = "";
+
+        /// <summary>来自原便签「内容 / 名单」的颜色（#RRGGBB），空 = 便签跟随主题。</summary>
+        public string BodyColor { get; init; } = "";
+
         /// <summary>班名（给「教室机当前内容」按钮当目标用；占位行是空串）。</summary>
         public bool HasClass => !string.IsNullOrWhiteSpace(ClassKey);
     }
@@ -111,7 +120,11 @@ public static class WorkspaceCards
                 ClassKey = d.ClassKey,
                 Text = d.ClassKey + " · " + when + " · " + hw + " · " + ms,
                 Tip = BuildClassWorkTip(d, mine),
-                HasSnapshot = true
+                HasSnapshot = true,
+                // 一张卡一行汇总了多个班的多条便签：取第一条便签的颜色作代表，
+                // 为空就是那条便签本身跟随主题，这里也跟随主题。
+                TitleColor = d.HomeworkColors.FirstOrDefault()?.Title ?? "",
+                BodyColor = d.HomeworkColors.FirstOrDefault()?.Body ?? ""
             });
         }
 
@@ -148,7 +161,9 @@ public static class WorkspaceCards
                 Tip = d.ClassKey + "\n今日值日：" + string.Join("；", d.Duty)
                       + "\n现场：" + (string.IsNullOrWhiteSpace(d.DeviceName) ? "教室机" : d.DeviceName)
                       + " " + d.SnapshotAt.ToString("HH:mm") + " 上报",
-                HasSnapshot = true
+                HasSnapshot = true,
+                TitleColor = d.DutyColors.FirstOrDefault()?.Title ?? "",
+                BodyColor = d.DutyColors.FirstOrDefault()?.Body ?? ""
             });
         }
         if (max > 0 && rows.Count > max) rows = rows.Take(max).ToList();
@@ -368,6 +383,33 @@ public static class WorkspaceCards
             })
             .ToList();
         return max > 0 && rows.Count > max ? rows.Take(max).ToList() : rows;
+    }
+
+    /// <summary>
+    /// 通知公告那几行各自的便签颜色，键就是 <see cref="NoticeRows"/> 生成出来的那一行文字。
+    /// <para>★ 工作台的行是纯字符串，不想为了配色把整套行模型都换掉；用同一份文字做键即可一一对应。</para>
+    /// </summary>
+    public static Dictionary<string, NoteStyleColor> NoticeColorMap(IEnumerable<Notification>? list, int max = 3)
+    {
+        var map = new Dictionary<string, NoteStyleColor>(StringComparer.Ordinal);
+        var rows = (list ?? Enumerable.Empty<Notification>())
+            .Where(x => x != null && x.IsLive)
+            .OrderByDescending(x => x.Pinned)
+            .ThenByDescending(x => x.CreatedAt)
+            .ToList();
+        if (max > 0 && rows.Count > max) rows = rows.Take(max).ToList();
+        foreach (var n in rows)
+        {
+            string t = (n.Title ?? "").Trim();
+            if (t.Length == 0) t = "（无标题）";
+            string row = (n.Pinned ? "置顶 · " : "") + t + " · " + n.CreatedAt.ToString("MM-dd");
+            map[row] = new NoteStyleColor
+            {
+                Title = (n.TitleStyle?.Color ?? "").Trim(),
+                Body = (n.ContentStyle?.Color ?? "").Trim()
+            };
+        }
+        return map;
     }
 
     /// <summary>台账摘要：今天发出多少条、收到多少条（撤回的不算已发）。</summary>

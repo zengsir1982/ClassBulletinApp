@@ -443,7 +443,7 @@ public class BoardSyncWindow : Window
                          + $"　│　台账默认显示 {keepText}记录（未处理的永远显示；保留期在「信息管理 → ③ 同步设置」里改）";
         _snapshotBar.Text = BoardSyncService.IsClassroomMachine
             ? "本机是教室机：作业 / 缺交 / 本班通知变化后会自动发布内容快照，教师机才能选到目标条目。"
-            : "教师机：点「👀 教室机当前内容」查看教室机发布的内容快照；没快照时发布信息只能选「新增」。";
+            : "教师机：点「👀 教室机当前内容」查看教室机发布的内容快照；没快照时发布信息只能选「另加一条」。";
 
         bool can = UserSession.CanPublishInfo;
         _send.IsEnabled = can;
@@ -796,7 +796,10 @@ public class BoardSyncWindow : Window
             foreach (var r in _records)
             {
                 string dec = string.IsNullOrWhiteSpace(r.Decision)
-                    ? "" : " · " + BoardSyncConsts.DecisionName(r.Decision);
+                    ? ""
+                    : " · " + (r.Order.IsWeeklyDuty
+                        ? BoardSyncConsts.WeeklyDecisionShort(r.Decision, r.Order.DutyCellPatch)
+                        : BoardSyncConsts.DecisionShort(r.Decision));
                 _list.Items.Add($"[{r.Status}] {r.Order.CreatedAt:MM-dd HH:mm}  " +
                                 $"{BoardSyncConsts.EntityName(r.Order.Entity)} · {r.Order.Summary}{dec}");
             }
@@ -874,13 +877,18 @@ public class BoardSyncWindow : Window
             var stParts = new List<string> { r.Status };
             if (!string.IsNullOrWhiteSpace(r.Decision))
                 stParts.Add((r.DecisionBy == "教室机自动增加" ? "自动处理 " : "裁决 ") +
-                            BoardSyncConsts.DecisionName(r.Decision));
+                            (o.IsWeeklyDuty
+                                ? BoardSyncConsts.WeeklyDecisionShort(r.Decision, o.DutyCellPatch)
+                                : BoardSyncConsts.DecisionShort(r.Decision)));
             if (!string.IsNullOrWhiteSpace(r.ReceiptTime))
                 stParts.Add("处理 " + r.ReceiptTime);
             _detailPanel.Children.Add(Line(string.Join("　·　", stParts), 11, Muted));
         }
         if (o.AutoApply)
-            _detailPanel.Children.Add(Line("⚡ 发送方指定「直接增加」，教室机收到后自动新增一条。", 11, Amber));
+            _detailPanel.Children.Add(Line(
+                o.IsWeeklyDuty && o.DutyCellPatch
+                    ? "⚡ 发送方指定「直接写入」，教室机收到后按格子写进值日表（留空的格子不动）。"
+                    : "⚡ 发送方指定「直接增加」，教室机收到后自动新增一条。", 11, Amber));
 
         // 全屏 / 语音：折叠进一个「🔊 提醒详情」，点开再看，避免一屏都是提醒说明
         bool hasFull = o.ForceBreakReminder;
@@ -961,9 +969,12 @@ public class BoardSyncWindow : Window
             }
             foreach (var d in BoardSyncConsts.DecisionsFor(o.Op))
             {
-                string label = (o.IsWeeklyDuty ? BoardSyncConsts.WeeklyDecisionName(d)
-                                               : BoardSyncConsts.DecisionName(d)) +
-                               (d == BoardSyncConsts.DecAppend ? "（推荐）" : "");
+                string label = o.IsWeeklyDuty
+                    ? BoardSyncConsts.WeeklyDecisionName(d, o.DutyCellPatch)
+                    : BoardSyncConsts.DecisionName(d);
+                // 推荐项用 ★ 标在前头而不是在末尾加「（推荐）」：按钮更短，也更容易一眼扫到。
+                bool rec = d == BoardSyncConsts.DecAppend;
+                if (rec) label = BoardSyncConsts.RecommendedMark + label;
                 // 整周「替换」的对象是整张表，没有单一目标条目 —— 不要去弹「现场指定目标」。
                 bool needTarget = !o.IsWeeklyDuty &&
                                   d is BoardSyncConsts.DecReplace or BoardSyncConsts.DecDelete;
@@ -972,7 +983,10 @@ public class BoardSyncWindow : Window
                     Content = label + (needTarget ? "…" : ""), Tag = d,
                     Padding = new Thickness(14, 8, 14, 8),
                     Margin = new Thickness(0, 0, 10, 0), FontSize = 14,
-                    Background = d == BoardSyncConsts.DecAppend
+                    ToolTip = o.IsWeeklyDuty
+                        ? BoardSyncConsts.WeeklyDecisionTip(d, o.DutyCellPatch)
+                        : BoardSyncConsts.DecisionTip(d),
+                    Background = rec
                         ? new SolidColorBrush(Color.FromRgb(0xE8, 0xF1, 0xFF)) : Brushes.White
                 };
                 string decision = d;
@@ -990,6 +1004,27 @@ public class BoardSyncWindow : Window
                 };
                 _decisionBar.Children.Add(btn);
             }
+
+            // 稍后处理：不是裁决 —— 不写回执、不改内容，消息仍留在待办里。
+            // 用分隔线 + 次级样式跟上面三颗裁决键拉开层级：它跟「忽略」完全两回事
+            // （忽略是终态，会给教师机回执说这条作废）。
+            _decisionBar.Children.Add(new Wpf.Border
+            {
+                Width = 1, Height = 26, Margin = new Thickness(2, 0, 14, 0),
+                Background = new SolidColorBrush(Color.FromRgb(0xD6, 0xDE, 0xE9)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var later = new Wpf.Button
+            {
+                Content = "稍后处理（不做裁决，消息留着）",
+                Padding = new Thickness(14, 8, 14, 8), Margin = new Thickness(0, 0, 10, 0),
+                FontSize = 14,
+                ToolTip = "不是忽略：不写裁决、不发回执、不改内容，消息仍留在待办里；核实完随时回来裁决。"
+            };
+            later.SetResourceReference(FrameworkElement.StyleProperty, "AppSoftButton");
+            string laterId = r.MsgId;
+            later.Click += (_, _) => DeferNow(laterId);
+            _decisionBar.Children.Add(later);
         }
         else if (r.Direction == BoardSyncConsts.DirOut && !r.IsTerminal && !o.IsRevoke)
         {
@@ -1022,12 +1057,26 @@ public class BoardSyncWindow : Window
         {
             MessageBox.Show(
                 $"教室里「{BoardSyncConsts.EntityName(o.Entity)}」目前没有任何条目，没法{verb}。\n\n" +
-                "如果教师机本来就是要新加一条，请改选「增加（两条都留）」。",
+                $"如果教师机本来就是要新加一条，请改选「{BoardSyncConsts.DecisionName(BoardSyncConsts.DecAppend)}」。",
                 "无法" + verb, MessageBoxButton.OK, MessageBoxImage.Information);
             return null;
         }
         var w = new BoardTargetPickWindow(o, decision, local) { Owner = this };
         return w.ShowDialog() == true ? w.Result : null;
+    }
+
+    /// <summary>
+    /// 稍后处理：非终态延期 —— 不写裁决、不发回执、不改本机内容，
+    /// 只记 LastPromptAt 做 30 分钟防抖，消息仍留在待办里，核实完随时回来裁决。
+    /// </summary>
+    async void DeferNow(string msgId)
+    {
+        _status.Text = "正在记录，稍后处理…";
+        bool ok = await Task.Run(() => BoardSyncService.DeferPrompt(msgId, "消息台账"));
+        _status.Text = ok
+            ? "已稍后处理：没做裁决，内容未改动、也没通知教师机；这条仍是待处理，核实完随时回来裁决。"
+            : "这条已经不能再延期（可能已终结）。";
+        Refresh();
     }
 
     async void ApplyDecision(string msgId, string decision,

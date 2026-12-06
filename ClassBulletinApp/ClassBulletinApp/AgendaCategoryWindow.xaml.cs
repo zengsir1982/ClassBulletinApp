@@ -5,6 +5,9 @@ using System.Windows;
 using System.Windows.Controls;
 using ScheduleCore.Models;
 using ScheduleCore.Services;
+// 本文件同时看得见 WPF / WinForms / System.Drawing，拖放相关的同名类型必须明确指到 WPF 那一套
+using DragDropEffects = System.Windows.DragDropEffects;
+using DataFormats = System.Windows.DataFormats;
 
 namespace ClassBulletinApp;
 
@@ -67,6 +70,21 @@ public partial class AgendaCategoryWindow : Window
             if (idx >= 0) CategoryList.SelectedIndex = idx;
         }
         if (CategoryList.SelectedIndex < 0) CategoryList.SelectedIndex = 0;
+    }
+
+    /// <summary>
+    /// 只把内存里的 _board 重画到列表，不再从磁盘读一遍。
+    /// ★ 拖拽排序后必须走这里：诊断模式禁止写盘，Reload 会把刚挪好的顺序读回旧值。
+    /// </summary>
+    private void BindRows(string? selectKey)
+    {
+        var rows = _board.Categories.OrderBy(c => c.Sort)
+            .Select(c => new CategoryRow { Source = c }).ToList();
+        rows.Add(new CategoryRow());
+        CategoryList.ItemsSource = rows;
+        int idx = selectKey == null ? -1
+            : rows.FindIndex(r => r.Source != null && r.Source.Key == selectKey);
+        CategoryList.SelectedIndex = idx >= 0 ? idx : 0;
     }
 
     private CategoryRow? Current => CategoryList.SelectedItem as CategoryRow;
@@ -156,6 +174,135 @@ public partial class AgendaCategoryWindow : Window
         Reload();
         TxtHint.Text = "已删除分类" + (moved > 0 ? "，" + moved + " 条日程已迁到「其他」。" : "。");
     }
+
+    // ---------------- 拖拽排序 ----------------
+
+    private System.Windows.Point _dragStart;
+    private string? _dragKey;
+    private bool _dragging;
+    private int _dropIndex = -1;
+
+    private void CategoryList_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        _dragKey = null;
+        _dropIndex = -1;
+        if (e.ChangedButton != System.Windows.Input.MouseButton.Left) return;
+        if (CategoryList.SelectedItem is not CategoryRow row || row.IsAdd) return;
+        _dragStart = e.GetPosition(CategoryList);
+        _dragKey = row.Source!.Key;
+    }
+
+    private void CategoryList_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_dragKey == null || _dragging) return;
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) { _dragKey = null; return; }
+        System.Windows.Point at = e.GetPosition(CategoryList);
+        if (Math.Abs(at.X - _dragStart.X) < 5 && Math.Abs(at.Y - _dragStart.Y) < 5) return;
+
+        _dragging = true;
+        string key = _dragKey;
+        try { DragDrop.DoDragDrop(CategoryList, key, DragDropEffects.Move); }
+        finally
+        {
+            _dragging = false;
+            _dragKey = null;
+            _dropIndex = -1;
+            DropLine.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void CategoryList_DragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        e.Effects = DragDropEffects.None;
+        e.Handled = true;
+        if (_dragKey == null || !e.Data.GetDataPresent(DataFormats.StringFormat)) return;
+
+        string key = (string)e.Data.GetData(DataFormats.StringFormat);
+        var cats = _board.Categories.OrderBy(c => c.Sort).ToList();
+        int from = cats.FindIndex(c => c.Key == key);
+        if (from < 0) return;
+        int builtin = cats.Count(c => c.BuiltIn);
+        int target = TargetIndexAt(e.GetPosition(CategoryList).Y);
+        if (target < 0) return;
+
+        // 内置四类与自定义分类各自成组：组内可排，不能把自定义拖到内置前面
+        if (cats[from].BuiltIn ? target >= builtin : target < builtin) return;
+
+        _dropIndex = target;
+        e.Effects = DragDropEffects.Move;
+        if (CategoryList.ItemContainerGenerator.ContainerFromIndex(Math.Min(target, CategoryList.Items.Count - 1))
+            is ListBoxItem item)
+        {
+            Rect r = item.TransformToVisual(CategoryList).TransformBounds(
+                new Rect(0, 0, item.ActualWidth, item.ActualHeight));
+            DropLine.Margin = new Thickness(6, Math.Max(0, r.Top - 1), 6, 0);
+            DropLine.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void CategoryList_Drop(object sender, System.Windows.DragEventArgs e)
+    {
+        DropLine.Visibility = Visibility.Collapsed;
+        if (e.Effects != DragDropEffects.Move || !e.Data.GetDataPresent(DataFormats.StringFormat)) return;
+        string key = (string)e.Data.GetData(DataFormats.StringFormat);
+        if (_dropIndex >= 0) MoveCategory(key, _dropIndex);
+        _dropIndex = -1;
+    }
+
+    private int TargetIndexAt(double y)
+    {
+        for (int i = 0; i < CategoryList.Items.Count; i++)
+        {
+            if (CategoryList.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem item) continue;
+            Rect r = item.TransformToVisual(CategoryList).TransformBounds(
+                new Rect(0, 0, item.ActualWidth, item.ActualHeight));
+            if (y < r.Top + r.Height / 2) return i;
+        }
+        return CategoryList.Items.Count - 1;   // 末尾新增入口之前
+    }
+
+    private void CategoryList_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.Alt) return;
+        if (e.Key != System.Windows.Input.Key.Up && e.Key != System.Windows.Input.Key.Down) return;
+        if (CategoryList.SelectedItem is not CategoryRow row || row.IsAdd) return;
+        var cats = _board.Categories.OrderBy(c => c.Sort).ToList();
+        int i = cats.FindIndex(c => c.Key == row.Source!.Key);
+        int to = i + (e.Key == System.Windows.Input.Key.Up ? -1 : 1);
+        if (MoveCategory(cats[i].Key, to)) e.Handled = true;
+    }
+
+    /// <summary>唯一改顺序的入口：拖拽落下、Alt+↑↓、诊断都走这里。</summary>
+    private bool MoveCategory(string key, int targetIndex)
+    {
+        var cats = _board.Categories.OrderBy(c => c.Sort).ToList();
+        int from = cats.FindIndex(c => c.Key == key);
+        if (from < 0) return false;
+        int builtin = cats.Count(c => c.BuiltIn);
+        int to = Math.Clamp(targetIndex, 0, cats.Count - 1);
+        // 组内排序：内置不能掉进自定义区，自定义也不能挤进内置区
+        if (cats[from].BuiltIn ? to >= builtin : to < builtin) return false;
+
+        var moving = cats[from];
+        cats.RemoveAt(from);
+        cats.Insert(Math.Clamp(to, 0, cats.Count), moving);
+        for (int i = 0; i < cats.Count; i++) cats[i].Sort = i * 10;
+        Store.SavePersonalAgenda(_board);
+        BindRows(moving.Key);
+        TxtHint.Text = "已调整分类顺序。";
+        return true;
+    }
+
+    /// <summary>诊断用：按当前可见顺序挪一格。</summary>
+    internal bool DiagMoveCategory(string key, int delta)
+    {
+        var cats = _board.Categories.OrderBy(c => c.Sort).ToList();
+        int i = cats.FindIndex(c => c.Key == key);
+        return i >= 0 && MoveCategory(key, i + delta);
+    }
+    /// <summary>诊断用：当前保存顺序。</summary>
+    internal string DiagCategoryOrder
+        => string.Join(",", _board.Categories.OrderBy(c => c.Sort).Select(c => c.Key));
 
     private void BtnClose_Click(object sender, RoutedEventArgs e)
     {
