@@ -31,36 +31,71 @@
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="230"/>
-                <ColumnDefinition Width="*"/>
+                <ColumnDefinition x:Name="ColFolderPane" Width="230" MinWidth="150" MaxWidth="520"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*" MinWidth="360"/>
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,10,0">
+                    BorderThickness="1" CornerRadius="8" Padding="10" Margin="0">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="False">
-                        <TextBlock Text="目录（右键可管理）" FontSize="11.5"
+                    <!-- ★ 先摆右边三个按钮、再摆标题：DockPanel 是按顺序分地的，标题先占就轮到按钮被裁。
+                         标题只留「目录」两个字，长提示挪进 ToolTip —— 默认 230 宽时三个按钮才放得下。 -->
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                            <Button Content="管理" Click="BtnManageTop_Click" Padding="5,1" FontSize="10.5"
+                                    MinWidth="0"
+                                    ToolTip="集中管理顶层目录：排序 / 改名 / 切换「本层可放资料」/ 删除 / 合并两个顶层目录"/>
+                            <Button Content="核对" Click="BtnRefreshFolders_Click" Padding="5,1" FontSize="10.5"
+                                    MinWidth="0" Margin="4,0,0,0"
+                                    ToolTip="和硬盘上的文件夹对一遍：新建的、删掉的、多出来的文件都会列出来，勾哪条改哪条"/>
+                            <Button Content="展开" Click="BtnExpandAll_Click" Padding="5,1" FontSize="10.5"
+                                    MinWidth="0" Margin="4,0,0,0" ToolTip="一键展开所有子目录"/>
+                            <Button Content="折叠" Click="BtnCollapseAll_Click" Padding="5,1" FontSize="10.5"
+                                    MinWidth="0" Margin="4,0,0,0" ToolTip="一键折叠所有子目录"/>
+                        </StackPanel>
+                        <TextBlock Text="目录" FontSize="11.5"
                                    Foreground="{DynamicResource MutedBrush}"
                                    DockPanel.Dock="Left" VerticalAlignment="Center"
+                                   Margin="0,0,6,0"
                                    TextTrimming="CharacterEllipsis"
-                                   ToolTip="右键：新建子目录 / 新建同级目录 / 改名 / 删除 / 移动到；拖到一个目录上成为它的子目录，拖到上下边缘调整同级顺序"/>
-                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                            <Button Content="展开" Click="BtnExpandAll_Click" Padding="6,2" FontSize="11"
-                                    ToolTip="一键展开所有子目录"/>
-                            <Button Content="折叠" Click="BtnCollapseAll_Click" Padding="6,2" FontSize="11"
-                                    Margin="4,0,0,0" ToolTip="一键折叠所有子目录"/>
-                        </StackPanel>
+                                   ToolTip="右键：在资源管理器中打开 / 新建子目录 / 新建同级目录 / 改名 / 删除 / 移动到 / 本层可放资料；拖到一个目录上成为它的子目录，拖到上下边缘调整同级顺序&#x0a;Ctrl 点可多选、Shift 点选一段：多选后可一次移动或删除（空目录连空子目录一起删）&#x0a;默认第 1–2 层只装子目录，第 3 层起才能直接放资料；任意一层都可以右键勾选「本层可放资料」"/>
                     </DockPanel>
                     <TreeView x:Name="FolderTree" Grid.Row="1" SelectedItemChanged="FolderTree_SelectedItemChanged"
                               BorderThickness="0" Background="Transparent"/>
+                    <!-- 打开窗口时静默核过一次：有差异只在这里提示，不弹框 -->
+                    <Border x:Name="PanFolderDiff" Grid.Row="2" Visibility="Collapsed" Margin="0,8,0,0"
+                            Background="{DynamicResource BarSurfaceBrush}" CornerRadius="6" Padding="7,6">
+                        <StackPanel>
+                            <TextBlock x:Name="TxtFolderDiff" FontSize="11.5" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource BodyBrush}"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                <Button Content="查看差异…" Click="BtnRefreshFolders_Click" Padding="8,2" FontSize="11"
+                                        ToolTip="列出差异，勾选后应用"/>
+                                <Button x:Name="BtnCollectFiles" Content="一键收编" Click="BtnCollectFiles_Click"
+                                        Padding="8,2" FontSize="11" Margin="6,0,0,0" Visibility="Collapsed"
+                                        ToolTip="把硬盘上多出来的文件按原文件名导入资料库"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Border>
 
-            <Grid Grid.Column="1">
+            <!-- 拖动分隔条调整目录列表框宽度（宽度记在本机设置里，下次打开还是这个宽度） -->
+            <Border Grid.Column="1" Width="1" Margin="0,6" VerticalAlignment="Stretch" HorizontalAlignment="Center"
+                    Background="{DynamicResource LineBrush}"/>
+            <GridSplitter x:Name="FolderSplitter" Grid.Column="1" Width="11" HorizontalAlignment="Center"
+                          VerticalAlignment="Stretch" Background="Transparent" Cursor="SizeWE" ShowsPreview="False"
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                          DragCompleted="FolderSplitter_DragCompleted"
+                          ToolTip="左右拖动可调整左边目录框的宽度"/>
+
+            <Grid Grid.Column="2">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -184,6 +219,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0">
                     <Grid.ColumnDefinitions>
@@ -200,7 +236,7 @@
                                     ToolTip="从已有目录里挑一个，也可以直接写新目录"/>
                             <TextBox x:Name="TxtFolderKey" FontSize="13" Padding="6" IsReadOnly="True"
                                      Background="{DynamicResource SurfaceBrush}"
-                                     ToolTip="格式：学科|年级|学期|单元（单元可省略）。点左侧目录树或「浏览…」自动填入" Text="数学|九年级|上学期|第一单元"/>
+                                     ToolTip="第一层就是一个「顶层目录」（教学资料 / 班主任工作 / 综合资料…），往下一层才算分组。&#x0a;哪一层能直接放资料，右键那个目录勾「本层可放资料」；默认第 3 层起可放。" Text=""/>
                         </DockPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="8,0,0,0">
@@ -213,13 +249,26 @@
                         <Button Content="＋ 导入文件…" Click="BtnImport_Click" Padding="14,6" FontSize="13"/>
                         <Button Content="＋ 导入文件夹…" Click="BtnImportFolder_Click" Padding="14,6" FontSize="13"
                                 Margin="8,0,0,0"
-                                ToolTip="选一个文件夹，里面的文件连同子文件夹一起导入"/>
+                                ToolTip="把整个文件夹（含所有子文件夹、空文件夹）搬进来。&#x0a;没选目录 = 用这个文件夹名新建一个顶层目录；选了目录 = 放在它下面。&#x0a;文件夹里哪一层有文件，就自动为那一层打开「本层可放资料」"/>
                     </StackPanel>
                 </Grid>
-                <DockPanel Grid.Row="1" Margin="0,9,0,0" LastChildFill="False">
+                <!-- 目标目录设成「只放子目录」时的提示：按钮在文字左边，就地一键打开，不用回右键菜单找 -->
+                <DockPanel x:Name="PanFolderWarn" Grid.Row="1" Margin="0,8,0,0" Visibility="Collapsed"
+                           LastChildFill="True">
+                    <Button Content="本层可放资料" Click="BtnAllowHere_Click" Padding="9,2" FontSize="11"
+                            DockPanel.Dock="Left" Margin="0,0,8,0" VerticalAlignment="Center"
+                            ToolTip="给这个目录打开「本层可放资料」，之后它就能直接装文件了"/>
+                    <TextBlock x:Name="TxtFolderWarn" FontSize="11.5" TextWrapping="Wrap"
+                               VerticalAlignment="Center" Foreground="{DynamicResource DangerBrush}"/>
+                </DockPanel>
+                <DockPanel Grid.Row="2" Margin="0,9,0,0" LastChildFill="False">
                     <TextBlock Text="备份说明：" FontSize="12" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left"/>
-                    <TextBlock Text="「删除文件」删掉本机副本并移出索引；「移出索引」只动索引、文件还在。" FontSize="12"
-                               Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left"/>
+                    <TextBlock Text="「删除文件」删掉本机副本并移出索引；「移出索引」只动索引、文件还在。"
+                               FontSize="12" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left"/>
+                    <!-- 目录顺序和「本层可放资料」规则都存在 library.json 里，只拷 resources 会全丢 -->
+                    <TextBlock Text=" 备份请连 library.json 一起拷。" FontSize="12"
+                               Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Left"
+                               ToolTip="目录顺序、以及每个目录「本层可放资料」的规则都存在 library.json 里；只拷 resources 文件夹，目录内容全在但顺序和规则会丢"/>
                 </DockPanel>
             </Grid>
         </Border>

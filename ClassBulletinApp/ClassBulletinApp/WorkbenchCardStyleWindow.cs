@@ -57,6 +57,15 @@ public sealed class WorkbenchCardStyleWindow : Window
         ("深蓝灰", "#2B3440")
     };
 
+    /// <summary>「跟随便签」只对这几张卡有意义：它们的每一行都来自一条带颜色的便签。</summary>
+    private static readonly HashSet<string> NoteInheritKeys = new(StringComparer.Ordinal)
+    {
+        WorkspaceModuleKeys.Notice,
+        WorkspaceModuleKeys.ClassroomHomework,
+        WorkspaceModuleKeys.ClassroomMissing,
+        WorkspaceModuleKeys.Duty
+    };
+
     private readonly bool _classroom;
     private readonly WorkbenchTextStyle _global = new();
     private readonly Dictionary<string, WorkbenchCardStyle> _cards = new(StringComparer.Ordinal);
@@ -68,6 +77,7 @@ public sealed class WorkbenchCardStyleWindow : Window
     private readonly Slider _slider = new();
     private readonly TextBlock _sizeText = new();
     private readonly TextBlock _sizeHint = new();
+    private readonly TextBlock _inkNoteHint = new();
     private readonly CheckBox _chkBold = new();
     private readonly Border _previewCard = new();
     private readonly TextBlock _pvTitle = new();
@@ -272,10 +282,19 @@ public sealed class WorkbenchCardStyleWindow : Window
         var inkOptions = EditorStyleOptions.Colors()
             .Select(c => (Name: c.Name, Hex: c.Value))
             .ToList();
-        panel.Children.Add(BuildSwatchRow("文字颜色", inkOptions, OnInkPicked, out _inkPicker));
+        // 「跟随便签」只在文字颜色这一排给（卡片底色没有"跟随"的概念）
+        panel.Children.Add(BuildSwatchRow("文字颜色", inkOptions, OnInkPicked, out _inkPicker, allowNote: true));
+
+        _inkNoteHint.Text = "";
+        _inkNoteHint.FontSize = 11.5;
+        _inkNoteHint.Foreground = TryBrush("HintBrush", Brushes.Gray);
+        _inkNoteHint.TextWrapping = TextWrapping.Wrap;
+        _inkNoteHint.Margin = new Thickness(64, -4, 0, 10);
+        _inkNoteHint.Visibility = Visibility.Collapsed;
+        panel.Children.Add(_inkNoteHint);
 
         var bgOptions = BackgroundPresets.ToList();
-        panel.Children.Add(BuildSwatchRow("卡片底色", bgOptions, OnBackgroundPicked, out _bgPicker));
+        panel.Children.Add(BuildSwatchRow("卡片底色", bgOptions, OnBackgroundPicked, out _bgPicker, allowNote: false));
 
         // 预览：拿「作业公示」举例，标题 + 条数 + 三行正文，颜色和字号所见即所得
         _previewCard.BorderBrush = TryBrush("LineBrush", Brushes.LightGray);
@@ -324,9 +343,11 @@ public sealed class WorkbenchCardStyleWindow : Window
         };
     }
 
-    /// <summary>一行色块：预设色 + 「更多颜色…」（系统取色器）+ 「跟随主题」。</summary>
+    /// <summary>一行色块：预设色 + 「更多颜色…」（系统取色器）+ 「跟随主题」。
+    /// <para><paramref name="allowNote"/> = true 的行额外给一个写着「跟随便签」的按钮式色块 ——
+    /// 老实现把它做成一个没有任何文字的黑色方块，只有 ToolTip 说明，用户根本找不到这个功能。</para></summary>
     private UIElement BuildSwatchRow(string label, IReadOnlyList<(string Name, string Hex)> options,
-        Action<string> onPick, out SwatchPicker picker)
+        Action<string> onPick, out SwatchPicker picker, bool allowNote = false)
     {
         var row = new DockPanel { Margin = new Thickness(0, 0, 0, 10), LastChildFill = true };
         var title = new TextBlock
@@ -337,7 +358,7 @@ public sealed class WorkbenchCardStyleWindow : Window
         DockPanel.SetDock(title, Dock.Left);
         row.Children.Add(title);
 
-        picker = new SwatchPicker(options, onPick);
+        picker = new SwatchPicker(options, onPick, allowNote);
         row.Children.Add(picker);
         return row;
     }
@@ -347,9 +368,14 @@ public sealed class WorkbenchCardStyleWindow : Window
     {
         private readonly List<(Border Box, string Value)> _boxes = new();
         private readonly Action<string> _onPick;
+        private Border? _noteChip;
+        private TextBlock? _noteChipText;
         private string _value = "";
 
-        public SwatchPicker(IReadOnlyList<(string Name, string Hex)> options, Action<string> onPick)
+        private static readonly SolidColorBrush Accent = new(Color.FromRgb(0x1E, 0x4F, 0xA3));
+
+        public SwatchPicker(IReadOnlyList<(string Name, string Hex)> options, Action<string> onPick,
+            bool allowNote)
         {
             _onPick = onPick;
             foreach (var opt in options)
@@ -372,19 +398,34 @@ public sealed class WorkbenchCardStyleWindow : Window
                 Children.Add(box);
             }
 
-            // 「跟随便签」：不是一种颜色，而是一个取色来源，和固定色块并排放最直观
-            var inherit = new Border
+            if (allowNote)
             {
-                Width = 22, Height = 22, CornerRadius = new CornerRadius(5),
-                Margin = new Thickness(0, 0, 6, 6), Cursor = System.Windows.Input.Cursors.Hand,
-                ToolTip = "跟随便签：逐行用原来便签的标题 / 科目 / 内容颜色（便签没设色就跟随主题）",
-                Background = Parse(""),
-                BorderBrush = TryBrushStatic("LineBrush", Brushes.LightGray),
-                BorderThickness = new Thickness(1)
-            };
-            inherit.MouseLeftButtonUp += (_, _) => Pick(InheritNoteColor);
-            _boxes.Add((inherit, InheritNoteColor));
-            Children.Add(inherit);
+                // 「跟随便签」不是一种颜色，而是一个取色来源。做成带文字的按钮式色块，
+                // 高度和普通色块对齐（22），一眼能看出这是一个开关而不是某个深色。
+                _noteChipText = new TextBlock
+                {
+                    Text = "↳ 跟随便签",
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x6D, 0x28, 0xD9))
+                };
+                _noteChip = new Border
+                {
+                    Height = 22,
+                    CornerRadius = new CornerRadius(5),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    Padding = new Thickness(7, 0, 7, 0),
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    ToolTip = "跟随便签：这一行用自己那条便签的标题 / 科目 / 内容颜色（便签没设颜色就跟主题）",
+                    Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF0, 0xFF)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0xC4, 0xB5, 0xFD)),
+                    BorderThickness = new Thickness(1),
+                    Child = _noteChipText
+                };
+                _noteChip.MouseLeftButtonUp += (_, _) => Pick(InheritNoteColor);
+                _boxes.Add((_noteChip, InheritNoteColor));
+                Children.Add(_noteChip);
+            }
 
             var more = new Button
             {
@@ -406,6 +447,15 @@ public sealed class WorkbenchCardStyleWindow : Window
             Children.Add(theme);
         }
 
+        /// <summary>这张卡是否支持「跟随便签」：只有每行内容本身带颜色的卡才有意义。</summary>
+        public void SetNoteAllowed(bool on)
+        {
+            if (_noteChip == null) return;
+            _noteChip.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        public bool NoteAllowed => _noteChip?.Visibility == Visibility.Visible;
+
         public void SetValue(string? hex)
         {
             _value = (hex ?? "").Trim();
@@ -413,9 +463,18 @@ public sealed class WorkbenchCardStyleWindow : Window
             {
                 bool on = string.Equals(value, _value, StringComparison.OrdinalIgnoreCase);
                 box.BorderThickness = new Thickness(on ? 2 : 1);
-                box.BorderBrush = on
-                    ? new SolidColorBrush(Color.FromRgb(0x1E, 0x4F, 0xA3))
-                    : TryBrushStatic("LineBrush", Brushes.LightGray);
+                box.BorderBrush = on ? Accent : TryBrushStatic("LineBrush", Brushes.LightGray);
+                // 「跟随便签」选中时整块变色，和普通色块只加描边区分开
+                if (box == _noteChip)
+                {
+                    box.Background = on
+                        ? new SolidColorBrush(Color.FromRgb(0x7C, 0x3A, 0xED))
+                        : new SolidColorBrush(Color.FromRgb(0xF3, 0xF0, 0xFF));
+                    if (_noteChipText != null)
+                        _noteChipText.Foreground = on
+                            ? Brushes.White
+                            : new SolidColorBrush(Color.FromRgb(0x6D, 0x28, 0xD9));
+                }
             }
         }
 
@@ -508,6 +567,13 @@ public sealed class WorkbenchCardStyleWindow : Window
         }
         finally { _sync = false; }
 
+        bool noteOk = !_current.IsGlobal && NoteInheritKeys.Contains(_current.Key);
+        _inkPicker?.SetNoteAllowed(noteOk);
+        _inkNoteHint.Text = _current.IsGlobal
+            ? "「跟随便签」只能逐卡设置：先在左边选一张卡，再来开这个选项。"
+            : "这张卡每行内容没有独立的便签颜色，「跟随便签」只在 通知公告 / 作业公示 / 缺交名单 / 今日值日 这四张卡上有效。";
+        _inkNoteHint.Visibility = noteOk ? Visibility.Collapsed : Visibility.Visible;
+
         _inkPicker?.SetValue(style is WorkbenchCardStyle card
                               && string.Equals(card.ColorMode, "note", StringComparison.OrdinalIgnoreCase)
                                   ? InheritNoteColor : style.Color);
@@ -598,6 +664,8 @@ public sealed class WorkbenchCardStyleWindow : Window
     {
         // r230：Target() 可能是「全部卡片（默认）」的 WorkbenchTextStyle，也可能是单卡；
         // 底色现在两支都有，统一按基类写。
+        // ★ 颜色那一排有「跟随便签」，底色这一排没有：万一串进来也绝不能把哨兵写进 Background。
+        if (string.Equals(hex, InheritNoteColor, StringComparison.Ordinal)) return;
         if (Target() is { } t) t.Background = hex ?? "";
         AfterEdit();
     }
@@ -716,6 +784,11 @@ public sealed class WorkbenchCardStyleWindow : Window
     internal WorkbenchCardStyle? DiagCard(string key) => _cards.TryGetValue(key, out var s) ? s : null;
     internal double DiagSliderValue => _slider.Value;
     internal int DiagCardItemCount => _items.Count(i => !i.IsGlobal);
+
+    /// <summary>「跟随便签」这一格在当前卡上是否可见（老实现是个没有文字的黑色方块，等同于不可见）。</summary>
+    internal bool DiagNoteChipVisible => _inkPicker?.NoteAllowed == true;
+    internal string DiagNoteChipLabel => _inkPicker == null ? "" : "跟随便签";
+    internal string DiagNoteHintText => _inkNoteHint.Visibility == Visibility.Visible ? _inkNoteHint.Text : "";
 
     // ---------------- 小工具 ----------------
 

@@ -1021,6 +1021,12 @@ public class AppSettings
     /// 老师可改到自己的教学资料文件夹，**不进数据包、不下发教室机**。
     /// </summary>
     public string ResourceRootPath { get; set; } = "";
+
+    /// <summary>
+    /// 资料管理窗左侧目录树的宽度（拖动中间分隔条后记住）。
+    /// <para>0 或超出范围 = 用默认 230；窗口最小宽度下也不会挤掉右侧列表（下限 150、上限 520 在界面上卡）。</para>
+    /// </summary>
+    public double ResourcePaneWidth { get; set; }
 }
 
 /// <summary>工作台模块键与预设。核心三件锁死，其余可关。</summary>

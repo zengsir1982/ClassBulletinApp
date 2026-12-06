@@ -14,13 +14,14 @@ public partial class ResourceFolderDialog : Window
     /// <summary>确认后的目录键。</summary>
     public string FolderKey { get; private set; } = "";
 
-    /// <summary>移动目录时允许挑 1～2 层结构目录当父级；导入资料仍要求至少 3 层。</summary>
-    readonly bool _allowAnyDepth;
-
+    /// <summary>
+    /// 选一个资料目录（导入目标 / 移动目标共用）。
+    /// <para>★ r244 起「哪一层能放资料」由目录自己的「本层可放资料」决定，这里只校验键本身合法；
+    /// 能不能放由调用方提示 + 一键打开，不再在这里按层数一刀切开。</para>
+    /// </summary>
     public ResourceFolderDialog(IEnumerable<string>? existing, string? current = null, bool allowAnyDepth = false)
     {
         InitializeComponent();
-        _allowAnyDepth = allowAnyDepth;
         var list = existing == null ? new List<string>() : new List<string>(existing);
         FolderList.ItemsSource = list;
         TxtFolder.Text = (current ?? "").Trim();
@@ -44,9 +45,7 @@ public partial class ResourceFolderDialog : Window
 
     private void TxtFolder_TextChanged(object sender, TextChangedEventArgs e) => UpdateOk();
 
-    private bool Valid(string? key) => _allowAnyDepth
-        ? ResourceLibraryService.TryFolderKey(key, out _)
-        : ResourceLibraryService.TryFolderSegments(key, out _);
+    private static bool Valid(string? key) => ResourceLibraryService.TryFolderKey(key, out _);
 
     private void UpdateOk()
     {
@@ -55,9 +54,7 @@ public partial class ResourceFolderDialog : Window
         BtnOk.IsEnabled = ok;
         TxtHint.Text = ok || (TxtFolder.Text ?? "").Trim().Length == 0
             ? ""
-            : _allowAnyDepth
-                ? "目录键用 | 分隔层级，例如 数学|九年级|上学期"
-                : "至少写到第 3 层才能放资料：学科|年级|学期（|单元|子目录…），例如 数学|九年级|上学期";
+            : "目录键用 | 分隔层级，例如 数学|九年级|上学期。不能含 \\ / : * ? \" < > |，也不能是 . 或 ..";
     }
 
     private void BtnOk_Click(object sender, RoutedEventArgs e)

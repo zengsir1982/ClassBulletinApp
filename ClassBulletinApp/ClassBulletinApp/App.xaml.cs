@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -425,6 +425,7 @@ public partial class App : System.Windows.Application
                     "agendacategoryadd" => DiagAgendaCategoryAddWindow(),
                     "resourcemanager" => DiagResourceManagerWindow(),
                     "resourcetree" => DiagResourceTreeWindow(),
+                    "resourcesync" => DiagResourceSyncWindow(),
                     // r210：教师下拉边打边筛 + 顶栏两个快捷入口
                     "teacherdrop" => DiagTeacherComboView(),
                     "workbenchsettings" => DiagWorkbenchSettingsWindow(),
@@ -569,6 +570,9 @@ public partial class App : System.Windows.Application
                     "helptopic" => new HelpWindow("publish"),
                     // 新增的「教师工作台」篇章：配图多、段落长，单独留一个截图场景便于复核排版
                     "helpworkbench" => new HelpWindow("workbench"),
+                    // r244：资料管理篇章大改（顶层目录 / 本层可放资料 / 核对与收编），单独留场景复核排版
+                    "helpmyfiles" => new HelpWindow("myfiles"),
+                    "topfolders" => DiagTopFolderWindow(),
                     // r161：导入预览（新增 / 更新 / 停用 / 跳过四种行都要能看到样子）
                     "importpreview161" => DiagImportPreview161(),
                     "useredit" => new UserEditWindow(null, new ScheduleCore.Models.UserBook(), new[] { "八(22)班", "八(23)班" }),
@@ -7831,10 +7835,12 @@ public partial class App : System.Windows.Application
                 {
                     File.WriteAllText(tmp, "same-content");
                     var lib = new ResourceLibrary();
+                    // ★ r244 起判重只在同一个目录里做（同一份资料放进两个单元是正常需求），
+                    //   所以这条「已导入过」的造景必须和目标目录一致，否则它就不算重复了。
                     lib.Items.Add(new ResourceItem
                     {
                         Id = "old", Name = "old.txt", Sha256 = ResourceLibraryService.ComputeSha256(tmp),
-                        SizeBytes = new FileInfo(tmp).Length
+                        SizeBytes = new FileInfo(tmp).Length, FolderKey = "数学|九年级|上学期"
                     });
                     int added = ResourceLibraryService.Import(lib, new[] { tmp }, "数学|九年级|上学期",
                         null, "", out var errs, out var skipped);
@@ -9708,7 +9714,7 @@ public partial class App : System.Windows.Application
                 if (barW <= 0 || barW > winW - 32)
                     throw new Exception("最窄窗口下按钮排放不下：按钮宽=" + barW
                                         + " 窗口宽=" + winW);
-                if (!w.DiagHintText.Contains("点行首圆圈"))
+                if (!w.DiagHintText.Contains("Delete 键"))
                     throw new Exception("提示文字不在可收缩列里，窄窗仍会挤按钮");
                 return w;
             });
@@ -9786,6 +9792,621 @@ public partial class App : System.Windows.Application
                 if (!plain[1].Contains("今天的考试"))
                     throw new Exception("不合并时同一天应按时间排序：" + string.Join(" / ", plain));
                 return w;
+            });
+            // r244 ★「跟随便签」以前是一个没有文字的黑色方块（只有 ToolTip 说明），
+            // 用户在工作台卡片格式里根本找不到这个选项 —— 现在必须是写着字的按钮式色块，
+            // 且只在真正支持的四张卡上出现。
+            Check("工作台卡片格式：跟随便签有可见文字且只在支持的卡上出现", () =>
+            {
+                var win = new WorkbenchCardStyleWindow(true);
+                win.DiagSelect(WorkspaceModuleKeys.ClassroomHomework);
+                if (!win.DiagNoteChipVisible)
+                    throw new Exception("作业公示卡看不到「跟随便签」");
+                if (win.DiagNoteChipLabel != "跟随便签")
+                    throw new Exception("选项没有可见文字标签：" + win.DiagNoteChipLabel);
+                if (win.DiagNoteHintText.Length != 0)
+                    throw new Exception("支持的卡不该显示「用不了」提示：" + win.DiagNoteHintText);
+
+                win.DiagSetInkValue("@note");
+                var card = win.DiagCard(WorkspaceModuleKeys.ClassroomHomework);
+                if (card == null || card.ColorMode != "note" || !string.IsNullOrEmpty(card.Color))
+                    throw new Exception("跟随便签没写成 ColorMode=note（Color 应清空）");
+
+                // 不支持的卡：隐藏选项 + 说明原因，不能让人点了没反应
+                win.DiagSelect(WorkspaceModuleKeys.Schedule);
+                if (win.DiagNoteChipVisible)
+                    throw new Exception("课程表卡不该出现「跟随便签」（它每行没有便签颜色）");
+                if (!win.DiagNoteHintText.Contains("通知公告"))
+                    throw new Exception("没有说明哪些卡支持：" + win.DiagNoteHintText);
+
+                // 全部卡片（默认）：没有 ColorMode 这个字段，也不该出现
+                win.DiagSelect("");
+                if (win.DiagNoteChipVisible)
+                    throw new Exception("「全部卡片（默认）」不该出现「跟随便签」");
+                return win;
+            });
+            // r244 ★ 老代码删日程时只判了 Cancel，YesNo 里点「否」= No 也会往下删
+            Check("日程删除：确认框点否不删、点是才删", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b);
+                PersonalAgendaService.Upsert(b, new AgendaItem
+                {
+                    Title = "一次性教研", Date = DateTime.Today.ToString("yyyy-MM-dd"),
+                    Start = "10:00", End = "11:00", Kind = AgendaKind.Other
+                });
+                var w = new AgendaManagerWindow();
+                w.DiagErrors = new List<string>();   // 诊断不落盘，「保存失败」只记账，别弹模态框卡住整轮
+                w.CbRange.SelectedIndex = 0;
+                w.DiagSetBoard(b);
+                int before = w.DiagBoardItemCount;
+                if (before == 0) throw new Exception("造景没造出日程");
+
+                w.DiagSelectOnly(0);
+                if (w.DiagSelectedCount != 1) throw new Exception("没选中那一行");
+                w.DiagConfirm = _ => MessageBoxResult.No;
+                w.DiagDeleteSelected();
+                if (w.DiagBoardItemCount != before)
+                    throw new Exception("点「否」还是把日程删掉了（这就是用户报的 bug）");
+
+                w.DiagSelectOnly(0);
+                w.DiagConfirm = _ => MessageBoxResult.Yes;
+                w.DiagDeleteSelected();
+                if (w.DiagBoardItemCount != before - 1)
+                    throw new Exception("点「是」应该删掉 1 条，实际剩 " + w.DiagBoardItemCount);
+                return w;
+            });
+            // r244 搜索 + 多选批量删除
+            Check("日程管理搜索与批量删除", () =>
+            {
+                var b = new PersonalAgendaBoard();
+                PersonalAgendaService.EnsureBuiltIns(b);
+                foreach (var (title, day2, note) in new[]
+                         {
+                             ("教研会议", 0, ""), ("月考监考", 1, ""), ("家长会", 2, "三楼会议室")
+                         })
+                    PersonalAgendaService.Upsert(b, new AgendaItem
+                    {
+                        Title = title, Date = DateTime.Today.AddDays(day2).ToString("yyyy-MM-dd"),
+                        Start = "09:00", End = "10:00", Kind = AgendaKind.Other, Note = note
+                    });
+
+                var w = new AgendaManagerWindow();
+                w.DiagErrors = new List<string>();   // 同上：批量删也不许弹框
+                w.CbRange.SelectedIndex = 0;
+                w.DiagSetBoard(b);
+                if (w.DiagRowCount != 3) throw new Exception("三条日程应显示 3 行，实际 " + w.DiagRowCount);
+                if (!w.DiagSearchHintVisible) throw new Exception("搜索框为空时应显示提示文字");
+
+                w.DiagSetSearch("教研");
+                if (w.DiagRowCount != 1) throw new Exception("搜索标题「教研」应剩 1 行，实际 " + w.DiagRowCount);
+                if (!w.DiagCountText.Contains("教研")) throw new Exception("计数没提示正在筛选：" + w.DiagCountText);
+                w.DiagSetSearch("会议室");
+                if (w.DiagRowCount != 1) throw new Exception("按备注搜索没命中");
+                w.DiagSetSearch("");
+                if (w.DiagRowCount != 3) throw new Exception("清空搜索没恢复全部，实际 " + w.DiagRowCount);
+
+                w.DiagSelectRange(0, 1);
+                if (w.DiagSelectedCount != 2) throw new Exception("多选两行没成功");
+                if (w.DiagDeleteButtonText != "批量删除 2 条")
+                    throw new Exception("按钮文字没跟着选中条数变：" + w.DiagDeleteButtonText);
+                if (!w.DiagDeleteSummary().Contains("2 条"))
+                    throw new Exception("批量删除确认文案不对：" + w.DiagDeleteSummary());
+
+                w.DiagConfirm = _ => MessageBoxResult.No;
+                w.DiagDeleteSelected();
+                if (w.DiagBoardItemCount != 3) throw new Exception("批量删除点「否」还是删了");
+
+                w.DiagSelectRange(0, 1);
+                w.DiagConfirm = _ => MessageBoxResult.Yes;
+                w.DiagDeleteSelected();
+                if (w.DiagBoardItemCount != 1)
+                    throw new Exception("批量删 2 条后应剩 1 条，实际 " + w.DiagBoardItemCount);
+                return w;
+            });
+            // r244 ★「资料管理必须 3 层」这条产品约定放开了：改成每个目录自带一个「本层可放资料」开关。
+            // 默认仍是 1–2 层只装子目录、第 3 层起能放（教学资料的习惯），但「综合资料」这种人
+            // 右键勾一下就能直接丢文件。下面把默认值、例外表、改名搬家、删除清规则、拦住不放的层全钉住。
+            Check("r244 目录「本层可放资料」：默认深度 + 例外表随改名/移动搬家", () =>
+            {
+                var lib = new ResourceLibrary();
+                if (ResourceLibraryService.AllowsFiles(lib, "教学资料")
+                    || ResourceLibraryService.AllowsFiles(lib, "教学资料|数学"))
+                    throw new Exception("第 1、2 层默认不该能直接放资料");
+                if (!ResourceLibraryService.AllowsFiles(lib, "教学资料|数学|九年级")
+                    || !ResourceLibraryService.AllowsFiles(lib, "教学资料|数学|九年级|上学期"))
+                    throw new Exception("第 3 层起默认应该能放资料");
+
+                if (!ResourceLibraryService.SetAllowsFiles(lib, "综合资料", true, out string setErr))
+                    throw new Exception("打开「本层可放资料」失败：" + setErr);
+                if (!ResourceLibraryService.AllowsFiles(lib, "综合资料"))
+                    throw new Exception("勾上了却还是不让放");
+                if (!ResourceLibraryService.HasFolderRule(lib, "综合资料") || lib.FolderFileRules.Count != 1)
+                    throw new Exception("例外表应该只多出 1 条，实际 " + lib.FolderFileRules.Count);
+                if (ResourceLibraryService.DefaultAllowsFiles("综合资料"))
+                    throw new Exception("默认值不该被改动（1 层默认仍是只装子目录）");
+                if (ResourceLibraryService.AllowsFiles(lib, "综合资料|班级活动"))
+                    throw new Exception("例外不该向下继承：子目录仍按自己的层数算");
+
+                // 改回默认值 → 例外删掉，存档不留垃圾
+                if (!ResourceLibraryService.SetAllowsFiles(lib, "综合资料", false, out _)
+                    || lib.FolderFileRules.Count != 0
+                    || ResourceLibraryService.HasFolderRule(lib, "综合资料"))
+                    throw new Exception("改回默认后例外没删干净");
+
+                // 新建子目录跟随父目录当前值：父开着就也开着，免得「综合资料」下面每建一层都要再勾一次
+                var grow = new ResourceLibrary { Folders = new List<string> { "综合资料" } };
+                ResourceLibraryService.SetAllowsFiles(grow, "综合资料", true, out _);
+                if (!ResourceLibraryService.CreateSubfolder(grow, "综合资料", "班会记录", out string childOk, out string ce1))
+                    throw new Exception("新建子目录失败：" + ce1);
+                if (!ResourceLibraryService.AllowsFiles(grow, childOk))
+                    throw new Exception("父目录开着「本层可放资料」，新建的子目录却没跟上");
+                if (!ResourceLibraryService.CreateSubfolder(grow, "教学资料", "数学", out string childOff, out string ce2))
+                    throw new Exception("新建子目录失败：" + ce2);
+                if (ResourceLibraryService.AllowsFiles(grow, childOff))
+                    throw new Exception("父目录只装子目录时，新建的子目录不该自动打开");
+
+                // 第 3 层也能手动关掉（想在学期下面再垫一层分组时用）
+                if (!ResourceLibraryService.SetAllowsFiles(lib, "教学资料|数学|九年级", false, out _))
+                    throw new Exception("关掉第 3 层失败");
+                if (ResourceLibraryService.AllowsFiles(lib, "教学资料|数学|九年级"))
+                    throw new Exception("第 3 层手动关了还能放资料");
+
+                // 改名 / 移动：例外跟着目录走（含子孙），旧键不能残留
+                lib.Folders = new List<string>
+                {
+                    "教学资料", "教学资料|数学", "教学资料|数学|九年级",
+                    "综合资料", "综合资料|班级活动"
+                };
+                ResourceLibraryService.SetAllowsFiles(lib, "综合资料", true, out _);
+                ResourceLibraryService.SetAllowsFiles(lib, "综合资料|班级活动", true, out _);
+                if (!ResourceLibraryService.RenameFolder(lib, "综合资料", "德育资料", out _, out string reErr))
+                    throw new Exception("改名失败：" + reErr);
+                if (ResourceLibraryService.HasFolderRule(lib, "综合资料")
+                    || ResourceLibraryService.HasFolderRule(lib, "综合资料|班级活动"))
+                    throw new Exception("改名后旧键的例外还在");
+                if (!ResourceLibraryService.AllowsFiles(lib, "德育资料")
+                    || !ResourceLibraryService.AllowsFiles(lib, "德育资料|班级活动"))
+                    throw new Exception("改名后「本层可放资料」跟着丢了");
+
+                // 选导入目录时只列出真能放资料的层
+                var list = new ResourceLibrary
+                {
+                    Folders = new List<string>
+                    {
+                        "教学资料", "教学资料|数学", "教学资料|数学|九年级", "综合资料"
+                    }
+                };
+                ResourceLibraryService.SetAllowsFiles(list, "综合资料", true, out _);
+                var keys = ResourceLibraryService.FolderKeys(list);
+                if (!keys.Contains("教学资料|数学|九年级") || !keys.Contains("综合资料"))
+                    throw new Exception("能放资料的层没出现在可选目录里：" + string.Join(",", keys));
+                if (keys.Contains("教学资料") || keys.Contains("教学资料|数学"))
+                    throw new Exception("不放资料的层不该出现在可选目录里：" + string.Join(",", keys));
+
+                // 提升为顶层目录：移到根（父目录留空），例外一起上去
+                if (!ResourceLibraryService.MoveFolder(lib, "德育资料|班级活动", "", out string mvErr, out _))
+                    throw new Exception("提升为顶层目录失败：" + mvErr);
+                if (!ResourceLibraryService.AllowsFiles(lib, "班级活动"))
+                    throw new Exception("提到顶层后「本层可放资料」丢了");
+
+                // 删目录 → 例外清掉，免得以后同名目录继承旧规则
+                if (!ResourceLibraryService.DeleteFolder(lib, "班级活动", out string delErr, out _, out _))
+                    throw new Exception("删空目录失败：" + delErr);
+                if (ResourceLibraryService.HasFolderRule(lib, "班级活动"))
+                    throw new Exception("删目录后例外没清掉");
+
+                // 只装子目录的层：导入 / 移动一律拦住，并说清下一步怎么办
+                var guard = new ResourceLibrary();
+                int got = ResourceLibraryService.Import(guard, new[] { "诊断-不存在.pdf" },
+                    "教学资料", null, "", out var importErrs, out _);
+                if (got != 0 || importErrs.Count == 0 || !importErrs[0].Contains("只放子目录"))
+                    throw new Exception("导入到只装子目录的层没被拦住：" + string.Join("；", importErrs));
+                int mv = ResourceLibraryService.MoveToFolder(guard, Array.Empty<string>(), "教学资料",
+                    out var mvErrs);
+                if (mv != 0 || mvErrs.Count == 0 || !mvErrs[0].Contains("只放子目录"))
+                    throw new Exception("移动到只装子目录的层没被拦住：" + string.Join("；", mvErrs));
+                return null;
+            });
+            // 选了不能放资料的目录时，提示必须就地出现、说清怎么解决，而不是让人点「导入」才被弹窗拦下
+            Check("r244 资料管理：导入目标只装子目录时就地提示", () =>
+            {
+                var w = new ResourceManagerWindow();
+                w.DiagSelectTarget("诊断顶层目录");
+                if (w.DiagAllowsFiles("诊断顶层目录"))
+                    throw new Exception("第 1 层默认不该能放资料");
+                if (!w.DiagFolderWarnVisible)
+                    throw new Exception("选了只装子目录的层，导入区却没提示");
+                if (!w.DiagFolderWarnText.Contains("本层可放资料"))
+                    throw new Exception("提示没告诉用户怎么解决：" + w.DiagFolderWarnText);
+
+                w.DiagSelectTarget("诊断顶层目录|分组|学期");
+                if (w.DiagFolderWarnVisible)
+                    throw new Exception("能放资料的层不该再提示");
+                return w;
+            });
+            // 用户实测报的三个坑，这一条把根因钉住：只读副本删不掉、同一份文件放两个目录被当重复、按目录筛选串台
+            Check("r244 资料管理：只读副本可删、判重只在同一目录、目录筛选不串台", () =>
+            {
+                // ① 只读属性：从光盘 / 共享盘 / 别人电脑拷来的文件会带只读，
+                //    以前 File.Delete 直接抛异常，界面就说「删除失败（可能正被打开）」——文件其实没被打开
+                string ro = Path.Combine(Path.GetTempPath(), "cbb_diag_ro_" + Guid.NewGuid().ToString("N") + ".txt");
+                File.WriteAllText(ro, "diag");
+                File.SetAttributes(ro, File.GetAttributes(ro) | FileAttributes.ReadOnly | FileAttributes.Hidden);
+                if (!ResourceLibraryService.TryDeleteCopy(ro, out string whyRo) || File.Exists(ro))
+                    throw new Exception("只读 / 隐藏属性的副本删不掉：" + whyRo);
+                if (!ResourceLibraryService.TryDeleteCopy(ro, out _))
+                    throw new Exception("文件已经不在了，应该算删除成功（幂等）");
+
+                // ② 判重只在同一个目录：同一份试卷放进「九年级」「八年级」两份都得进来；
+                //    在同一目录里再导入一次才算重复
+                string src = Path.Combine(Path.GetTempPath(), "cbb_diag_dup_" + Guid.NewGuid().ToString("N") + ".txt");
+                File.WriteAllText(src, "同一份内容");
+                var lib = new ResourceLibrary();
+                try
+                {
+                    int a = ResourceLibraryService.Import(lib, new[] { src }, "教学资料|数学|九年级", null, "",
+                        out var e1, out _);
+                    int b = ResourceLibraryService.Import(lib, new[] { src }, "教学资料|数学|八年级", null, "",
+                        out var e2, out _);
+                    if (a != 1 || b != 1)
+                        throw new Exception("同一份文件放进两个目录，第二次被当成重复跳过了：a=" + a + " b=" + b
+                            + " " + string.Join("；", e1.Concat(e2)));
+                    int c = ResourceLibraryService.Import(lib, new[] { src }, "教学资料|数学|九年级", null, "",
+                        out _, out var skippedSame);
+                    if (c != 0 || skippedSame.Count != 1)
+                        throw new Exception("同一目录里重复导入应该跳过（c=" + c + "）");
+
+                    // ③ 按目录筛选要按 | 分段：「数学」不能把「数学试卷」也算进来
+                    lib.Items.Add(new ResourceItem
+                    {
+                        Id = "resDiagSuffix", Name = "b.txt", FolderKey = "教学资料|数学试卷|第一轮",
+                        RelativePath = "教学资料/数学试卷/第一轮/b.txt"
+                    });
+                    var inMath = ResourceLibraryService.Query(lib, "", "教学资料|数学", null, null);
+                    if (inMath.Any(x => (x.FolderKey ?? "").StartsWith("教学资料|数学试卷", StringComparison.Ordinal)))
+                        throw new Exception("选中「数学」时把「数学试卷」里的资料也列进来了");
+                    if (inMath.Count != 2)   // 九年级一份 + 八年级一份，都在「数学」下面，都该列出来
+                        throw new Exception("「教学资料|数学」下应有 2 份，实际 " + inMath.Count);
+                }
+                finally
+                {
+                    foreach (var it in lib.Items)
+                    {
+                        string p = ResourceLibraryService.FullPath(it);
+                        if (p.Length > 0) { try { File.Delete(p); } catch { } }
+                    }
+                    try { File.Delete(src); } catch { }
+                }
+                return null;
+            });
+            // 目录框宽度：能拖、有上下限、坏值不会把窗口搞畸形
+            Check("r244 资料管理：目录框宽度可拖且记住", () =>
+            {
+                if (ResourceManagerWindow.NormalizePaneWidth(300) != 300)
+                    throw new Exception("正常宽度不该被改掉");
+                if (ResourceManagerWindow.NormalizePaneWidth(0) != 230
+                    || ResourceManagerWindow.NormalizePaneWidth(double.NaN) != 230
+                    || ResourceManagerWindow.NormalizePaneWidth(9000) != 230)
+                    throw new Exception("没设过 / NaN / 离谱值都应回默认 230");
+                var w = new ResourceManagerWindow();
+                if (!w.DiagHasFolderSplitter)
+                    throw new Exception("没有分隔条，或者左右列没有上下限");
+                if (Math.Abs(w.DiagFolderPaneWidth - 230) > 0.5)
+                    throw new Exception("默认宽度应为 230，实际 " + w.DiagFolderPaneWidth);
+                return w;
+            });
+            // 批量操作：空子目录连根删、有资料就拦住、批量移动（含「不能移到自己子目录」）
+            Check("r244 资料目录：允许连空子目录一起删，批量删 / 批量移动", () =>
+            {
+                var lib = new ResourceLibrary
+                {
+                    Folders = new List<string>
+                    {
+                        "zz批删A", "zz批删A|子一", "zz批删A|子一|孙一", "zz批删B", "zz批删B|子一"
+                    }
+                };
+                const string withFiles = "zz批删有资料";
+                lib.Folders.Add(withFiles);
+                lib.Items.Add(new ResourceItem
+                {
+                    Id = "resBatch", Name = "x.txt", FolderKey = withFiles,
+                    RelativePath = withFiles + "/x.txt"
+                });
+
+                // 不勾「连空子目录」时，仍然拦住还有子目录的目录
+                if (ResourceLibraryService.DeleteFolder(lib, "zz批删A", out _, out _, out _,
+                        removeEmptyChildren: false))
+                    throw new Exception("没勾「连空子目录」，不该删掉还有子目录的目录");
+
+                // 批量删：父目录连空子目录一起删；选中的孙目录跟着没了不算失败；有资料的被拦下
+                var blocked = new List<string>();
+                int done = ResourceLibraryService.DeleteFolders(lib,
+                    new[] { "zz批删A|子一|孙一", "zz批删A", withFiles }, out blocked);
+                if (done != 1) throw new Exception("应删掉 1 个（zz批删A 连空子目录），实际 " + done);
+                if (blocked.Count != 1 || !blocked[0].Contains("资料"))
+                    throw new Exception("有资料的目录应被拦下并说明原因：" + string.Join("；", blocked));
+                if (ResourceLibraryService.CollectFolderKeys(lib).Any(k => k.StartsWith("zz批删A")))
+                    throw new Exception("空子目录的条目没跟着清掉");
+                if (!lib.Items.Any(x => x.Id == "resBatch"))
+                    throw new Exception("删目录不能动资料索引");
+
+                // 批量移动：两个目录搬到同一个父目录下
+                var lib2 = new ResourceLibrary
+                {
+                    Folders = new List<string> { "zz移A", "zz移A|x1", "zz移A|x2", "zz移目标" }
+                };
+                int moved = ResourceLibraryService.MoveFolders(lib2, new[] { "zz移A|x1", "zz移A|x2" },
+                    "zz移目标", out _, out var mvErrors);
+                if (moved != 2 || mvErrors.Count != 0)
+                    throw new Exception("批量移动失败：" + string.Join("；", mvErrors));
+                if (!ResourceLibraryService.CollectFolderKeys(lib2).Contains("zz移目标|x1"))
+                    throw new Exception("移动后没有生成新目录键");
+
+                // 不能把目录移到它自己的子目录里
+                ResourceLibraryService.MoveFolders(lib2, new[] { "zz移目标" }, "zz移目标|x1",
+                    out _, out var selfErr);
+                if (selfErr.Count != 1 || !selfErr[0].Contains("子目录"))
+                    throw new Exception("没拦住「移到自己的子目录」：" + string.Join("；", selfErr));
+                return null;
+            });
+            // 展开态要留住；多选之后右键菜单得作用在整批上
+            Check("r244 资料目录：改名/新建后树不折叠，多选后菜单作用于整批", () =>
+            {
+                var lib = new ResourceLibrary
+                {
+                    Folders = new List<string> { "zz树A", "zz树A|子", "zz树A|子|孙", "zz树B" }
+                };
+                var w = new ResourceManagerWindow();
+                w.DiagSetLibrary(lib);
+                if (!w.DiagExpandFolder("zz树A|子")) throw new Exception("造景目录没进树");
+                w.DiagRebuildTree();          // 改名 / 新建 / 移动后都会重建
+                if (!w.DiagIsExpanded("zz树A|子"))
+                    throw new Exception("重建后目录被折叠了，用户还得再点开一次才能接着操作");
+
+                w.DiagSelectFolders("zz树A|子", "zz树B");
+                if (w.DiagFolderSelectionCount != 2) throw new Exception("多选没记下两条");
+                if (w.DiagMenuTargetsFor("zz树A|子") != 2)
+                    throw new Exception("右键点在已选中的目录上，菜单该作用在整批");
+                if (w.DiagMenuTargetsFor("zz树A") != 1)
+                    throw new Exception("右键点在没选中的目录上，只该作用在它自己");
+                return w;
+            });
+            // 点目录必须让文件列表和导入目录框一起跟过来（加多选时曾把这条路径堵死：点了没反应）
+            Check("r244 资料目录：点目录时文件列表与导入框一起跟过来", () =>
+            {
+                var lib = new ResourceLibrary
+                {
+                    Folders = new List<string> { "zz跟A", "zz跟A|子", "zz跟B" },
+                    Items = new List<ResourceItem>
+                    {
+                        new() { Id = "r1", Name = "a.txt", FolderKey = "zz跟A|子", RelativePath = "zz跟A/子/a.txt" },
+                        new() { Id = "r2", Name = "b.txt", FolderKey = "zz跟B", RelativePath = "zz跟B/b.txt" }
+                    }
+                };
+                var w = new ResourceManagerWindow();
+                w.DiagSetLibrary(lib);
+                if (w.DiagFileRowCount != 2)
+                    throw new Exception("初始应显示全部 2 份，实际 " + w.DiagFileRowCount);
+
+                if (!w.DiagClickFolder("zz跟A|子")) throw new Exception("没找到造景目录");
+                if (w.DiagFolderPrefix != "zz跟A|子")
+                    throw new Exception("过滤前缀没跟过来：" + w.DiagFolderPrefix);
+                if (w.DiagImportTarget != "zz跟A|子")
+                    throw new Exception("导入目录框没跟过来（点了没反应就是这个）：" + w.DiagImportTarget);
+                if (w.DiagFileRowCount != 1)
+                    throw new Exception("文件列表没按目录筛选，实际 " + w.DiagFileRowCount + " 行");
+
+                if (!w.DiagClickFolder("zz跟B")) throw new Exception("没找到第二个造景目录");
+                if (w.DiagImportTarget != "zz跟B")
+                    throw new Exception("再点另一个目录，导入框没跟着变：" + w.DiagImportTarget);
+                if (w.DiagFileRowCount != 1)
+                    throw new Exception("换目录后列表行数不对：" + w.DiagFileRowCount);
+                return w;
+            });
+            // 与硬盘核对：扫描只报告；收编是「只登记不复制」；Office 临时文件不算新资料
+            Check("r244 与硬盘核对：扫描不改数据、收编只登记、临时文件跳过", () =>
+            {
+                string root = ResourceLibraryService.Root;
+                string baseDir = Path.Combine(root, "zz核对");
+                string deepDir = Path.Combine(baseDir, "数学", "九年级");
+                string real = Path.Combine(deepDir, "试卷.txt");
+                string temp = Path.Combine(deepDir, "~$试卷.docx");
+                Directory.CreateDirectory(deepDir);
+                File.WriteAllText(real, "内容");
+                File.WriteAllText(temp, "office 锁文件");
+                try
+                {
+                    // 目录表里先放一个「硬盘上并不存在」的目录，用来测差异；名字避开 zz核对 前缀，
+                    // 否则它的祖先会被当作已知目录，zz核对 就不算「新增」了
+                    var lib = new ResourceLibrary { Folders = new List<string> { "zz别处|已被删掉" } };
+                    var diff = ResourceLibraryService.ScanDisk(lib);
+                    var myFolders = diff.NewFolders.Where(k => k.StartsWith("zz核对", StringComparison.Ordinal)).ToList();
+                    var myFiles = diff.NewFiles.Where(f => f.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (myFolders.Count != 3)
+                        throw new Exception("硬盘上新建的 3 层文件夹没扫全：" + string.Join(",", myFolders));
+                    if (!diff.GoneFolders.Contains("zz别处|已被删掉"))
+                        throw new Exception("目录表里有、硬盘上没有的目录没扫出来");
+                    if (myFiles.Count != 1 || Path.GetFileName(myFiles[0]) != "试卷.txt")
+                        throw new Exception("新文件应只认 1 份（~$ 锁文件必须跳过），实际 " + myFiles.Count);
+                    // 扫描是只读的
+                    if (lib.Folders.Count != 1 || (lib.Items?.Count ?? 0) != 0)
+                        throw new Exception("扫描动了目录表 / 索引");
+                    if (!File.Exists(real) || !File.Exists(temp))
+                        throw new Exception("扫描删了硬盘上的文件");
+
+                    if (ResourceLibraryService.AdoptDiskFolders(lib, myFolders) != 3)
+                        throw new Exception("登记新文件夹的数量不对");
+                    int added = ResourceLibraryService.AdoptDiskFiles(lib, myFiles, out var errs, out _);
+                    if (added != 1) throw new Exception("收编应成功 1 份，实际 " + added + " " + string.Join("；", errs));
+                    var it = lib.Items[0];
+                    if (it.FolderKey != "zz核对|数学|九年级")
+                        throw new Exception("收编后目录键不对：" + it.FolderKey);
+                    if (!ResourceLibraryService.AllowsFiles(lib, it.FolderKey))
+                        throw new Exception("收编时应给「只装子目录」的那层自动打开");
+                    // ★ 收编是登记，不是复制：副本路径就是原来那个文件，不能多出一个「(1)」
+                    if (ResourceLibraryService.FullPath(it) != real)
+                        throw new Exception("收编把文件复制到别处了：" + ResourceLibraryService.FullPath(it));
+                    if (Directory.GetFiles(deepDir).Length != 2)
+                        throw new Exception("收编多复制了文件，目录里现在有 " + Directory.GetFiles(deepDir).Length + " 个");
+
+                    ResourceLibraryService.ForgetFolders(lib, diff.GoneFolders);
+                    if (lib.Folders.Any(x => x.StartsWith("zz别处", StringComparison.Ordinal)))
+                        throw new Exception("没忘掉硬盘上已不存在的目录：" + string.Join(",", lib.Folders));
+                    if (lib.Items.Count != 1) throw new Exception("忘掉目录不该动索引");
+
+                    // 处理完再扫：自己的这一支不该再有差异
+                    var again = ResourceLibraryService.ScanDisk(lib);
+                    var leftFolders = again.NewFolders.Where(k => k.StartsWith("zz核对", StringComparison.Ordinal)).ToList();
+                    var leftFiles = again.NewFiles.Where(f => f.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (leftFolders.Count != 0 || leftFiles.Count != 0)
+                        throw new Exception("处理后再扫仍有差异：目录 " + leftFolders.Count + " / 文件 " + leftFiles.Count);
+                }
+                finally
+                {
+                    try { Directory.Delete(baseDir, true); } catch { }
+                }
+                return null;
+            });
+            // 差异对话框：默认只勾「新文件夹入目录树」，其余要人自己看；一条都不勾时「应用」灰掉
+            Check("r244 与硬盘核对：差异窗口的默认勾选与禁用", () =>
+            {
+                var d = new ResourceSyncDiff();
+                d.NewFolders.Add("综合资料");
+                d.GoneFolders.Add("教学资料|数学");
+                d.NewFiles.Add(Path.Combine(Path.GetTempPath(), "zz新文件.docx"));
+                d.MissingFiles.Add(new ResourceItem { Name = "丢了.pdf", FolderKey = "综合资料|德育" });
+
+                var w = new ResourceSyncWindow(d);
+                if (!w.ApplyAddFolders) throw new Exception("「新文件夹加入目录树」应默认勾选（纯新增、最安全）");
+                if (w.ApplyCollectFiles || w.ApplyForgetFolders || w.ApplyDropMissing)
+                    throw new Exception("删除 / 收编 / 移出索引不该默认勾选");
+                if (!w.DiagDetailText.Contains("丢了.pdf") || !w.DiagDetailText.Contains("综合资料"))
+                    throw new Exception("差异详情没列全：" + w.DiagDetailText);
+                if (!w.DiagApplyEnabled) throw new Exception("有一条勾选时「应用」应该可用");
+                w.DiagSetChoices(false, false, false, false);
+                if (w.DiagApplyEnabled) throw new Exception("一条都没勾时「应用」应禁用");
+                return w;
+            });
+            // 顶层目录合并：并成一层（不是塞进去当子目录）、同名子目录并进同一个、规则自动放开
+            Check("r244 顶层目录：合并成一层、同名并进去、规则自动放开", () =>
+            {
+                string root = ResourceLibraryService.Root;
+                string a = Path.Combine(root, "zz并A");
+                string b = Path.Combine(root, "zz并B");
+                Directory.CreateDirectory(Path.Combine(a, "数学", "九年级"));
+                Directory.CreateDirectory(Path.Combine(b, "数学", "八年级"));
+                File.WriteAllText(Path.Combine(a, "直接.doc"), "a");
+                File.WriteAllText(Path.Combine(a, "数学", "九年级", "卷1.doc"), "a1");
+                File.WriteAllText(Path.Combine(a, "同名.doc"), "same-a");
+                File.WriteAllText(Path.Combine(b, "同名.doc"), "same-b");
+                File.WriteAllText(Path.Combine(b, "数学", "八年级", "卷1.doc"), "b1");
+                try
+                {
+                    var lib = new ResourceLibrary
+                    {
+                        Folders = new List<string>
+                        {
+                            "zz并A", "zz并A|数学", "zz并A|数学|九年级",
+                            "zz并B", "zz并B|数学", "zz并B|数学|八年级"
+                        },
+                        Items = new List<ResourceItem>
+                        {
+                            new() { Id = "m1", Name = "直接.doc", FolderKey = "zz并A", RelativePath = "zz并A/直接.doc" },
+                            new() { Id = "m2", Name = "卷1.doc", FolderKey = "zz并A|数学|九年级", RelativePath = "zz并A/数学/九年级/卷1.doc" },
+                            new() { Id = "m3", Name = "同名.doc", FolderKey = "zz并A", RelativePath = "zz并A/同名.doc" },
+                            new() { Id = "m4", Name = "同名.doc", FolderKey = "zz并B", RelativePath = "zz并B/同名.doc" },
+                            new() { Id = "m5", Name = "卷1.doc", FolderKey = "zz并B|数学|八年级", RelativePath = "zz并B/数学/八年级/卷1.doc" }
+                        }
+                    };
+                    // 造景：源顶层目录「可放资料」，目标是默认的「只装子目录」
+                    ResourceLibraryService.SetAllowsFiles(lib, "zz并A", true, out _);
+                    if (ResourceLibraryService.AllowsFiles(lib, "zz并B"))
+                        throw new Exception("造景不对：目标顶层目录默认应该只装子目录");
+
+                    var r = ResourceLibraryService.MergeTopFolder(lib, "zz并A", "zz并B");
+                    if (!r.Ok) throw new Exception("合并失败：" + r.Error);
+                    if (r.MovedFiles != 3) throw new Exception("应搬 3 份，实际 " + r.MovedFiles);
+                    if (r.Renamed != 1) throw new Exception("同名文件应改名 1 份，实际 " + r.Renamed);
+                    if (!r.OpenedRule) throw new Exception("目标原来只装子目录、并进来的资料就在这一层，应自动放开");
+                    if (!ResourceLibraryService.AllowsFiles(lib, "zz并B"))
+                        throw new Exception("合并后目标层仍不能放资料，界面上会被当成「不能放」");
+
+                    if (lib.Folders.Any(x => x.StartsWith("zz并A", StringComparison.Ordinal)))
+                        throw new Exception("源目录还在目录表里：" + string.Join(",", lib.Folders));
+                    foreach (string need in new[] { "zz并B", "zz并B|数学", "zz并B|数学|九年级", "zz并B|数学|八年级" })
+                        if (!lib.Folders.Contains(need)) throw new Exception("缺目录：" + need);
+                    if (lib.Folders.Count(x => x == "zz并B|数学") != 1)
+                        throw new Exception("同名子目录没并进同一个，目录表里出现了重复");
+
+                    // 合并是「并成一层」：源目录直接放的资料要落在目标这一层，而不是变成目标的子目录
+                    var moved = lib.Items.First(x => x.Id == "m1");
+                    if (moved.FolderKey != "zz并B") throw new Exception("源直接放的资料没并到目标这一层：" + moved.FolderKey);
+                    if (!File.Exists(Path.Combine(b, "直接.doc"))) throw new Exception("文件没搬到位");
+                    if (!File.Exists(Path.Combine(b, "数学", "九年级", "卷1.doc")))
+                        throw new Exception("子目录里的资料没跟过来");
+                    var renamed = lib.Items.First(x => x.Id == "m3");
+                    if (renamed.Name == "同名.doc") throw new Exception("同名文件没加序号，两份会打架");
+                    if (!File.Exists(ResourceLibraryService.FullPath(renamed)))
+                        throw new Exception("改名后的副本不存在：" + ResourceLibraryService.FullPath(renamed));
+                    if (lib.Items.Any(x => (x.FolderKey ?? "").StartsWith("zz并A", StringComparison.Ordinal)))
+                        throw new Exception("还有资料挂在已合并掉的目录上");
+                    if (Directory.Exists(a)) throw new Exception("源目录搬空了还没清掉");
+                }
+                finally
+                {
+                    try { Directory.Delete(a, true); } catch { }
+                    try { Directory.Delete(b, true); } catch { }
+                }
+                return null;
+            });
+            // 顶层目录三条护栏：数量只提示不拦、有内容删不掉、规则永远显式显示
+            Check("r244 顶层目录：数量只提示、有内容删不掉、规则显式", () =>
+            {
+                string dir = Path.Combine(ResourceLibraryService.Root, "zz满顶");
+                Directory.CreateDirectory(Path.Combine(dir, "子"));
+                File.WriteAllText(Path.Combine(dir, "子", "x.doc"), "x");
+                try
+                {
+                    var lib = new ResourceLibrary
+                    {
+                        Folders = new List<string> { "zz满顶", "zz满顶|子", "zz空顶" },
+                        Items = new List<ResourceItem>
+                        {
+                            new() { Id = "g1", Name = "x.doc", FolderKey = "zz满顶|子", RelativePath = "zz满顶/子/x.doc" }
+                        }
+                    };
+                    if (ResourceLibraryService.CanDeleteTopFolder(lib, "zz满顶", out string why, out int files, out int kids))
+                        throw new Exception("里面有资料还能直接删");
+                    if (files != 1 || kids != 1) throw new Exception("内容统计不对：" + files + " 份 / " + kids + " 个子目录");
+                    if (!why.Contains("不能直接删")) throw new Exception("拒绝理由说不清楚：" + why);
+                    if (!ResourceLibraryService.CanDeleteTopFolder(lib, "zz空顶", out _, out _, out _))
+                        throw new Exception("空的顶层目录应该可以删");
+
+                    var tooMany = ResourceLibraryService.TopFolderAdvice(12);
+                    if (!tooMany.Warn || !tooMany.Text.Contains("偏多")) throw new Exception("12 个时应提示偏多");
+                    if (ResourceLibraryService.TopFolderAdvice(6).Warn) throw new Exception("6 个不该报警");
+                    if (ResourceLibraryService.TopFolderAdvice(2).Warn) throw new Exception("偏少也不该报警（软上限只管多）");
+
+                    var w = new TopFolderManagerWindow(lib) { DiagSilent = true };
+                    if (w.DiagRowCount != 2) throw new Exception("列表应只有 2 个顶层目录，实际 " + w.DiagRowCount);
+                    string row0 = w.DiagRowText(0);
+                    if (!row0.Contains("只装子目录")) throw new Exception("每行必须显式写着当前规则：" + row0);
+                    if (!w.DiagCountText.Contains("建议 4–8")) throw new Exception("没显示数量建议：" + w.DiagCountText);
+
+                    w.DiagSelect("zz满顶");
+                    if (!w.DiagRuleButtonText.Contains("改成"))
+                        throw new Exception("规则按钮没照当前状态给动作，实际：" + w.DiagRuleButtonText);
+                    w.DiagDelete("zz满顶");
+                    if (lib.Folders.All(x => x != "zz满顶")) throw new Exception("有资料的顶层目录被删掉了");
+                    if (!w.DiagNote.Contains("不能直接删"))
+                        throw new Exception("界面上没说清为什么删不掉：" + w.DiagNote);
+                    return w;
+                }
+                finally
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
             });
             // 周期重复 / 周期截止时间：不重复时不显示第二个日期框，也清掉历史残留
             Check("日程周期重复文案与截止时间条件显示", () =>
@@ -12783,6 +13404,59 @@ public partial class App : System.Windows.Application
         DiagOpaqueBacking(w);
         w.DiagExpandAll();
         w.DiagSelectFirstFile();
+        return w;
+    }
+
+    /// <summary>「与磁盘核对」截图：造一份假差异，四类各来几条，四行勾选框都可用。</summary>
+    private static Window DiagResourceSyncWindow()
+    {
+        var d = new ScheduleCore.Models.ResourceSyncDiff();
+        d.NewFolders.AddRange(new[]
+        {
+            "教学资料|数学|九年级|期末复习", "教学资料|英语|八年级|听力素材", "班会材料|安全教育"
+        });
+        d.NewFiles.AddRange(new[]
+        {
+            "教学资料\\数学\\九年级\\期末复习\\专题一 二次函数.docx",
+            "教学资料\\数学\\九年级\\期末复习\\专题二 圆.docx",
+            "教学资料\\英语\\八年级\\听力素材\\Unit 1.mp3"
+        });
+        d.GoneFolders.AddRange(new[] { "教学资料|语文|旧版目录" });
+        d.MissingFiles.Add(new ScheduleCore.Models.ResourceItem
+        {
+            Name = "旧版期中卷.docx", FolderKey = "教学资料|数学|九年级|上学期"
+        });
+        var w = new ResourceSyncWindow(d);
+        DiagOpaqueBacking(w);
+        return w;
+    }
+
+    /// <summary>「管理顶层目录」截图：5 个大类，计数和「可放资料 / 只装子目录」都在每一行上。</summary>
+    private static Window DiagTopFolderWindow()
+    {
+        var lib = new ScheduleCore.Models.ResourceLibrary();
+        void Top(string name, int files, int kids, bool allow)
+        {
+            lib.Folders.Add(name);
+            for (int i = 1; i <= kids; i++) lib.Folders.Add(name + "|子目录" + i);
+            for (int i = 1; i <= files; i++)
+                lib.Items.Add(new ScheduleCore.Models.ResourceItem
+                {
+                    Id = name + "-" + i,
+                    Name = "示例资料" + i + ".docx",
+                    FolderKey = name,
+                    RelativePath = name + "/示例资料" + i + ".docx"
+                });
+            if (allow) ScheduleCore.Services.ResourceLibraryService.SetAllowsFiles(lib, name, true, out _);
+        }
+        Top("教学资料", 128, 12, false);
+        Top("班会材料", 20, 3, true);
+        Top("综合资料", 9, 2, true);
+        Top("学生作品", 34, 5, false);
+        Top("评语存档", 6, 1, false);
+
+        var w = new TopFolderManagerWindow(lib);
+        DiagOpaqueBacking(w);
         return w;
     }
 

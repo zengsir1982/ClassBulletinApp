@@ -37,5 +37,36 @@ public class ResourceLibrary
     /// </summary>
     public List<string> Folders { get; set; } = new();
 
+    /// <summary>
+    /// 逐目录「本层可不可以直接放资料」的<b>例外表</b>。
+    /// <para>★ 只登记偏离默认的那些目录，绝大多数目录不会出现在这里 —— 这样第 1 层（顶层目录）
+    /// 默认只装子目录，而「综合资料」这种人想直接丢文件时勾一下即可，不必再造两层空壳。</para>
+    /// <para>默认规则见 <c>ResourceLibraryService.DefaultFileDepth</c>：1–2 层不可放，第 3 层起可放。</para>
+    /// <para>键是规范化的目录键（用 | 连接），改名 / 移动时随目录一起搬。</para>
+    /// </summary>
+    public Dictionary<string, bool> FolderFileRules { get; set; } = new();
+
     public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// 目录树与磁盘文件夹的差异（扫描 <c>resources</c> 目录得出）。
+/// <para>★ 只是「报告」，扫描绝不改动任何东西；要不要应用、应用哪几条，由用户在界面上勾。</para>
+/// </summary>
+public class ResourceSyncDiff
+{
+    /// <summary>磁盘上有、目录表里没有的目录（多半是在资源管理器里新建的）。</summary>
+    public List<string> NewFolders { get; set; } = new();
+
+    /// <summary>目录表里有、磁盘上已经找不到的目录（在资源管理器里删掉或改名了）。</summary>
+    public List<string> GoneFolders { get; set; } = new();
+
+    /// <summary>磁盘上有、索引里没有的文件（绝对路径，已排除 Office 临时文件 / 隐藏文件）。</summary>
+    public List<string> NewFiles { get; set; } = new();
+
+    /// <summary>索引里有、磁盘上副本已经不见了的条目。</summary>
+    public List<ResourceItem> MissingFiles { get; set; } = new();
+
+    public bool IsEmpty => NewFolders.Count == 0 && GoneFolders.Count == 0
+                           && NewFiles.Count == 0 && MissingFiles.Count == 0;
 }

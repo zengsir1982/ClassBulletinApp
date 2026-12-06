@@ -11,26 +11,53 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="False">
-            <TextBlock Text="个人日程" FontSize="18" FontWeight="SemiBold"
-                       Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
-            <TextBlock Text="只存本机，不随包同步；课表、待办仍由各自页面维护。"
-                       FontSize="12" Foreground="{DynamicResource MutedBrush}"
-                       VerticalAlignment="Center" Margin="12,0,0,0"/>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <CheckBox x:Name="ChkMerge" Content="合并周期日程" FontSize="12" VerticalAlignment="Center"
-                          IsChecked="True" Margin="0,0,18,0"
-                          Click="ChkMerge_Click"
-                          ToolTip="勾选：同一条周期日程只占一行，按「下一次发生」排序（默认）&#x0a;不勾选：每次发生各占一行，严格按时间顺序"/>
-                <TextBlock Text="显示" FontSize="12" Foreground="{DynamicResource MutedBrush}"
-                           VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <ComboBox x:Name="CbRange" Width="130" FontSize="13" VerticalAlignment="Center">
-                    <ComboBoxItem Content="全部" Tag="all"/>
-                    <ComboBoxItem Content="今天" Tag="today"/>
-                    <ComboBoxItem Content="未来 7 天" Tag="week"/>
-                </ComboBox>
-            </StackPanel>
-        </DockPanel>
+        <!-- 标题行与「搜索行」分开两排：一行塞标题 + 勾选 + 范围 + 搜索框，窗口最窄时会被挤掉 -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" LastChildFill="False">
+                <TextBlock Text="个人日程" FontSize="18" FontWeight="SemiBold"
+                           Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox x:Name="ChkMerge" Content="合并周期日程" FontSize="12" VerticalAlignment="Center"
+                              IsChecked="True" Margin="0,0,18,0"
+                              Click="ChkMerge_Click"
+                              ToolTip="勾选：同一条周期日程只占一行，按「下一次发生」排序（默认）&#x0a;不勾选：每次发生各占一行，严格按时间顺序"/>
+                    <TextBlock Text="显示" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="CbRange" Width="130" FontSize="13" VerticalAlignment="Center">
+                        <ComboBoxItem Content="全部" Tag="all"/>
+                        <ComboBoxItem Content="今天" Tag="today"/>
+                        <ComboBoxItem Content="未来 7 天" Tag="week"/>
+                    </ComboBox>
+                </StackPanel>
+            </DockPanel>
+
+            <Grid Grid.Row="1" Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MinWidth="0"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="只存本机，不随包同步；课表、待办仍由各自页面维护。"
+                           FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           ToolTip="只存本机，不随包同步；课表、待办仍由各自页面维护。"/>
+                <!-- 搜索：提示文字另铺一层 TextBlock（不能靠 TextBox 自己的 Foreground） -->
+                <Grid Grid.Column="1" Width="230" Margin="12,0,0,0">
+                    <TextBox x:Name="TxtSearch" FontSize="13" Height="28" Padding="8,4"
+                             VerticalContentAlignment="Center"
+                             TextChanged="TxtSearch_TextChanged"
+                             KeyDown="TxtSearch_KeyDown"
+                             ToolTip="按标题、备注、班级、分类搜索；清空即恢复显示全部"/>
+                    <TextBlock x:Name="TxtSearchHint" Text="搜索标题 / 备注 / 班级…" FontSize="13"
+                               Margin="10,0,0,0" VerticalAlignment="Center"
+                               Foreground="{DynamicResource HintBrush}" IsHitTestVisible="False"/>
+                </Grid>
+            </Grid>
+        </Grid>
 
         <Border Grid.Row="1" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="1" CornerRadius="8" Padding="4">
@@ -39,6 +66,7 @@
                 <ListBox x:Name="AgendaList" BorderThickness="0" Background="Transparent"
                          HorizontalContentAlignment="Stretch"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         SelectionMode="Extended"
                          MouseDoubleClick="AgendaList_MouseDoubleClick"
                          KeyDown="AgendaList_KeyDown">
                     <ListBox.ItemTemplate>
@@ -128,8 +156,8 @@
             <TextBlock Grid.Column="1" FontSize="12" MinWidth="0"
                        Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
                        Margin="14,0,12,0" TextTrimming="CharacterEllipsis"
-                       Text="点行首圆圈标记完成；双击一行可编辑；Delete 键可删除。周期日程点「展开」可按天操作。"
-                       ToolTip="点行首圆圈标记完成；双击一行可编辑；Delete 键可删除。&#x0a;周期日程点「展开」后，可按天打勾 / 只改这一次。"/>
+                       Text="Ctrl / Shift 可多选，Delete 键删除选中项；双击一行可编辑；圆圈标记完成。"
+                       ToolTip="Ctrl / Shift 可多选，Delete 键删除选中项；双击一行可编辑。&#x0a;点行首圆圈标记完成；周期日程点「展开」后可按天操作。"/>
             <StackPanel x:Name="ButtonBar" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="导出…" Click="BtnExport_Click" Padding="12,6" FontSize="13"
                         ToolTip="把分类和全部日程导出为 JSON，可用于备份或迁移到另一台机器"/>
@@ -137,7 +165,12 @@
                         ToolTip="从 JSON 导入；同 Id 的日程可选保留本机或整包覆盖"/>
                 <Button Content="＋ 新增" Click="BtnAdd_Click" Padding="14,6" FontSize="13" Margin="16,0,0,0"/>
                 <Button Content="编辑" Click="BtnEdit_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
-                <Button Content="删除" Click="BtnDelete_Click" Padding="14,6" FontSize="13" Margin="8,0,0,0"/>
+                <Button x:Name="BtnDelete" Content="删除" Click="BtnDelete_Click"
+                        Padding="14,6" FontSize="13" Margin="8,0,0,0"
+                        ToolTip="删除选中项：Ctrl / Shift 多选后可一次删多条&#x0a;周期日程选中某一天 = 只删那一天；选中母版行 = 整条系列"/>
+                <Button x:Name="BtnSelectAll" Content="全选" Click="BtnSelectAll_Click"
+                        Padding="12,6" FontSize="13" Margin="8,0,0,0"
+                        ToolTip="选中列表里所有行（Ctrl+A 同效）"/>
                 <Button Content="关闭" Click="BtnClose_Click" Padding="16,6" FontSize="13" Margin="16,0,0,0"/>
             </StackPanel>
         </Grid>

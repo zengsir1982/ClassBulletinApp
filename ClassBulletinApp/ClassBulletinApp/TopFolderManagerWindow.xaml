@@ -1,0 +1,103 @@
+<Window x:Class="ClassBulletinApp.TopFolderManagerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="管理顶层目录" Height="600" Width="700"
+        MinWidth="620" MinHeight="520" WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip" Background="{DynamicResource BarSurfaceBrush}">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                   Text="顶层目录是资料库最外面那一层大类（教学资料 / 班会材料 / 综合资料…）。这一层决定了目录树的样子：分得太细不好找，太粗又会让一棵树长得太深。"/>
+
+        <!-- ① 数量：只建议、不拦门 -->
+        <TextBlock x:Name="TxtCount" Grid.Row="1" Margin="0,12,0,0" FontSize="12.5" FontWeight="SemiBold"
+                   TextWrapping="Wrap" Foreground="{DynamicResource BodyBrush}"/>
+
+        <!-- ② 目录列表：每行永远把「本层可放资料」的当前状态摆在明面上 -->
+        <Border Grid.Row="2" Margin="0,8,0,0" CornerRadius="8" BorderThickness="1"
+                Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardEdgeBrush}">
+            <ListBox x:Name="FolderList" Margin="6" BorderThickness="0" Background="Transparent"
+                     HorizontalContentAlignment="Stretch" SelectionChanged="FolderList_SelectionChanged"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Detail}" FontSize="11.5" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource MutedBrush}"/>
+                            </StackPanel>
+                            <Border Grid.Column="1" CornerRadius="9" Padding="8,2" Margin="8,0,0,0"
+                                    VerticalAlignment="Center"
+                                    Background="{Binding RuleBack}" BorderBrush="{Binding RuleEdge}" BorderThickness="1">
+                                <TextBlock Text="{Binding RuleText}" FontSize="11"
+                                           Foreground="{Binding RuleInk}"/>
+                            </Border>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <!-- ③ 对选中目录的动作 -->
+        <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False">
+            <Button x:Name="BtnUp" Content="上移" Click="BtnUp_Click" Padding="10,3" FontSize="12"
+                    DockPanel.Dock="Left" ToolTip="调整顶层目录在目录树里的先后顺序"/>
+            <Button x:Name="BtnDown" Content="下移" Click="BtnDown_Click" Padding="10,3" FontSize="12"
+                    DockPanel.Dock="Left" Margin="6,0,0,0"/>
+            <Button x:Name="BtnRename" Content="改名…" Click="BtnRename_Click" Padding="10,3" FontSize="12"
+                    DockPanel.Dock="Left" Margin="6,0,0,0"/>
+            <Button x:Name="BtnRule" Content="本层可放资料" Click="BtnRule_Click" Padding="10,3" FontSize="12"
+                    DockPanel.Dock="Left" Margin="6,0,0,0"
+                    ToolTip="切换这一层能不能直接放资料（不影响已经在里面的东西）"/>
+            <Button x:Name="BtnDelete" Content="删除…" Click="BtnDelete_Click" Padding="10,3" FontSize="12"
+                    DockPanel.Dock="Left" Margin="6,0,0,0"
+                    ToolTip="里面有资料就删不掉：要么合并到别的顶层目录，要么到目录树里逐份处理"/>
+        </DockPanel>
+
+        <!-- ④ 合并：把 A 并进 B -->
+        <Border Grid.Row="4" Margin="0,12,0,0" CornerRadius="8" Padding="10,9" BorderThickness="1"
+                Background="{DynamicResource CardSoftBrush}" BorderBrush="{DynamicResource LineBrush}">
+            <StackPanel>
+                <TextBlock FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource BodyBrush}"
+                           Text="合并 = 把左边的目录并成右边那个的同一层（不是塞进去当子目录）：左边直接放的资料进右边这一层，左边的子目录挂到右边同一位置，同名子目录并进同一个。"/>
+                <DockPanel Margin="0,8,0,0" LastChildFill="False">
+                    <TextBlock Text="把" FontSize="12.5" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+                    <ComboBox x:Name="CbMergeFrom" Width="150" FontSize="12.5" Margin="6,0,0,0"
+                              DockPanel.Dock="Left" SelectionChanged="MergeChoice_Changed"/>
+                    <TextBlock Text="并进" FontSize="12.5" VerticalAlignment="Center" Margin="8,0,0,0"
+                               DockPanel.Dock="Left"/>
+                    <ComboBox x:Name="CbMergeInto" Width="150" FontSize="12.5" Margin="6,0,0,0"
+                              DockPanel.Dock="Left" SelectionChanged="MergeChoice_Changed"/>
+                    <Button x:Name="BtnMerge" Content="合并…" Click="BtnMerge_Click" Padding="12,3" FontSize="12"
+                            DockPanel.Dock="Left" Margin="10,0,0,0"/>
+                </DockPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- ⑤ 一句话说明：选中项的内容统计 / 为什么删不掉 / 上次操作的结果 -->
+        <TextBlock x:Name="TxtNote" Grid.Row="5" Margin="0,10,0,0" FontSize="12" TextWrapping="Wrap"
+                   Foreground="{DynamicResource MutedBrush}"/>
+
+        <DockPanel Grid.Row="6" Margin="0,14,0,0" LastChildFill="False">
+            <Button x:Name="BtnNew" Content="新建顶层目录…" Click="BtnNew_Click" Padding="12,4" FontSize="12.5"
+                    DockPanel.Dock="Left"/>
+            <Button Content="关闭" Click="BtnClose_Click" Padding="20,4" FontSize="12.5"
+                    DockPanel.Dock="Right" IsDefault="True"/>
+        </DockPanel>
+    </Grid>
+</Window>

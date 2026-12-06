@@ -69,11 +69,43 @@ public partial class AgendaManagerWindow : Window
         InitializeComponent();
         CbRange.SelectedIndex = 0;
         CbRange.SelectionChanged += (_, _) => Reload();
+        AgendaList.SelectionChanged += (_, _) => UpdateDeleteButton();
         Reload();
         GlassChrome.Prepare(this);
     }
 
     private void ChkMerge_Click(object sender, RoutedEventArgs e) => Reload();
+
+    /// <summary>搜索关键字（标题 / 备注 / 班级 / 分类），空串表示不筛选。</summary>
+    private string Query => (TxtSearch.Text ?? "").Trim();
+
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (TxtSearchHint != null)
+            TxtSearchHint.Visibility = string.IsNullOrEmpty(TxtSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+        if (AgendaList == null) return;   // XAML 解析阶段就会触发一次，此时列表还没建好
+        Reload();
+    }
+
+    private void TxtSearch_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != System.Windows.Input.Key.Escape) return;
+        e.Handled = true;
+        TxtSearch.Text = "";
+    }
+
+    /// <summary>一条日程是否命中关键字。分类名、关联班级也参与匹配，「找上周那条教研」才找得回来。</summary>
+    private bool Matches(AgendaItem it, string q)
+    {
+        if (q.Length == 0) return true;
+        static bool Has(string? s, string q)
+            => !string.IsNullOrEmpty(s) && s.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+        if (Has(it.Title, q) || Has(it.Note, q)) return true;
+        if (Has(PersonalAgendaService.NameOf(_board, it.Kind), q)) return true;
+        foreach (var c in it.Classes ?? new List<string>())
+            if (Has(c, q)) return true;
+        return false;
+    }
 
     private void Reload()
     {
@@ -102,11 +134,13 @@ public partial class AgendaManagerWindow : Window
         var rows = new List<Row>();
         var periodicBuckets = new Dictionary<string, List<Row>>(StringComparer.Ordinal);
         int periodicCount = 0;
+        string q = Query;
         for (var day = from; day <= to; day = day.AddDays(1))
         {
             foreach (var occ in PersonalAgendaService.OccurrencesForDate(_board, day))
             {
                 var it = occ.Item;
+                if (!Matches(it, q)) continue;   // 搜索：按条目匹配，周期日程整条命中或整条不命中
                 bool periodic = !string.Equals(it.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase);
                 string classes = (it.Classes == null || it.Classes.Count == 0)
                     ? "未关联班级" : "关联 " + string.Join("、", it.Classes);
@@ -191,9 +225,24 @@ public partial class AgendaManagerWindow : Window
 
         AgendaList.ItemsSource = ordered;
         TxtCount.Text = "共 " + ordered.Count + " 行"
-            + (MergePeriodic && periodicCount > 0 ? "（" + periodicCount + " 条周期已合并）" : "");
+            + (MergePeriodic && periodicCount > 0 ? "（" + periodicCount + " 条周期已合并）" : "")
+            + (q.Length > 0 ? " · 匹配「" + q + "」" : "");
+        TxtEmpty.Text = q.Length > 0
+            ? "没有匹配「" + q + "」的日程，换个关键字或清空搜索框。"
+            : "还没有自定义日程，点下面的「新增」加一条。";
         TxtEmpty.Visibility = ordered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         AgendaList.Visibility = ordered.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateDeleteButton();
+    }
+
+    /// <summary>删除按钮跟着选中条数变文字 —— 一条时是「删除」，多条时明确写出「批量删除 3 条」。</summary>
+    private void UpdateDeleteButton()
+    {
+        if (BtnDelete == null) return;
+        int n = SelectedRows.Count;
+        BtnDelete.Content = n > 1 ? "批量删除 " + n + " 条" : "删除";
+        BtnDelete.IsEnabled = n > 0;
+        if (BtnSelectAll != null) BtnSelectAll.IsEnabled = n < AgendaList.Items.Count;
     }
 
     /// <summary>周期规则的人话说明，占母版行的日期列，并作为「周期」徽标的内容。</summary>
@@ -230,6 +279,9 @@ public partial class AgendaManagerWindow : Window
     }
 
     private Row? SelectedRow => AgendaList.SelectedItem as Row;
+
+    /// <summary>当前选中的全部行（Ctrl / Shift 多选）；删除、批量删除都只认这个集合。</summary>
+    private List<Row> SelectedRows => AgendaList.SelectedItems.OfType<Row>().ToList();
 
     private void ExpandButton_Click(object sender, RoutedEventArgs e)
     {
@@ -268,6 +320,57 @@ public partial class AgendaManagerWindow : Window
     internal string DiagHintText => ButtonBar.Parent is Grid g
         ? (g.Children.OfType<TextBlock>().Skip(1).FirstOrDefault()?.Text ?? "") : "";
 
+    // ---- 诊断钩子：搜索 / 多选 / 批量删除 ----
+    internal string DiagSearchText => TxtSearch.Text ?? "";
+    internal void DiagSetSearch(string q)
+    {
+        TxtSearch.Text = q ?? "";
+        Reload();
+    }
+    internal int DiagRowCount => DiagRows.Count;
+    internal string DiagCountText => TxtCount.Text;
+    internal bool DiagSearchHintVisible => TxtSearchHint.Visibility == Visibility.Visible;
+    internal void DiagSelectAllRows()
+    {
+        AgendaList.SelectAll();
+        UpdateDeleteButton();
+    }
+    internal string DiagDeleteButtonText => BtnDelete.Content?.ToString() ?? "";
+    internal bool DiagDeleteEnabled => BtnDelete.IsEnabled;
+    /// <summary>批量删除的确认文案（不弹框，供断言核对「否 = 不删」这类语义）。</summary>
+    internal string DiagDeleteSummary()
+    {
+        var rows = SelectedRows;
+        return rows.Count == 0 ? "" : DescribePlan(BuildDeletePlan(rows));
+    }
+    /// <summary>不弹框直接按当前选择执行删除（诊断用；生产入口一定有确认框）。</summary>
+    internal (int Whole, int Days) DiagDeleteSelectedQuiet()
+    {
+        var plan = BuildDeletePlan(SelectedRows);
+        ApplyPlan(plan);
+        Reload();
+        return (plan.Whole.Count, plan.DayCount);
+    }
+    /// <summary>走完整的删除流程（含确认框），配合 DiagConfirm 验证「点否 = 不删」。</summary>
+    internal void DiagDeleteSelected() => DeleteSelected();
+    internal void DiagSelectOnly(int index)
+    {
+        AgendaList.SelectedItems.Clear();
+        if (index >= 0 && index < AgendaList.Items.Count) AgendaList.SelectedItems.Add(AgendaList.Items[index]);
+        UpdateDeleteButton();
+    }
+    internal void DiagSelectRange(int from, int to)
+    {
+        AgendaList.SelectedItems.Clear();
+        for (int i = Math.Max(0, from); i <= to && i < AgendaList.Items.Count; i++)
+            AgendaList.SelectedItems.Add(AgendaList.Items[i]);
+        UpdateDeleteButton();
+    }
+    internal int DiagBoardItemCount => _board.Items?.Count ?? 0;
+    internal IReadOnlyList<string> DiagBoardTitles
+        => (_board.Items ?? new List<AgendaItem>()).Select(x => x.Title ?? "").ToList();
+    internal int DiagSelectedCount => AgendaList.SelectedItems.Count;
+
     private void BtnAdd_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new AgendaEditWindow { Owner = this };
@@ -303,8 +406,7 @@ public partial class AgendaManagerWindow : Window
         Store.SavePersonalAgenda(_board);
         if (!string.IsNullOrWhiteSpace(Store.LastWriteError))
         {
-            MessageBox.Show("完成标记没存上：" + Store.LastWriteError, "个人日程",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            Warn("完成标记没存上：" + Store.LastWriteError, MessageBoxImage.Error);
             return;
         }
         Reload();
@@ -312,12 +414,20 @@ public partial class AgendaManagerWindow : Window
 
     private void AgendaList_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (e.Key == System.Windows.Input.Key.Delete) DeleteSelected();
+        if (e.Key == System.Windows.Input.Key.Delete) { DeleteSelected(); e.Handled = true; return; }
+        // Ctrl+A 全选：多选删除全靠它一次挑完
+        if (e.Key == System.Windows.Input.Key.A
+            && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0)
+        {
+            AgendaList.SelectAll();
+            UpdateDeleteButton();
+            e.Handled = true;
+        }
     }
 
     private void EditSelected()
     {
-        var row = SelectedRow;
+        var row = SelectedRow ?? SelectedRows.FirstOrDefault();
         if (row == null) { MessageBox.Show("请先选一条日程。", "个人日程"); return; }
         // 母版行 = 整条系列（不带实例日期）；展开的子行 = 那一次（保存时弹窗问范围）
         DateTime? instance = row.IsPeriodicGroup ? null : row.Occurrence.Date;
@@ -327,38 +437,169 @@ public partial class AgendaManagerWindow : Window
 
     private void BtnDelete_Click(object sender, RoutedEventArgs e) => DeleteSelected();
 
+    private void BtnSelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        AgendaList.SelectAll();
+        UpdateDeleteButton();
+    }
+
+    /// <summary>一次删除的“账”：整条删掉哪些母版、周期里只挖掉哪几天。</summary>
+    private sealed class DeletePlan
+    {
+        public List<AgendaItem> Whole { get; } = new();
+        public Dictionary<string, List<string>> Dates { get; } = new(StringComparer.Ordinal);
+        /// <summary>去掉重复源（母版行 + 它的子行同时选中时，母版赢）。</summary>
+        public int DayCount => Dates.Values.Sum(v => v.Count);
+        public int Total => Whole.Count + DayCount;
+        public bool IsEmpty => Total == 0;
+    }
+
+    /// <summary>
+    /// 把选中的行翻译成删除计划：
+    /// 母版行 / 一次性日程 = 整条删；周期日程的某一天 = 只挖掉那一天（写 ExcludedDates）。
+    /// </summary>
+    private static DeletePlan BuildDeletePlan(IEnumerable<Row> rows)
+    {
+        var plan = new DeletePlan();
+        var wholeIds = new HashSet<string>(StringComparer.Ordinal);
+        var picked = new List<Row>();
+        foreach (var row in rows)
+        {
+            bool periodicInstance = !row.IsPeriodicGroup
+                && !string.Equals(row.Source.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase);
+            if (!periodicInstance)
+            {
+                if (wholeIds.Add(row.Source.Id)) plan.Whole.Add(row.Source);
+                continue;
+            }
+            picked.Add(row);
+        }
+        // 整条已删的系列，它的单日记录就没有意义了，省得列表里出现一堆无用日期
+        foreach (var row in picked)
+        {
+            if (wholeIds.Contains(row.Source.Id)) continue;
+            if (!plan.Dates.TryGetValue(row.Source.Id, out var days))
+                plan.Dates[row.Source.Id] = days = new List<string>();
+            string key = row.Occurrence.Date.ToString("yyyy-MM-dd");
+            if (!days.Contains(key)) days.Add(key);
+        }
+        return plan;
+    }
+
+    /// <summary>批量删除的确认文案：把「整条删几条 / 只删几天」说清楚，不让人盲点。</summary>
+    private static string DescribePlan(DeletePlan plan)
+    {
+        var lines = new List<string> { "将删除选中的 " + plan.Total + " 条：" };
+        if (plan.Whole.Count > 0)
+            lines.Add("· 整条删除 " + plan.Whole.Count + " 条（一次性日程 / 周期母版）");
+        if (plan.DayCount > 0)
+            lines.Add("· 周期日程里只删 " + plan.DayCount + " 天（其他日期照常）");
+        lines.Add("");
+        lines.Add("只改本机个人日程，不影响课表。确定继续？");
+        if (plan.DayCount > 0)
+            lines.Add("（要整条删掉某条周期日程，请取消后选中它的母版行，或用「编辑」里删除整条）");
+        return string.Join("\n", lines);
+    }
+
+    private void ApplyPlan(DeletePlan plan)
+    {
+        foreach (var item in plan.Whole) PersonalAgendaService.RemoveItem(_board, item.Id);
+        foreach (var kv in plan.Dates)
+        {
+            var item = _board.Items.FirstOrDefault(x => x.Id == kv.Key);
+            if (item == null) continue;
+            item.ExcludedDates ??= new List<string>();
+            foreach (string day in kv.Value)
+                if (!item.ExcludedDates.Contains(day)) item.ExcludedDates.Add(day);
+        }
+        Store.SavePersonalAgenda(_board);
+    }
+
     private void DeleteSelected()
     {
-        var row = SelectedRow;
-        if (row == null) { MessageBox.Show("请先选一条日程。", "个人日程"); return; }
-        // 母版行 = 整条系列直接删（不弹范围）；展开的子行 = 周期实例，弹窗问是这次还是整条
-        bool periodic = !row.IsPeriodicGroup
-                        && !string.Equals(row.Source.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase);
-        MessageBoxResult scope = periodic
-            ? MessageBox.Show("「" + row.Source.Title + "」是周期日程。这次删除应用到哪里？\n\n"
-                + "是（默认）= 仅这一次：其他周 / 天照常\n"
-                + "否 = 整条系列：所有实例都不再出现\n"
-                + "取消 = 不删",
-                "个人日程", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes)
-            : MessageBox.Show("确定删除「" + row.Source.Title + "」？\n只删本机这条日程，不影响课表。",
-                "个人日程", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (scope == MessageBoxResult.Cancel) return;
+        var rows = SelectedRows;
+        if (rows.Count == 0) { MessageBox.Show("请先选一条日程（Ctrl / Shift 可多选）。", "个人日程"); return; }
 
-        if (periodic && scope == MessageBoxResult.Yes)
+        if (rows.Count == 1) { DeleteOne(rows[0]); return; }
+
+        // 多选：先汇总成一份计划，只问一次
+        var plan = BuildDeletePlan(rows);
+        if (plan.IsEmpty) return;
+        if (Confirm(DescribePlan(plan), MessageBoxButton.YesNo, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        CommitDelete(plan);
+    }
+
+    /// <summary>
+    /// 确认框的唯一出口。诊断（--ui-check）没法点按钮，靠 <see cref="DiagConfirm"/> 注入
+    /// 「用户点了什么」，这样「点否不删」这种语义才测得出来。
+    /// </summary>
+    private MessageBoxResult Confirm(string text, MessageBoxButton buttons, MessageBoxResult def)
+        => DiagConfirm != null ? DiagConfirm(text) : MessageBox.Show(text, "个人日程", buttons,
+            MessageBoxImage.Question, def);
+
+    internal Func<string, MessageBoxResult>? DiagConfirm;
+
+    /// <summary>单条删除：一次性 / 母版行问一次；周期实例问「这一次还是整条系列」。</summary>
+    private void DeleteOne(Row row)
+    {
+        bool periodicInstance = !row.IsPeriodicGroup
+            && !string.Equals(row.Source.Repeat ?? "", AgendaRepeat.None, StringComparison.OrdinalIgnoreCase);
+
+        if (periodicInstance)
         {
-            string key = row.Occurrence.Date.ToString("yyyy-MM-dd");
-            row.Source.ExcludedDates ??= new List<string>();
-            if (!row.Source.ExcludedDates.Contains(key)) row.Source.ExcludedDates.Add(key);
+            var scope = Confirm("「" + row.Source.Title + "」是周期日程。这次删除应用到哪里？\n\n"
+                + "是（默认）= 仅这一次：其他周 / 天照常\n"
+                + "否 = 整条系列：所有日期都不再出现\n"
+                + "取消 = 不删",
+                MessageBoxButton.YesNoCancel, MessageBoxResult.Yes);
+            // ★ 只认 Yes / No，其余（取消、右上角关闭）一律不删
+            if (scope == MessageBoxResult.Yes)
+            {
+                var plan = new DeletePlan();
+                plan.Dates[row.Source.Id] = new List<string> { row.Occurrence.Date.ToString("yyyy-MM-dd") };
+                CommitDelete(plan);
+            }
+            else if (scope == MessageBoxResult.No)
+            {
+                var plan = new DeletePlan();
+                plan.Whole.Add(row.Source);
+                CommitDelete(plan);
+            }
+            return;
         }
-        else PersonalAgendaService.RemoveItem(_board, row.Source.Id);
-        Store.SavePersonalAgenda(_board);
+
+        string ask = row.IsPeriodicGroup
+            ? "确定删除整条周期日程「" + row.Source.Title + "」？\n这条系列的所有日期都不再出现，只改本机。"
+            : "确定删除「" + row.Source.Title + "」？\n只删本机这条日程，不影响课表。";
+        // ★ 老代码这里只判了 Cancel，YesNo 里点「否」= No 也会往下删 —— 就是这个 bug
+        if (Confirm(ask, MessageBoxButton.YesNo, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+        var single = new DeletePlan();
+        single.Whole.Add(row.Source);
+        CommitDelete(single);
+    }
+
+    /// <summary>落盘 + 报错 + 刷新。删除动作只有这一个出口。</summary>
+    private void CommitDelete(DeletePlan plan)
+    {
+        ApplyPlan(plan);
         if (!string.IsNullOrWhiteSpace(Store.LastWriteError))
         {
-            MessageBox.Show("删除失败：" + Store.LastWriteError, "个人日程",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            Warn("删除失败：" + Store.LastWriteError, MessageBoxImage.Error);
             return;
         }
         Reload();
+    }
+
+    /// <summary>
+    /// 出错提示的唯一出口。诊断（--ui-check）里 EnablePersistence=false 会让「保存失败」必然出现，
+    /// 真弹 MessageBox 会把自动化整轮卡死（用户看到的就是诊断一直不结束）——诊断下只记进 DiagErrors。
+    /// </summary>
+    internal List<string>? DiagErrors;
+    private void Warn(string text, MessageBoxImage icon = MessageBoxImage.Warning)
+    {
+        if (DiagErrors != null) { DiagErrors.Add(text); return; }
+        MessageBox.Show(text, "个人日程", MessageBoxButton.OK, icon);
     }
 
     private void BtnExport_Click(object sender, RoutedEventArgs e)
