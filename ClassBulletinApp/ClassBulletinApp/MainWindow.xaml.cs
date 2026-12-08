@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
@@ -4147,6 +4147,44 @@ public partial class MainWindow : Window
         return (bell.Trim().Length > 0 ? bell.Trim().Replace('-', '–') : (row.PeriodText ?? ""));
     }
 
+    /// <summary>
+    /// 工作台课程行第一行到底写什么：<b>统一成「第N节 · HH:MM–HH:MM」</b>。
+    ///
+    /// <para><b>为什么要统一：</b>以前这一行直接取 <see cref="WorkbenchPeriodTime"/> 的结果 ——
+    /// 课表行带了时间就写时间（<c>15:45–16:25</c>），没带时间就退回节次（<c>第6节</c>）。
+    /// 同一张卡里三行各有各的样子，看着像数据错了，其实只是作息表里那几节没填时间。</para>
+    ///
+    /// <para><b>为什么不干脆只写时间：</b>老师嘴里说的是「第几节」，课表页、提醒、调课记录
+    /// 也全按节次说话；只写时间等于把节次藏起来。</para>
+    ///
+    /// <para><b>为什么不干脆只写节次：</b>「第 8 节 15:45 上课」这类判断（还剩几分钟、要不要抢占屏幕）
+    /// 老师得心算。两个都在，读起来最省事：节次在前定位，时间在后看钟。</para>
+    ///
+    /// <para>时间取不到（作息表没配这一节）就只写节次，不再出现「一天三行三种样式」。</para>
+    /// </summary>
+    internal static string WorkbenchPeriodLabel(ScheduleFile? schedule, PeriodRow row)
+    {
+        string period = (row.PeriodText ?? "").Trim();
+        if (period.Length == 0 && row.Period > 0) period = "第" + row.Period + "节";
+        string time = WorkbenchPeriodTime(schedule, row);
+        // WorkbenchPeriodTime 在没时间时会退回 PeriodText，别写成「第6节 · 第6节」
+        if (time.Length == 0 || string.Equals(time, period, StringComparison.Ordinal)) return period;
+        if (period.Length == 0) return time;
+        return period + " · " + time;
+    }
+
+    /// <summary>
+    /// 课程行的原始时间段（<c>10:00–10:45</c>），给「只看当前」当数据源用。
+    /// <para>★ 与 <see cref="WorkbenchPeriodLabel"/> 分开：那个是展示文案（带「第N节 ·」前缀），
+    /// 这个只留时间。作息表里这一节没配时间时返回空串 —— 让调用方走「没配时间」兜底，
+    /// 而不是把「第6节」三个字当成时间硬解析。</para>
+    /// </summary>
+    internal static string WorkbenchPeriodRange(ScheduleFile? schedule, PeriodRow row)
+    {
+        string t = WorkbenchPeriodTime(schedule, row);
+        return t.IndexOf(':') >= 0 ? t : "";
+    }
+
     private void RefreshWorkbench(AppSettings st, DateTime today)
     {
         if (WorkspacePolicy.ShouldShowClassroomWorkbench(BoardSyncService.IsClassroomMachine))
@@ -4179,7 +4217,8 @@ public partial class MainWindow : Window
             if (changed) changedCount++;
             timeline.Add(new AgendaEntry
             {
-                Time = WorkbenchPeriodTime(schedule, r),
+                Time = WorkbenchPeriodLabel(schedule, r),
+                TimeRange = WorkbenchPeriodRange(schedule, r),
                 Title = lesson.DisplaySubject,
                 // ★ r234：说明只留班级 —— 教师课表的 Teacher 字段装的就是班级名（TeacherPrefix=「班级：」），
                 //   右上角已有调课 / 代课标记，再来一句「调课 · 任课 初二(3)班」就是同一个信息说两遍。
@@ -4349,10 +4388,9 @@ public partial class MainWindow : Window
         {
             var notices = Store.LoadNotifications();
             model.NoticeRows = WorkspaceCards.NoticeRows(notices, 3);
-            model.NoticeColors = WorkspaceCards.NoticeColorMap(notices, 3);
             model.NoticeMeta = notices.Count + " 条";
         }
-        catch { model.NoticeRows = new List<string>(); }
+        catch { model.NoticeRows = new List<WorkspaceCards.ClassBoardLine>(); }
 
         // ⑦ 消息台账
         try { model.LedgerText = WorkspaceCards.LedgerToday(BoardSyncService.LoadState(), today).Text; }
@@ -4415,7 +4453,8 @@ public partial class MainWindow : Window
             if (isChanged) changed++;
             timeline.Add(new AgendaEntry
             {
-                Time = WorkbenchPeriodTime(schedule, r),
+                Time = WorkbenchPeriodLabel(schedule, r),
+                TimeRange = WorkbenchPeriodRange(schedule, r),
                 Title = lesson.DisplaySubject,
                 Detail = (isChanged ? lesson.OverrideType + "课 · " : "")
                          + (string.IsNullOrWhiteSpace(lesson.Teacher) ? "" : "任课 " + lesson.Teacher),
@@ -4428,40 +4467,58 @@ public partial class MainWindow : Window
         }
 
         // 本班作业公示 / 缺交名单：★ 分成两张独立卡，后排一眼分清「要做什么」和「谁没交」
+        // ★ 每行分成「科目」+「内容」两段：卡片选了「跟随便签」时，科目跟便签的科目色、
+        //   内容跟便签的内容色。光靠一整行一个颜色，科目那一截永远显示成内容色（用户报的「科目没跟色」）。
         var homework = new List<WorkspaceCards.ClassBoardLine>();
         var hw = Store.LoadHomework();
         foreach (var h in hw?.LiveItems ?? Enumerable.Empty<HomeworkItem>())
+        {
+            string subject = (h.Subject ?? "").Trim();
+            string content = (h.Content ?? "").Trim();
             homework.Add(new WorkspaceCards.ClassBoardLine
             {
-                ClassKey = cls, Text = (h.Subject ?? "").Trim() + "：" + (h.Content ?? "").Trim(),
-                Tip = "作业公示 · " + (h.Subject ?? "").Trim(), HasSnapshot = true,
+                ClassKey = cls, Text = subject + "：" + content,
+                Head = subject, Sep = "：", Tail = content,
+                Tip = "作业公示 · " + subject, HasSnapshot = true,
                 TitleColor = h.SubjectStyle?.Color ?? "",
                 BodyColor = h.ContentStyle?.Color ?? ""
             });
+        }
         var missing = new List<WorkspaceCards.ClassBoardLine>();
         var miss = Store.PeekMissingBoard();
         foreach (var m in miss.LiveItems)
+        {
+            string subject = (m.Subject ?? "").Trim();
+            string students = (m.Students ?? "").Trim();
             missing.Add(new WorkspaceCards.ClassBoardLine
             {
-                ClassKey = cls, Text = (m.Subject ?? "").Trim() + "：" + (m.Students ?? "").Trim(),
-                Tip = "缺交名单 · " + (m.Subject ?? "").Trim(), HasSnapshot = true,
+                ClassKey = cls, Text = subject + "：" + students,
+                Head = subject, Sep = "：", Tail = students,
+                Tip = "缺交名单 · " + subject, HasSnapshot = true,
                 TitleColor = m.SubjectStyle?.Color ?? "",
                 BodyColor = m.ContentStyle?.Color ?? ""
             });
+        }
 
         var duty = new List<WorkspaceCards.ClassBoardLine>();
         string day = TodayDutyDayName();
         var dutyBoard = Store.LoadDuty();
         foreach (var d in dutyBoard.LiveItems.Where(x => x.Day == day || x.Day == "每天")
                                              .OrderBy(x => x.DayOrder()))
+        {
+            string role = (d.Duty ?? "").Trim();
+            string names = (d.Names ?? "").Trim();
             duty.Add(new WorkspaceCards.ClassBoardLine
             {
                 ClassKey = cls,
-                Text = (d.Duty ?? "").Trim() + (string.IsNullOrWhiteSpace(d.Names) ? "" : " · " + d.Names),
+                Text = role + (names.Length > 0 ? " · " + names : ""),
+                Head = role, Sep = " · ", Tail = names,
                 Tip = d.DayText(), HasSnapshot = true,
-                // 值日条目本身没有逐条样式，只有整张便签的标题色；正文色留空 = 跟随主题
-                TitleColor = dutyBoard.TitleStyle?.Color ?? ""
+                // 值日条目本身没有逐条样式：岗位跟便签标题色、人员跟便签正文色（各自为空 = 跟随主题）
+                TitleColor = dutyBoard.TitleStyle?.Color ?? "",
+                BodyColor = dutyBoard.ContentStyle?.Color ?? ""
             });
+        }
 
         List<Notification> notices;
         try { notices = Store.LoadNotifications(); }
@@ -4499,7 +4556,6 @@ public partial class MainWindow : Window
             DutyRows = duty,
             DutyMeta = day + " " + duty.Count + " 条",
             NoticeRows = noticeRows,
-            NoticeColors = WorkspaceCards.NoticeColorMap(notices, 3),
             NoticeMeta = notices.Count + " 条",
             LedgerText = ledger,
             Modules = WorkspaceModuleKeys.NormalizeClassroom(st.ClassroomWorkspaceModules),
@@ -5557,7 +5613,9 @@ public partial class MainWindow : Window
         var parsed = new List<(AgendaEntry Entry, TimeSpan Start, TimeSpan End)>();
         foreach (var e in all)
         {
-            string raw = (e.Time ?? "").Replace('–', '-').Replace('—', '-');
+            // ★ 优先用 TimeRange（真·时间段）；老调用方只填了 Time 也照样认，
+            //   TryParseTime 会从展示文案里取出最后一段「HH:MM–HH:MM」。
+            string raw = !string.IsNullOrWhiteSpace(e.TimeRange) ? e.TimeRange : (e.Time ?? "");
             if (TryParseTime(raw, out var s, out var end) && s <= end) parsed.Add((e, s, end));
         }
         if (parsed.Count == 0)
@@ -5576,13 +5634,31 @@ public partial class MainWindow : Window
         return future.Select(x => x.Entry).ToList();
     }
 
+    /// <summary>「HH:MM–HH:MM」，连字符可写成 <c>-</c> / <c>–</c> / <c>—</c>。</summary>
+    private static readonly System.Text.RegularExpressions.Regex TimeRangeRx =
+        new(@"(?<h1>\d{1,2}):(?<m1>\d{2})\s*[-–—]\s*(?<h2>\d{1,2}):(?<m2>\d{2})",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// 从一段文字里取时间段。<para>★ 用正则取「最后一段 HH:MM–HH:MM」，不整串 <c>Split('-')</c>：
+    /// 展示文案可能是「第3节 · 10:00–10:45」，按连字符切开后前半段还带着节次，TimeSpan 直接解析失败，
+    /// 表现就是「只看当前」悄悄退回整天。</para>
+    /// </summary>
     private static bool TryParseTime(string range, out TimeSpan start, out TimeSpan end)
     {
         start = end = TimeSpan.Zero;
-        var parts = (range ?? "").Split('-');
-        return parts.Length == 2
-               && TimeSpan.TryParse(parts[0], out start)
-               && TimeSpan.TryParse(parts[1], out end);
+        if (string.IsNullOrWhiteSpace(range)) return false;
+        var all = TimeRangeRx.Matches(range);
+        if (all.Count == 0) return false;
+        var m = all[all.Count - 1];
+        if (!int.TryParse(m.Groups["h1"].Value, out int h1)
+            || !int.TryParse(m.Groups["m1"].Value, out int m1)
+            || !int.TryParse(m.Groups["h2"].Value, out int h2)
+            || !int.TryParse(m.Groups["m2"].Value, out int m2))
+            return false;
+        start = new TimeSpan(h1, m1, 0);
+        end = new TimeSpan(h2, m2, 0);
+        return true;
     }
 
     /// <summary>切换一级导航组：更新高亮与二级分段条，可选切到该组默认页。</summary>

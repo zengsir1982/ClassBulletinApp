@@ -51,12 +51,28 @@ public sealed class WorkbenchColumns
 /// </summary>
 public sealed class WbStyledLine
 {
+    /// <summary>不分段时整行的文字（分段时留空，避免同一行写两遍）。</summary>
     public string Text { get; init; } = "";
+
+    /// <summary>第一段（便签的「科目 / 岗位 / 标题」那一截）。空 = 不分段。</summary>
+    public string Head { get; init; } = "";
+    /// <summary>两段之间的分隔符（"：" / " · "）。</summary>
+    public string Sep { get; init; } = "";
+    /// <summary>第二段（便签的「内容 / 人员」那一截）。</summary>
+    public string Tail { get; init; } = "";
+
     public string ClassKey { get; init; } = "";
     public bool HasClass => !string.IsNullOrWhiteSpace(ClassKey);
     public string? TipOrNull => string.IsNullOrWhiteSpace(Tip) ? null : Tip;
     public string Tip { get; init; } = "";
+
+    /// <summary>不分段时的整行颜色。</summary>
     public System.Windows.Media.Brush Foreground { get; init; } = System.Windows.Media.Brushes.Black;
+    /// <summary>第一段颜色（便签标题色）；没设就是主题色。</summary>
+    public System.Windows.Media.Brush HeadForeground { get; init; } = System.Windows.Media.Brushes.Black;
+    /// <summary>第二段颜色（便签正文色）；没设就是主题色。</summary>
+    public System.Windows.Media.Brush TailForeground { get; init; } = System.Windows.Media.Brushes.Black;
+
     public System.Windows.FontWeight Weight { get; init; } = System.Windows.FontWeights.Normal;
 }
 
@@ -96,8 +112,8 @@ public sealed class WorkbenchModel
     /// <summary>逐张卡片的样式覆盖；没有键的卡跟随 <see cref="CardTextStyle"/>。</summary>
     public Dictionary<string, WorkbenchCardStyle>? CardStyles { get; set; }
 
-    /// <summary>通知公告各行对应的便签颜色，键 = <see cref="NoticeRows"/> 里那一行文字。</summary>
-    public Dictionary<string, NoteStyleColor> NoticeColors { get; set; } = new();
+    /// <summary>通知公告各行（标题 + 内容摘要）；颜色直接挂在行上，不再另配一张「行文字 → 颜色」的表。</summary>
+    public List<WorkspaceCards.ClassBoardLine> NoticeRows { get; set; } = new();
 
     /// <summary>今日值日：一行一个班，只列今天有值日的班。</summary>
     public List<WorkspaceCards.ClassBoardLine> DutyRows { get; set; } = new();
@@ -110,7 +126,6 @@ public sealed class WorkbenchModel
     /// <summary>顶部倒计时横幅；null = 没有未过期的事件，整块不出现。</summary>
     public WorkspaceCards.CountdownLead? Countdown { get; set; }
 
-    public List<string> NoticeRows { get; set; } = new();
     public string NoticeMeta { get; set; } = "";
 
     public string LedgerText { get; set; } = "";
@@ -335,7 +350,9 @@ public partial class WorkbenchView : UserControl
         HomeworkItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
         MissingItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
         DutyItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
-        NoticeItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomTextRowTemplate"] : (DataTemplate)Resources["WorkbenchRowTemplate"];
+        // 通知公告也走「带 Text / Tip 的行」：一行里写着「置顶 · 标题：内容摘要 · 日期」，
+        // 不再只有标题（只有标题时便签的正文色永远没机会出现）
+        NoticeItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
         // 大屏上「本班今日课程」+ 数量 + 切换按钮挤不进一行：数量已经写在卡片底部，这里让位
         TxtLessonMeta.Visibility = m.ClassroomMode ? Visibility.Collapsed : Visibility.Visible;
         if (m.ClassroomMode)
@@ -545,16 +562,17 @@ public partial class WorkbenchView : UserControl
     private void ApplyNoteColors(WorkbenchModel m)
     {
         var rowTpl = (DataTemplate)Resources[m.ClassroomMode ? "ClassroomRowTemplate" : "ClassBoardRowTemplate"];
-        var textTpl = (DataTemplate)Resources[m.ClassroomMode ? "ClassroomTextRowTemplate" : "WorkbenchRowTemplate"];
         var noteTpl = (DataTemplate)Resources["WorkbenchNoteRowTemplate"];
 
-        ApplyOne(WorkspaceModuleKeys.Notice, NoticeItems, textTpl, m.NoticeColors);
-        ApplyOne(WorkspaceModuleKeys.ClassroomHomework, HomeworkItems, rowTpl, null);
-        ApplyOne(WorkspaceModuleKeys.ClassroomMissing, MissingItems, rowTpl, null);
-        ApplyOne(WorkspaceModuleKeys.Duty, DutyItems, rowTpl, null);
+        // 通知公告现在也是 ClassBoardLine（标题 + 内容摘要 + 日期），和其它三张卡走完全一样的口径：
+        //   ① 有分段（Head/Sep/Tail）→ 科目/岗位/标题用标题色，内容/人员用正文色；
+        //   ② 没分段 → 整行一个颜色（正文色，空则标题色）。
+        ApplyOne(WorkspaceModuleKeys.Notice, NoticeItems, rowTpl);
+        ApplyOne(WorkspaceModuleKeys.ClassroomHomework, HomeworkItems, rowTpl);
+        ApplyOne(WorkspaceModuleKeys.ClassroomMissing, MissingItems, rowTpl);
+        ApplyOne(WorkspaceModuleKeys.Duty, DutyItems, rowTpl);
 
-        void ApplyOne(string key, System.Windows.Controls.ItemsControl host,
-            DataTemplate defaultTpl, Dictionary<string, NoteStyleColor>? noticeColors)
+        void ApplyOne(string key, System.Windows.Controls.ItemsControl host, DataTemplate defaultTpl)
         {
             bool inherit = m.CardStyles != null
                 && m.CardStyles.TryGetValue(key, out var st)
@@ -566,38 +584,44 @@ public partial class WorkbenchView : UserControl
             }
 
             var wrapped = new List<WbStyledLine>();
-            string firstTitle = "";
             foreach (var row in host.ItemsSource ?? Array.Empty<object>())
             {
-                string text, tip = "", cls = "", color;
+                string text = "", tip = "", cls = "", color = "";
+                string head = "", sep = "", tail = "", headColor = "", tailColor = "";
                 if (row is WorkspaceCards.ClassBoardLine line)
                 {
                     text = line.Text; tip = line.Tip; cls = line.ClassKey;
                     color = string.IsNullOrWhiteSpace(line.BodyColor) ? line.TitleColor : line.BodyColor;
-                    if (firstTitle.Length == 0) firstTitle = line.TitleColor;
+                    if (line.HasSplit)
+                    {
+                        head = line.Head; sep = line.Sep; tail = line.Tail;
+                        headColor = line.TitleColor; tailColor = line.BodyColor;
+                        text = "";      // 分段了就别把整行再写一遍
+                    }
                 }
                 else
                 {
+                    // 兼容：还有卡把纯字符串塞进来（管理员工具卡就是这么做的）
                     text = row?.ToString() ?? "";
-                    color = "";
-                    if (noticeColors != null && noticeColors.TryGetValue(text, out var nc))
-                    {
-                        color = string.IsNullOrWhiteSpace(nc.Body) ? nc.Title : nc.Body;
-                        if (firstTitle.Length == 0) firstTitle = nc.Title;
-                    }
                 }
+
                 wrapped.Add(new WbStyledLine
                 {
-                    Text = text, Tip = tip, ClassKey = cls,
-                    Foreground = NoteBrush(color, "WbContentBrush")
+                    Text = text, Head = head, Sep = sep, Tail = tail,
+                    Tip = tip, ClassKey = cls,
+                    Foreground = NoteBrush(color, "WbContentBrush"),
+                    HeadForeground = NoteBrush(headColor, "WbContentBrush"),
+                    TailForeground = NoteBrush(tailColor, "WbContentBrush")
                 });
             }
             host.ItemTemplate = noteTpl;
             host.ItemsSource = wrapped;
 
-            // 卡片标题用的是 MutedBrush；继承模式下让卡头也跟第一条便签的标题色走
-            if (_cards.TryGetValue(key, out var card) && !string.IsNullOrWhiteSpace(firstTitle))
-                card.Resources["MutedBrush"] = NoteBrush(firstTitle, "MutedBrush");
+            // ★ 只让「行」跟随便签，卡头标题不参与：这几张卡的标题一律跟随主题（MutedBrush）。
+            //   以前这里会把 MutedBrush 改成第一条便签的标题色，于是整张卡的标题跟着便签变色 ——
+            //   标题是卡片的身份标签（「作业公示」「今天值日」），它变来变去反而让人认不出是哪张卡。
+            //   注意：这里不能「清空」MutedBrush，只能不管它 —— ApplyCardStyles 每次渲染开头会先把
+            //   卡内的 MutedBrush 移除，这里再写一个 theme 色反而会把「单卡文字颜色」盖掉。
         }
     }
 
@@ -1157,6 +1181,24 @@ public partial class WorkbenchView : UserControl
     /// <summary>通知卡第一行当前的数据对象：验「跟随便签」有没有真的换成带颜色的行。</summary>
     internal object? DiagNoticeFirstItem => NoticeItems.ItemsSource?.Cast<object>().FirstOrDefault();
     internal bool DiagNoticeUsesStyledTemplate => ReferenceEquals(NoticeItems.ItemTemplate, Resources["WorkbenchNoteRowTemplate"]);
+
+    /// <summary>某张卡是否在自己的 Resources 里覆盖了某个画刷键（诊断用：验「卡头标题有没有被改色」）。</summary>
+    internal bool DiagCardHasBrushOverride(string key, string resourceKey)
+        => _cards.TryGetValue(key, out var card) && card.Resources.Contains(resourceKey);
+
+    /// <summary>任一卡片的第一行数据对象（诊断用）：验「科目 / 岗位 / 内容」有没有各自带上颜色。</summary>
+    internal object? DiagNoteFirstItem(string key)
+    {
+        System.Windows.Controls.ItemsControl? host = key switch
+        {
+            WorkspaceModuleKeys.ClassroomHomework => HomeworkItems,
+            WorkspaceModuleKeys.ClassroomMissing => MissingItems,
+            WorkspaceModuleKeys.Duty => DutyItems,
+            WorkspaceModuleKeys.Notice => NoticeItems,
+            _ => null
+        };
+        return host?.ItemsSource?.Cast<object>().FirstOrDefault();
+    }
     internal string DiagLayout => CurrentLayout();
     internal void DiagApplyOrder(string? layout) => ApplyCardOrder(layout);
     internal void DiagMoveCard(string key, int column, int index)
@@ -1709,7 +1751,7 @@ public partial class WorkbenchView : UserControl
         SplitRatioChanged?.Invoke(this, _columns);
     }
 
-    private static void SetRows(ItemsControl list, TextBlock? empty, List<string> rows)
+    private static void SetRows<T>(ItemsControl list, TextBlock? empty, List<T> rows)
     {
         list.ItemsSource = rows;
         list.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;

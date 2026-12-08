@@ -127,6 +127,17 @@ public class PersonalAgendaBoard
 public class AgendaEntry
 {
     public string Time { get; set; } = "";
+
+    /// <summary>
+    /// 这一条真正的时间段（<c>08:00-08:45</c> 这种原始写法，可含 <c>–</c> / <c>—</c>）。
+    /// <para>★ 课程卡「只看当前」按它判当前上到第几节。别去解析 <see cref="Time"/> ——
+    /// 那是给人看的展示文案，可能是「第3节 · 10:00–10:45」，也可能只有「第6节」；
+    /// 拿它当数据源会在文案改版时静默失效（r245 把这一行统一成「第N节 · 时间」后，
+    /// 「只看当前」就一直退回整天，谁也没报错）。</para>
+    /// <para>空 = 没有可用的时间段（作息表没配这一节），按「没配时间」处理。</para>
+    /// </summary>
+    public string TimeRange { get; set; } = "";
+
     public string Title { get; set; } = "";
     public string Detail { get; set; } = "";
     public string Kind { get; set; } = "";

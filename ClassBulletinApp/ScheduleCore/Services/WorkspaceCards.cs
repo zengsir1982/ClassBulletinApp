@@ -55,6 +55,29 @@ public static class WorkspaceCards
         /// <summary>来自原便签「内容 / 名单」的颜色（#RRGGBB），空 = 便签跟随主题。</summary>
         public string BodyColor { get; init; } = "";
 
+        /// <summary>
+        /// 「跟随便签」用的<b>第一段</b>文字：便签的「科目 / 岗位」那一截（<c>数学</c> / <c>纪律</c>）。
+        /// <para>★ 为什么另开字段而不是解析 <see cref="Text"/>：一行里「科目」和「内容」各自跟便签的
+        /// 标题色 / 正文色，靠 <c>Split("：")</c> 猜分隔符迟早猜错（内容里本身就有冒号）。
+        /// 空 = 这一行不分段，整行一个颜色（与老行为一致）。</para>
+        /// </summary>
+        public string Head { get; init; } = "";
+
+        /// <summary>第一段与第二段之间的分隔符（<c>：</c> / <c> · </c>）。空 = 不分段。</summary>
+        public string Sep { get; init; } = "";
+
+        /// <summary>「跟随便签」用的<b>第二段</b>文字：便签的「内容 / 名单」那一截。</summary>
+        public string Tail { get; init; } = "";
+
+        /// <summary>有没有可以双色渲染的分段。</summary>
+        public bool HasSplit => Head.Length > 0 && Tail.Length > 0;
+
+        /// <summary>
+        /// 纯字符串模板（<c>{Binding}</c>）拿到它时显示整行 —— 让「通知公告」这类卡
+        /// 既能用纯文字模板、也能用带颜色的模板，不用准备两套数据。
+        /// </summary>
+        public override string ToString() => Text;
+
         /// <summary>班名（给「教室机当前内容」按钮当目标用；占位行是空串）。</summary>
         public bool HasClass => !string.IsNullOrWhiteSpace(ClassKey);
     }
@@ -368,48 +391,56 @@ public static class WorkspaceCards
         public string? NoteTip => string.IsNullOrWhiteSpace(Note) ? null : Note;
     }
 
-    /// <summary>通知：置顶优先，其次按时间倒序，最多 max 行。</summary>
-    public static List<string> NoticeRows(IEnumerable<Notification>? list, int max = 3)
+    /// <summary>
+    /// 通知：置顶优先，其次按时间倒序，最多 max 行。
+    ///
+    /// <para><b>★ 一行里带上内容摘要，不只是标题：</b>以前这一行只有「标题 · 日期」，结果卡片选了
+    /// 「跟随便签」以后，便签的<b>正文色</b>永远没机会出现 —— 整张卡看着全跟了标题色，
+    /// 老师以为「内容颜色没生效」。现在写成「标题：内容摘要 · 日期」，标题段用标题色、
+    /// 内容段用正文色，两种颜色都在。</para>
+    /// </summary>
+    public static List<ClassBoardLine> NoticeRows(IEnumerable<Notification>? list, int max = 3)
     {
         var rows = (list ?? Enumerable.Empty<Notification>())
             .Where(x => x != null && x.IsLive)
             .OrderByDescending(x => x.Pinned)
             .ThenByDescending(x => x.CreatedAt)
+            .Take(max > 0 ? max : int.MaxValue)
             .Select(x =>
             {
-                string t = (x.Title ?? "").Trim();
-                if (t.Length == 0) t = "（无标题）";
-                return (x.Pinned ? "置顶 · " : "") + t + " · " + x.CreatedAt.ToString("MM-dd");
+                string title = (x.Title ?? "").Trim();
+                if (title.Length == 0) title = "（无标题）";
+                string prefix = x.Pinned ? "置顶 · " : "";
+                string body = OneLine(x.Content, 40);
+                string date = x.CreatedAt.ToString("MM-dd");
+                string head = prefix + title;
+                string text = head + (body.Length > 0 ? "：" + body : "") + " · " + date;
+                return new ClassBoardLine
+                {
+                    Text = text,
+                    Tip = title + "（" + x.CreatedAt.ToString("yyyy-MM-dd HH:mm") + "）\n"
+                          + (string.IsNullOrWhiteSpace(x.Content) ? "（没有内容）" : x.Content.Trim()),
+                    Head = head,
+                    Sep = body.Length > 0 ? "：" : " · ",
+                    Tail = body.Length > 0 ? body + " · " + date : date,
+                    TitleColor = (x.TitleStyle?.Color ?? "").Trim(),
+                    BodyColor = (x.ContentStyle?.Color ?? "").Trim()
+                };
             })
             .ToList();
-        return max > 0 && rows.Count > max ? rows.Take(max).ToList() : rows;
+        return rows;
     }
 
     /// <summary>
-    /// 通知公告那几行各自的便签颜色，键就是 <see cref="NoticeRows"/> 生成出来的那一行文字。
-    /// <para>★ 工作台的行是纯字符串，不想为了配色把整套行模型都换掉；用同一份文字做键即可一一对应。</para>
+    /// 把一段可能带换行 / 多空格的正文压成一行（工作台的行只有一行高，换行会被直接截掉），
+    /// 超过 <paramref name="max"/> 个字加省略号（全角三连点由 ToolTip 补全原文）。
     /// </summary>
-    public static Dictionary<string, NoteStyleColor> NoticeColorMap(IEnumerable<Notification>? list, int max = 3)
+    static string OneLine(string? raw, int max)
     {
-        var map = new Dictionary<string, NoteStyleColor>(StringComparer.Ordinal);
-        var rows = (list ?? Enumerable.Empty<Notification>())
-            .Where(x => x != null && x.IsLive)
-            .OrderByDescending(x => x.Pinned)
-            .ThenByDescending(x => x.CreatedAt)
-            .ToList();
-        if (max > 0 && rows.Count > max) rows = rows.Take(max).ToList();
-        foreach (var n in rows)
-        {
-            string t = (n.Title ?? "").Trim();
-            if (t.Length == 0) t = "（无标题）";
-            string row = (n.Pinned ? "置顶 · " : "") + t + " · " + n.CreatedAt.ToString("MM-dd");
-            map[row] = new NoteStyleColor
-            {
-                Title = (n.TitleStyle?.Color ?? "").Trim(),
-                Body = (n.ContentStyle?.Color ?? "").Trim()
-            };
-        }
-        return map;
+        string s = (raw ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+        while (s.Contains("  ")) s = s.Replace("  ", " ");
+        if (max > 0 && s.Length > max) s = s.Substring(0, max).TrimEnd() + "…";
+        return s;
     }
 
     /// <summary>台账摘要：今天发出多少条、收到多少条（撤回的不算已发）。</summary>

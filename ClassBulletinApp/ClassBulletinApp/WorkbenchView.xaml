@@ -51,12 +51,19 @@
             <TextBlock Text="{Binding}" FontSize="{DynamicResource WbRowSize}" Foreground="{DynamicResource BodyBrush}"
                        Margin="{DynamicResource WbRowMargin}" TextTrimming="CharacterEllipsis"/>
         </DataTemplate>
-        <!-- 「跟随便签」专用行：颜色由那一条便签自己的标题 / 科目 / 内容色决定 -->
+        <!-- 「跟随便签」专用行：一行里最多两段，各自跟便签的标题色 / 正文色。
+             ① Head + Sep + Tail = 分段（科目：内容 / 岗位 · 人员 / 标题：摘要 · 日期）
+             ② Text          = 不分段时整行一个颜色（Foreground）
+             ★ 空 Run 不占宽度，所以两种走法共用这一个模板，不用准备两套数据。 -->
         <DataTemplate x:Key="WorkbenchNoteRowTemplate">
-            <TextBlock Text="{Binding Text}" FontSize="{DynamicResource WbRowSize}"
-                       Foreground="{Binding Foreground}" FontWeight="{Binding Weight}"
+            <TextBlock FontSize="{DynamicResource WbRowSize}" FontWeight="{Binding Weight}"
                        Margin="{DynamicResource WbRowMargin}" TextTrimming="CharacterEllipsis"
-                       ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350"/>
+                       ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350">
+                <Run Text="{Binding Head, Mode=OneWay}" Foreground="{Binding HeadForeground, Mode=OneWay}"/>
+                <Run Text="{Binding Sep, Mode=OneWay}" Foreground="{Binding HeadForeground, Mode=OneWay}"/>
+                <Run Text="{Binding Tail, Mode=OneWay}" Foreground="{Binding TailForeground, Mode=OneWay}"/>
+                <Run Text="{Binding Text, Mode=OneWay}" Foreground="{Binding Foreground, Mode=OneWay}"/>
+            </TextBlock>
         </DataTemplate>
         <!-- 班级行：摘要一行，详情靠悬停（作业哪几科、缺交是谁，一行放不下） -->
         <DataTemplate x:Key="ClassBoardRowTemplate">
@@ -71,13 +78,6 @@
                        FontWeight="{DynamicResource WbContentWeight}"
                        TextWrapping="Wrap" Margin="{DynamicResource WbRowMargin}"
                        ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350"/>
-        </DataTemplate>
-        <!-- 通知这类纯字符串行的大屏形态：同样允许换行 -->
-        <DataTemplate x:Key="ClassroomTextRowTemplate">
-            <TextBlock Text="{Binding}" FontSize="{DynamicResource WbRowSize}"
-                       Foreground="{DynamicResource WbContentBrush}"
-                       FontWeight="{DynamicResource WbContentWeight}"
-                       TextWrapping="Wrap" Margin="{DynamicResource WbRowMargin}"/>
         </DataTemplate>
         <!-- 可点选的行（任教班）：选中态用主色浅底，不用系统蓝；行距压紧，6 个班也放得下 -->
         <Style x:Key="WorkbenchRowItem" TargetType="ListBoxItem">

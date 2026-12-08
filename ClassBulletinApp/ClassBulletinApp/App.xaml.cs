@@ -456,6 +456,8 @@ public partial class App : System.Windows.Application
                     "classroomworkbench" => DiagClassroomWorkbenchView(),
                     // r222/r223：电教管理员教室机的大屏标题 + 只看当前两节课
                     "classroomadmintitle" => DiagClassroomAdminTitleView(),
+                    // r246：教室机四张卡都「跟随便签」—— 科目 / 岗位 / 通知内容各自跟自己的颜色
+                    "classroomnotecolor" => DiagClassroomNoteColorView(),
                     "titleformatwin" => new WorkbenchTitleStyleWindow(),
                     // r230：教师机标题格式窗（精确磅值滑杆 5–48 + 加粗），与教室机的大屏档位窗分开截
                     "titleformatwinteacher" => new WorkbenchTitleStyleWindow(false),
@@ -8373,10 +8375,13 @@ public partial class App : System.Windows.Application
             // 工作台卡片颜色「跟随便签」：逐行取便签自己的颜色；没开的卡外观和以前一模一样
             Check("工作台卡片颜色跟随便签（离线）", () =>
             {
-                const string row = "置顶 · 明天带跳绳 · 12-06";
                 var m = new WorkbenchModel();
-                m.NoticeRows.Add(row);
-                m.NoticeColors[row] = new NoteStyleColor { Title = "#FF0000", Body = "#008000" };
+                m.NoticeRows.Add(new WorkspaceCards.ClassBoardLine
+                {
+                    Text = "置顶 · 明天带跳绳：记得带绳 · 12-06",
+                    Head = "置顶 · 明天带跳绳", Sep = "：", Tail = "记得带绳 · 12-06",
+                    TitleColor = "#FF0000", BodyColor = "#008000"
+                });
                 m.CardStyles = new Dictionary<string, WorkbenchCardStyle>
                 {
                     [WorkspaceModuleKeys.Notice] = new WorkbenchCardStyle { ColorMode = "note" }
@@ -8395,6 +8400,96 @@ public partial class App : System.Windows.Application
                 v.Render(m);
                 if (v.DiagNoticeUsesStyledTemplate || v.DiagNoticeFirstItem is WbStyledLine)
                     throw new Exception("关掉继承后没回到普通行");
+                return null;
+            });
+
+            // r246：「跟随便签」要逐段分别跟随 —— 科目 / 岗位 = 便签标题色，内容 / 人员 = 便签正文色；
+            // 通知公告那一行必须同时带上标题和内容，否则便签的正文色永远没机会出现。
+            Check("r246 跟随便签：科目 / 岗位 / 通知内容各自跟色", () =>
+            {
+                var m = new WorkbenchModel();
+                m.ClassroomMode = true;
+                // 作业公示：科目红、内容绿
+                m.HomeworkRows.Add(new WorkspaceCards.ClassBoardLine
+                {
+                    ClassKey = "诊断班", Text = "数学：练习册 P32",
+                    Head = "数学", Sep = "：", Tail = "练习册 P32",
+                    TitleColor = "#FF0000", BodyColor = "#008000"
+                });
+                // 今日值日：岗位 = 标题色，人员 = 正文色
+                m.DutyRows.Add(new WorkspaceCards.ClassBoardLine
+                {
+                    ClassKey = "诊断班", Text = "纪律 · 张三、李四",
+                    Head = "纪律", Sep = " · ", Tail = "张三、李四",
+                    TitleColor = "#0000FF", BodyColor = "#008080"
+                });
+                m.CardStyles = new Dictionary<string, WorkbenchCardStyle>
+                {
+                    [WorkspaceModuleKeys.ClassroomHomework] = new WorkbenchCardStyle { ColorMode = "note" },
+                    [WorkspaceModuleKeys.Duty] = new WorkbenchCardStyle { ColorMode = "note" }
+                };
+                var v = new WorkbenchView();
+                v.Render(m);
+
+                var hw = v.DiagNoteFirstItem(WorkspaceModuleKeys.ClassroomHomework) as WbStyledLine;
+                if (hw == null) throw new Exception("作业公示卡没换用带颜色的行模板");
+                if (hw.Head != "数学" || hw.Sep != "：" || hw.Tail != "练习册 P32")
+                    throw new Exception("作业公示行没分成「科目 / 内容」两段：" + hw.Head + "|" + hw.Tail);
+                if (!SameColor(hw.HeadForeground, 0xFF, 0x00, 0x00))
+                    throw new Exception("科目没跟便签的科目色（标题色）");
+                if (!SameColor(hw.TailForeground, 0x00, 0x80, 0x00))
+                    throw new Exception("内容没跟便签的内容色（正文色）");
+                if (!string.IsNullOrEmpty(hw.Text))
+                    throw new Exception("分段行还把整行文字也塞了一份（会重复显示）");
+
+                var du = v.DiagNoteFirstItem(WorkspaceModuleKeys.Duty) as WbStyledLine;
+                if (du == null) throw new Exception("值日卡没换用带颜色的行模板");
+                if (!SameColor(du.HeadForeground, 0x00, 0x00, 0xFF))
+                    throw new Exception("值日岗位没跟便签标题色");
+                if (!SameColor(du.TailForeground, 0x00, 0x80, 0x80))
+                    throw new Exception("值日人员没跟便签正文色（全都跟了标题色）");
+
+                // r246b：只让「行」跟随便签，**卡头标题不参与** —— 这四张卡的标题一律跟随主题，
+                //   否则「作业公示 / 今天值日」这些身份标签会跟着便签变色，反而认不出是哪张卡。
+                // ★ 先证明诊断钩子真的读得到卡片资源，否则下面几条都是假通过。
+                if (!v.DiagCardHasBrushOverride(WorkspaceModuleKeys.ClassroomHomework, "WbContentWeight"))
+                    throw new Exception("诊断钩子读不到卡片局部资源，标题不跟随主题这条会是假通过");
+                foreach (string key in new[]
+                         {
+                             WorkspaceModuleKeys.Notice, WorkspaceModuleKeys.Duty,
+                             WorkspaceModuleKeys.ClassroomHomework, WorkspaceModuleKeys.ClassroomMissing
+                         })
+                {
+                    if (v.DiagCardHasBrushOverride(key, "MutedBrush"))
+                        throw new Exception("「跟随便签」把卡头标题也改色了（" + key + "）");
+                    if (v.DiagCardHasBrushOverride(key, "InkBrush"))
+                        throw new Exception("「跟随便签」把卡头 InkBrush 也改色了（" + key + "）");
+                }
+
+                // 通知公告：一行里必须同时有标题和内容摘要，且两段各用各的颜色
+                var rows = WorkspaceCards.NoticeRows(new List<Notification>
+                {
+                    new()
+                    {
+                        Title = "明天秋游", Content = "带雨具，\r\n7:30 校门口集合",
+                        CreatedAt = new DateTime(2026, 12, 6, 8, 0, 0),
+                        TitleStyle = new TextStyle { Color = "#FF0000" },
+                        ContentStyle = new TextStyle { Color = "#008000" }
+                    }
+                }, 3);
+                if (rows.Count != 1) throw new Exception("通知没生成行");
+                var n = rows[0];
+                if (!n.HasSplit || n.Head != "明天秋游" || !n.Tail.Contains("带雨具"))
+                    throw new Exception("通知行没有内容摘要：" + n.Text);
+                if (n.Text.Contains("\n") || n.Text.Contains("\r"))
+                    throw new Exception("通知行里的换行没压成一行：" + n.Text);
+                if (n.TitleColor != "#FF0000" || n.BodyColor != "#008000")
+                    throw new Exception("通知行的两段颜色没带出来");
+                if (!n.Tip.Contains("7:30")) throw new Exception("通知行的 ToolTip 没带原文");
+
+                bool SameColor(System.Windows.Media.Brush? br, byte r, byte g, byte bl)
+                    => br is System.Windows.Media.SolidColorBrush sb
+                       && sb.Color == System.Windows.Media.Color.FromRgb(r, g, bl);
                 return null;
             });
 
@@ -8759,6 +8854,35 @@ public partial class App : System.Windows.Application
                     throw new Exception("教师课表没带时间时没从作息表补齐");
                 return null;
             });
+            // 今日我的课：第一行统一成「第N节 · 时间」，不再一天三行三种样式
+            Check("r245 今日我的课：节次与时间统一成一行", () =>
+            {
+                var sch = new ScheduleFile
+                {
+                    Bell = new BellSchedule
+                    {
+                        Periods = new List<PeriodTime> { new PeriodTime { Index = 3, TimeRange = "10:00-10:45" } }
+                    }
+                };
+                string L(PeriodRow r) => global::ClassBulletinApp.MainWindow.WorkbenchPeriodLabel(sch, r);
+
+                // ① 行里自带时间：节次 + 时间
+                if (L(new PeriodRow { Period = 3, PeriodText = "第3节", TimeRange = "10:00-10:45" }) != "第3节 · 10:00–10:45")
+                    throw new Exception("带时间的行没有写成「第N节 · 时间」");
+                // ② 行里没时间、作息表有：也要补上时间（以前会退回只写节次）
+                if (L(new PeriodRow { Period = 3, PeriodText = "第3节" }) != "第3节 · 10:00–10:45")
+                    throw new Exception("没带时间的行没从作息表补齐");
+                // ③ 两头都没有：只写节次，不要再空一格
+                string only = L(new PeriodRow { Period = 6, PeriodText = "第6节" });
+                if (only != "第6节") throw new Exception("两头都没时间时应只写节次，实际：" + only);
+                // ④ 节次文字缺失（临时课表新增的一节）：用「第N节」兜底，不许只剩一串时间
+                string derived = L(new PeriodRow { Period = 8, TimeRange = "15:45-16:25" });
+                if (derived != "第8节 · 15:45–16:25") throw new Exception("缺节次文字时没有兜底： " + derived);
+                // ⑤ 时间字符串恰好等于节次文字时不能重复
+                if (L(new PeriodRow { Period = 2, PeriodText = "第2节", TimeRange = "第2节" }) != "第2节")
+                    throw new Exception("节次与时间相同时写了两遍");
+                return null;
+            });
 
             Check("r219 周期 / 跨天日程按日展开；导入导出整包可往返", () =>
             {
@@ -8892,6 +9016,37 @@ public partial class App : System.Windows.Application
                     new DateTime(2026, 12, 2, 10, 30, 0), out note);
                 if (noTime.Count != 1 || !note.Contains("没配时间"))
                     throw new Exception("没配作息时间时没回退整天");
+
+                // r246：课程卡第一行的展示文案统一成「第N节 · HH:MM–HH:MM」以后，
+                //   「只看当前」必须照样认得出时间 —— 拿展示文案当数据源解析，一改文案就静默退回整天。
+                var labeled = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    new List<AgendaEntry>
+                    {
+                        new() { Time = "第1节 · 08:00–08:45", Title = "第一节" },
+                        new() { Time = "第2节 · 10:00–10:45", Title = "第二节" },
+                        new() { Time = "第3节 · 10:55–11:40", Title = "第三节" }
+                    }, new DateTime(2026, 12, 2, 10, 30, 0), out note);
+                if (labeled.Count != 2 || labeled[0].Title != "第二节")
+                    throw new Exception("「第N节 · 时间」这种文案解析不出当前节次，只看当前会退回整天："
+                        + string.Join("/", labeled.Select(x => x.Title)));
+
+                // 有 TimeRange 就只认它：Time 写得再花都不该影响判定
+                var byRange = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    new List<AgendaEntry>
+                    {
+                        new() { Time = "第一节（早读前）", TimeRange = "08:00-08:45", Title = "第一节" },
+                        new() { Time = "第二节（大课间后）", TimeRange = "10:00-10:45", Title = "第二节" },
+                        new() { Time = "第三节", TimeRange = "10:55-11:40", Title = "第三节" }
+                    }, new DateTime(2026, 12, 2, 10, 30, 0), out note);
+                if (byRange.Count != 2 || byRange[0].Title != "第二节")
+                    throw new Exception("TimeRange 优先级不对，只看当前没认出当前节次");
+
+                // 作息里真没配时间（TimeRange 空、Time 只有节次）→ 仍要老实说一句「已显示整天」
+                var bare = global::ClassBulletinApp.MainWindow.FocusLessonEntries(
+                    new List<AgendaEntry> { new() { Time = "第3节", TimeRange = "", Title = "没时间" } },
+                    new DateTime(2026, 12, 2, 10, 30, 0), out note);
+                if (bare.Count != 1 || !note.Contains("没配时间"))
+                    throw new Exception("TimeRange 为空时没有走「没配时间」兜底");
 
                 var wb = new WorkbenchView();
                 wb.Render(new WorkbenchModel
@@ -13226,6 +13381,129 @@ public partial class App : System.Windows.Application
         Store.SaveSettings(st);
         SignInClassroomAdmin(st);
         return new MainWindow { InitialTabIndex = 9, Height = 1000, Width = 1760 };
+    }
+
+    /// <summary>r246 截图：教室机工作台，四张卡都选了「跟随便签」——
+    /// 科目 / 岗位 / 通知标题跟便签标题色，内容 / 人员跟便签正文色，一眼看得出「分别跟随」。</summary>
+    private static Window DiagClassroomNoteColorView()
+    {
+        PrepareWorkbenchShotData();
+        // ★ PrepareWorkbenchShotData 结束时会把 SuppressWrites 还原成 true（只放开它自己那一段），
+        //   这里要自己再放开一次，否则下面这几笔颜色全被静默吞掉，截图里看不出任何区别。
+        Store.EnablePersistence = true;
+        Store.SuppressWrites = false;
+        try
+        {
+            var hw = Store.LoadHomework();
+            foreach (var h in hw.Items.Where(x => !x.Deleted))
+            {
+                h.SubjectStyle = new TextStyle { Color = "#C2410C", Bold = true };   // 科目：橙红
+                h.ContentStyle = new TextStyle { Color = "#1D4ED8" };                // 内容：蓝
+            }
+            Store.SaveHomework(hw);
+
+            var ms = Store.PeekMissingBoard();
+            foreach (var m in ms.Items.Where(x => !x.Deleted))
+            {
+                m.SubjectStyle = new TextStyle { Color = "#B91C1C", Bold = true };
+                m.ContentStyle = new TextStyle { Color = "#047857" };
+            }
+            Store.SaveMissingBoard(ms);
+
+            var duty = Store.LoadDuty();
+            // 副本里的值日条目只填了人名、岗位是空的：截图要看「岗位 · 人员」两段，补上岗位
+            var todayDuty = DutyItem.DayNames[(int)DateTime.Today.DayOfWeek == 0 ? 7 : (int)DateTime.Today.DayOfWeek];
+            bool filled = false;
+            string[] demoNames = { "张小明、李小红", "王小刚", "赵小雨、陈子涵", "刘一鸣", "周佳怡" };
+            int k = 0;
+            foreach (var d in duty.Items.Where(x => !x.Deleted))
+            {
+                if (string.IsNullOrWhiteSpace(d.Names) || d.Names.Length <= 3)
+                {
+                    d.Names = demoNames[k % demoNames.Length];
+                    filled = true;
+                }
+                k++;
+                if (!string.IsNullOrWhiteSpace(d.Duty)) continue;
+                d.Duty = d.Day == "每天" ? "扫地、拖地" : d.Day == todayDuty ? "擦黑板" : "眼保健操";
+                filled = true;
+            }
+            if (filled) duty.UpdatedAt = DateTime.Now;
+            duty.TitleStyle = new TextStyle { Color = "#7C3AED", Bold = true };      // 岗位：紫
+            duty.ContentStyle = new TextStyle { Color = "#0F766E" };                 // 人员：青
+            Store.SaveDuty(duty);
+
+            // 作息时间整体挪到「现在」附近：截图要能看见「只看当前」真的只剩几节，
+            // 而不是半夜截图时正好「今天的课已结束」。节次名保持原样，只改时间段。
+            var sch = Store.LoadSchedule();
+            if (sch?.Bell != null)
+            {
+                sch.Bell.Periods ??= new List<PeriodTime>();
+                // 副本里的作息只配了第 1 节：补齐 1–10 节，否则其它节的「时间」取不到，
+                // 「只看当前」只能老实说「作息没配时间」
+                for (int i = 1; i <= 10; i++)
+                    if (!sch.Bell.Periods.Any(p => p.Index == i))
+                        sch.Bell.Periods.Add(new PeriodTime { Index = i });
+                sch.Bell.Periods.Sort((a, b) => a.Index.CompareTo(b.Index));
+                var now = DateTime.Now;
+                var midnight = DateTime.Today.AddDays(1);
+                foreach (var p in sch.Bell.Periods)
+                {
+                    var start = now.AddMinutes((p.Index - 4) * 45 - 10);
+                    // 跨零点的时间段解析不出「正在进行」（23:36-00:16 的结束早于开始），
+                    // 所以压到当天 23:59 为止；装不下的节直接留空，让「只看当前」自然只剩前面几节。
+                    if (start >= midnight) { p.TimeRange = ""; continue; }
+                    var end = start.AddMinutes(40);
+                    if (end >= midnight) end = midnight.AddMinutes(-1);
+                    p.TimeRange = start.ToString("HH:mm") + "-" + end.ToString("HH:mm");
+                }
+                // ★ 每一节课自己还带着 TimeRange（08:00-08:40 这种），它的优先级高于作息表；
+                //   不清掉的话上面挪过的作息表根本轮不到生效，截图里还是「今天的课已结束」。
+                foreach (var c in sch.Classes ?? new List<ClassSchedule>())
+                    foreach (var per in c.Data?.Values ?? Enumerable.Empty<Dictionary<int, List<Lesson>>>())
+                        foreach (var lessons in per.Values)
+                            foreach (var l in lessons ?? new List<Lesson>())
+                                l.TimeRange = "";
+                Store.SaveSchedule(sch);
+            }
+
+            // 通知：副本里的那几条要么已过期、要么没内容 —— 直接换成三条「长期有效 + 带内容」的，
+            // 才能看出「标题色 / 正文色分别跟随」
+            var notices = Store.LoadNotificationsAll();
+            notices.RemoveAll(x => !x.Deleted);
+            notices.Add(new Notification
+            {
+                Id = "shot_n1", Title = "本周五下午召开家长会", Pinned = true,
+                Content = "15:30 各班教室，请家长带笔记本，会后可单独沟通。",
+                CreatedAt = DateTime.Now.AddHours(-3),
+                TitleStyle = new TextStyle { Color = "#9A3412", Bold = true },
+                ContentStyle = new TextStyle { Color = "#1E40AF" }
+            });
+            notices.Add(new Notification
+            {
+                Id = "shot_n2", Title = "教学楼消防演练安排",
+                Content = "周四上午第二节课后听广播，按疏散路线到操场集合，注意脚下。",
+                CreatedAt = DateTime.Now.AddDays(-1),
+                TitleStyle = new TextStyle { Color = "#9A3412", Bold = true },
+                ContentStyle = new TextStyle { Color = "#1E40AF" }
+            });
+            Store.SaveNotifications(notices);
+        }
+        catch { }
+
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.ClassroomLessonScope = WorkspaceModuleKeys.LessonScopeFocus;
+        st.ClassroomCardStyles = new Dictionary<string, WorkbenchCardStyle>
+        {
+            [WorkspaceModuleKeys.ClassroomHomework] = new WorkbenchCardStyle { ColorMode = "note" },
+            [WorkspaceModuleKeys.ClassroomMissing] = new WorkbenchCardStyle { ColorMode = "note" },
+            [WorkspaceModuleKeys.Duty] = new WorkbenchCardStyle { ColorMode = "note" },
+            [WorkspaceModuleKeys.Notice] = new WorkbenchCardStyle { ColorMode = "note" }
+        };
+        Store.SaveSettings(st);
+        SignInClassroomAdmin(st);
+        return new MainWindow { InitialTabIndex = 9, Height = 1050, Width = 1400 };
     }
 
     /// <summary>电教管理员身份登录教室机（截图 / 诊断共用）。</summary>

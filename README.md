@@ -4,7 +4,7 @@
 > 导入全校总课表后选中班级，大屏即可显示当日课表、通知公告、作业公示、缺交名单与自定义便签；
 > 教师在办公室电脑上发布内容，多台教室机自动同步；断网、断电时教室机仍能凭本机数据继续显示。
 
-- **当前版本**：v1.0.39
+- **当前版本**：v1.0.40
 - **技术栈**：C# / WPF（.NET 8），自包含发布，目标机无需预装 .NET 运行时
 - **仓库**：[GitHub](https://github.com/zengsir1982/ClassBulletinApp) · [Gitee](https://gitee.com/zengsir1982/class-bulletin-app)（国内下载推荐）
 
