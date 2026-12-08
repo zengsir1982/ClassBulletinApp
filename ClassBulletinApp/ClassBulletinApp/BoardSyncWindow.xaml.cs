@@ -1091,6 +1091,8 @@ public class BoardSyncWindow : Window
 
         if (decision is not (BoardSyncConsts.DecIgnore or BoardSyncConsts.DecKeep))
             RaiseContentChanged();
+        // 台账里裁掉一条 → 右下角提示卡的「待确认 N 条」要跟着减（减到 0 会自己收起）
+        BoardSyncNotifier.RefreshPopup();
         Refresh();
     }
 

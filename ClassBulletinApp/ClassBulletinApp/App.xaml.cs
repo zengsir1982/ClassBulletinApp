@@ -551,6 +551,12 @@ public partial class App : System.Windows.Application
                     "doodlemin" => DiagDoodleBoardCollapsed(),
                     // r144：通知公告便签的配色与字号已并进编辑窗（原「noticestyle」独立窗删除）
                     "noticeedit" => new NotificationEditWindow(),
+                    // r247：铺不透明衬底再拍（否则玻璃底在 RenderTargetBitmap 里发黑）
+                    "noticeeditbg" => DiagNotificationEditShot(false),
+                    "noticeeditrevive" => DiagNotificationEditShot(true),
+                    // 清理过期后的两种视角：默认列表里已清掉的消失 / 已撤下里还能找回
+                    "noticepurge" => DiagNotificationPurged(false),
+                    "noticepurgedeleted" => DiagNotificationPurged(true),
                     // r144：代次维护窗（本机高水位 + 发布计数器）
                     "revreset" => new RevResetWindow(),
                     // r146：发布端更新回执面板（造四台机的假状态，核对汇总与四态排版）
@@ -561,6 +567,7 @@ public partial class App : System.Windows.Application
                     "backupwin" => new BackupWindow(),
                     "updatesettings" => new UpdateSettingsWindow(),
                     "settingspush" => new SettingsPushWindow(),
+                    "settingspushcleanup" => new SettingsPushWindow(),
                     "sharewizard" => new ShareAccessWizardWindow(),
                     "sharewizard1" => new ShareAccessWizardWindow { InitialStep = 1 },
                     "sharewizard2" => new ShareAccessWizardWindow { InitialStep = 2 },
@@ -635,6 +642,13 @@ public partial class App : System.Windows.Application
 
                 // 拖动状态截图：必须等课表真的填好数据（Refresh 在 Loaded 之后才跑），
                 // 否则一行容器都还没生成，什么也算不出来。
+                if (w0 is SettingsPushWindow dsp
+                    && string.Equals(e.Args[1], "settingspushcleanup", StringComparison.OrdinalIgnoreCase))
+                {
+                    dsp.DiagShowCleanupGroup();
+                    w0.UpdateLayout();
+                }
+
                 if (w0 is ScheduleWindow dsw
                     && string.Equals(e.Args[1], "dragarmed", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2168,10 +2182,7 @@ public partial class App : System.Windows.Application
                 var vis = System.Windows.Visibility.Visible;
                 var collapsed = System.Windows.Visibility.Collapsed;
                 var w = new MainWindow();
-                // r75：通知条字号原来是一个 22 项下拉，改成与编辑窗同一条格式条的 A⁻ / A⁺ 步进
-                if (w.TxtNotifSize.Visibility != vis || w.BtnNotifSizeUp.Visibility != vis
-                    || w.BtnNotifSizeDown.Visibility != vis)
-                    throw new Exception("通知条格式条（字号步进）不可见");
+                // 通知条字号 / 底色设置已并入「便签管理 → 通知公告 → 编辑…」，原内容页控件不再存在。
                 if (w.BtnWpSettings.Visibility != vis) throw new Exception("桌面背景排版唯一入口不可见");
                 if (w.BtnInfoPublishHw.Visibility != vis || w.BtnInfoPublishMs.Visibility != vis
                     || w.BtnInfoPublishDuty.Visibility != vis || w.BtnInfoPublishNotice.Visibility != vis)
@@ -2712,7 +2723,8 @@ public partial class App : System.Windows.Application
                     },
                     Bell = new BellSchedule
                     {
-                        Periods = new List<PeriodTime> { new() { Index = 1, TimeRange = "00:00-23:59" } }
+                        // ★ 别写成 23:59：判定是 now <= end，23:59:00~23:59:59 这一分钟跑诊断必红（踩过一次）
+                        Periods = new List<PeriodTime> { new() { Index = 1, TimeRange = "00:00-23:59:59" } }
                     }
                 };
                 var cls2 = new ClassSchedule { ClassName = "七年级2班" };
@@ -3152,6 +3164,261 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("内容页去重 + 通知编辑窗合并", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 5 };
+                var sub = w.FindName("SubNavContent") as System.Windows.Controls.StackPanel;
+                var subs = sub?.Children.OfType<Button>().ToList() ?? new List<Button>();
+                if (subs.Count != 1 || (subs[0].Tag as string) != "5")
+                    throw new Exception("内容二级条应只剩「便签管理」一个页面入口");
+
+                var dlg = new NotificationEditWindow();
+                // r248：清理已过期入口撤掉（实质就是撤下），改成「条子字号三档 + 文字色调色 + 三个处理按钮」
+                if (dlg.FindName("NotifBarPreview") == null || dlg.FindName("SlBarOpacity") == null
+                    || dlg.FindName("CbBarBg") == null || dlg.FindName("CbBarSize") == null
+                    || dlg.FindName("BtnBarTextPick") == null)
+                    throw new Exception("通知编辑窗缺悬浮条预览 / 底色 / 透明度 / 条子字号 / 文字色调色");
+                if (dlg.FindName("BtnPurgeExpired") != null)
+                    throw new Exception("清理已过期入口应该已经撤掉");
+                if (dlg.FindName("BtnUpdate") == null || dlg.FindName("BtnDelete") == null)
+                    throw new Exception("通知编辑窗缺更新 / 撤下按钮");
+                if (dlg.DiagListSelectionMode != System.Windows.Controls.SelectionMode.Extended)
+                    throw new Exception("清单必须支持多选（批量撤下）");
+                if (dlg.DiagButtonTextFor(new ScheduleCore.Models.Notification()) != "撤下选中"
+                    || dlg.DiagButtonTextFor(new ScheduleCore.Models.Notification { Deleted = true }) != "重新上架"
+                    || dlg.DiagButtonTextFor(new ScheduleCore.Models.Notification { DueAt = DateTime.Today.AddDays(-3) }) != "重新上架")
+                    throw new Exception("撤下 / 重新上架按钮没有按选中项切换文案");
+
+                // 清理过期：判据必须是「过期且没清理过」，而不是「过期且没撤下」——
+                // 到期后老师往往已经撤下过，旧写法会对着满屏「已过期（已撤下）」说"没有需要清理的"。
+                var expiredWithdrawn = new ScheduleCore.Models.Notification
+                { DueAt = DateTime.Today.AddDays(-2), Deleted = true };
+                if (!expiredWithdrawn.IsExpired || expiredWithdrawn.Purged || expiredWithdrawn.IsLive)
+                    throw new Exception("已撤下的过期通知没有被认成「可清理的过期项」");
+                var cleaned = new ScheduleCore.Models.Notification
+                { DueAt = DateTime.Today.AddDays(-2), Deleted = true, Purged = true };
+                if (cleaned.StateText != "（已清理）" || cleaned.IsLive)
+                    throw new Exception("已清理项的状态文案 / 上屏判定不对");
+                if (new ScheduleCore.Models.Notification().IsExpired)
+                    throw new Exception("长期有效的通知被误判成过期，清理会误伤");
+
+                // r248：底色透明度只能调底色，文字不许跟着变淡。
+                // 老实现写的是 Border.Opacity（预览）/ Window.Opacity（真条），一调字就糊；
+                // 现在只改 Background 的 alpha，这两处整块不透明度必须纹丝不动。
+                if (Math.Abs(new ScheduleCore.Models.PanelLayout().BarBgOpacity - 1.0) > 0.0001)
+                    throw new Exception("PanelLayout.BarBgOpacity 默认必须是 1（实色），否则老存档一升级条子就变透");
+
+                var beforeNl = Store.LoadSettings().NotificationLayout ?? new ScheduleCore.Models.PanelLayout();
+                double oldBgOp = beforeNl.BarBgOpacity;
+                bool oldPersist = Store.EnablePersistence;
+                try
+                {
+                    if (!oldPersist) Store.EnablePersistence = true;   // 要验「真的写进 settings.json」
+                    double alpha = dlg.DiagDragBarOpacity(60);
+                    if (Math.Abs(alpha - 0.6) > 0.02)
+                        throw new Exception("底色滑块拖到 60% 后预览底色 alpha 是 " + alpha.ToString("0.00") + "，应该 ≈0.60");
+                    if (Math.Abs(dlg.DiagBarPreviewOpacity - 1.0) > 0.001)
+                        throw new Exception("预览卡用了整块 Opacity（" + dlg.DiagBarPreviewOpacity.ToString("0.00")
+                                            + "）：文字会跟着变淡，正是要修的问题");
+                    double savedOp = Store.LoadSettings().NotificationLayout?.BarBgOpacity ?? -1;
+                    if (Math.Abs(savedOp - 0.6) > 0.02)
+                        throw new Exception("底色不透明度没写进 settings.json（读到 " + savedOp.ToString("0.00") + "）");
+                    if (Math.Abs(Store.LoadSettings().NotificationLayout!.Opacity - beforeNl.Opacity) > 0.0001
+                        || Math.Abs(Store.LoadSettings().NotificationLayout!.OverlayOpacity - beforeNl.OverlayOpacity) > 0.0001)
+                        throw new Exception("改底色顺手把整窗 Opacity / OverlayOpacity 也改了（穿透态 HoverFader 会失效）");
+
+                    // 真条同口径：底色 alpha 降下来，整窗 Opacity 不动
+                    var nw = new NotificationWindow();
+                    try
+                    {
+                        double barA = nw.DiagApplyBarBg(0.6);
+                        if (barA > 0.62)
+                            throw new Exception("真实通知条底色 alpha 没降下来（" + barA.ToString("0.00") + "）");
+                        if (Math.Abs(nw.DiagWindowOpacity - 1.0) > 0.001)
+                            throw new Exception("真实通知条的 Window.Opacity 被改了（" + nw.DiagWindowOpacity.ToString("0.00")
+                                                + "）：文字会跟着变淡");
+                    }
+                    finally { nw.Close(); }
+                }
+                finally
+                {
+                    // 还原成进来时的样子，别影响后面跟通知条外观有关的断言
+                    try
+                    {
+                        var s2 = Store.LoadSettings();
+                        if (s2.NotificationLayout != null) s2.NotificationLayout.BarBgOpacity = oldBgOp;
+                        Store.EnablePersistence = true;
+                        Store.SaveSettings(s2);
+                    }
+                    catch { }
+                    Store.EnablePersistence = oldPersist;
+                }
+                dlg.Close();
+                w.Close();
+                return null;
+            });
+
+            // r248：通知「彻底删除」= 抹数据 + 进白名单（永不复活）+ 保留期从撤下时间算 +
+            // 下发一刀切（置顶豁免）+ 编辑窗分栏比例记忆。
+            // ★ 整段在临时目录里跑（Store.SetAppDir），绝不碰真实 / 副本数据目录。
+            Check("r248 通知彻底删除：门槛、保留期、永不复活名单", () =>
+            {
+                var keepDir = Store.AppDir;
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                    "cb_r248_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+                try
+                {
+                    System.IO.Directory.CreateDirectory(tmp);
+                    Store.SetAppDir(tmp);
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;          // 要验"真的写盘"，两个开关都得打开
+
+                    var today = DateTime.Today;
+                    var seed = new System.Collections.Generic.List<ScheduleCore.Models.Notification>
+                    {
+                        new() { Id = "n_open", Title = "过期但没撤下", DueAt = today.AddDays(-3) },
+                        new() { Id = "n_gone", Title = "已撤下且已过期", DueAt = today.AddDays(-3),
+                                Deleted = true, DeletedAt = DateTime.Now.AddDays(-20) },
+                        new() { Id = "n_old", Title = "撤下 20 天", DueAt = today.AddDays(3),
+                                Deleted = true, DeletedAt = DateTime.Now.AddDays(-20) },
+                        new() { Id = "n_fresh", Title = "刚撤下 1 天", DueAt = today.AddDays(3),
+                                Deleted = true, DeletedAt = DateTime.Now.AddDays(-1) },
+                        new() { Id = "n_pin", Title = "置顶且已撤下", DueAt = today.AddDays(-3), Pinned = true,
+                                Deleted = true, DeletedAt = DateTime.Now.AddDays(-20) },
+                        new() { Id = "n_forever", Title = "长期有效" }
+                    };
+                    Store.SaveNotifications(seed);
+
+                    // ① 手动彻底删除的门槛：过期但没撤下的，一条都不许带走
+                    if (NotificationCleanupService.DropManually(new[] { "n_open" }) != 0)
+                        throw new Exception("「彻底删除」把还在显示里（没撤下）的通知删掉了");
+
+                    // ② 已撤下 + 已过期 → 数据真的没了，而且必须进白名单
+                    if (NotificationCleanupService.DropManually(new[] { "n_gone" }) != 1)
+                        throw new Exception("已撤下且已过期的公告没被彻底删除");
+                    if (Store.LoadNotificationsAll().Any(x => x.Id == "n_gone"))
+                        throw new Exception("彻底删除只是打了标记：数据还躺在 notifications.json 里");
+                    if (!NotificationCleanupService.IsDropped("n_gone"))
+                        throw new Exception("删了数据却没进 notifications_dropped.json —— 旧变更单能把它加回来");
+                    if (NotificationCleanupService.IsDropped("n_open"))
+                        throw new Exception("没删的条目也被写进永不复活名单");
+
+                    // ③ 保留期从「撤下时间」算：撤下 1 天的不动，撤下 20 天的才删；置顶豁免；0 = 永不删
+                    if (NotificationCleanupService.PurgeByRetention(15) != 1)
+                        throw new Exception("保留期 15 天没删掉「撤下 20 天」的那条（或顺手删了别的）");
+                    if (Store.LoadNotificationsAll().Any(x => x.Id == "n_old"))
+                        throw new Exception("保留期到点的公告没被真正移除");
+                    if (!Store.LoadNotificationsAll().Any(x => x.Id == "n_fresh"))
+                        throw new Exception("保留期把只撤下 1 天的公告删了（判据是不是改成了按截止时间算？）");
+                    if (!Store.LoadNotificationsAll().Any(x => x.Id == "n_pin"))
+                        throw new Exception("置顶公告被保留期自动删掉了");
+                    if (NotificationCleanupService.PurgeByRetention(0) != 0)
+                        throw new Exception("保留期 0 应该是「永不自动删」");
+
+                    // ④ 下发一刀切：截止早于那天的删，置顶与长期有效不删
+                    if (NotificationCleanupService.PurgeBefore(today.AddDays(-1).ToString("yyyy-MM-dd")) != 1)
+                        throw new Exception("一刀切没按「截止时间早于指定日」命中（应只命中 n_open）");
+                    if (Store.LoadNotificationsAll().Any(x => x.Id == "n_open"))
+                        throw new Exception("一刀切没删掉截止日期够老的那条");
+                    if (!Store.LoadNotificationsAll().Any(x => x.Id == "n_pin"))
+                        throw new Exception("一刀切把置顶公告也删了");
+                    if (!Store.LoadNotificationsAll().Any(x => x.Id == "n_forever"))
+                        throw new Exception("一刀切把「长期有效」删了（没有截止时间的不该命中）");
+
+                    // ⑤ 同步链落到已删除 id 上必须被丢掉；撤销裁决可把 id 从名单里摘掉
+                    var incoming = new System.Collections.Generic.List<ScheduleCore.Models.Notification>
+                        { new() { Id = "n_old" }, new() { Id = "n_new" } };
+                    var kept = NotificationCleanupService.FilterDropped(incoming);
+                    if (kept.Count != 1 || kept[0].Id != "n_new")
+                        throw new Exception("同步链落地前没有过滤「已彻底删除」的 id（旧变更单会把公告复活）");
+                    NotificationCleanupService.Revive("n_gone");
+                    if (NotificationCleanupService.IsDropped("n_gone"))
+                        throw new Exception("撤销裁决后 id 还留在永不复活名单上（同 id 以后再也插不回来）");
+                }
+                finally
+                {
+                    try { Store.SetAppDir(keepDir); } catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    try { System.IO.Directory.Delete(tmp, true); } catch { }
+                }
+                return null;
+            });
+
+            // r248：分栏比例记忆 + 下发面板的「通知清理」组（纯界面契约，不落盘）
+            Check("r248 分栏记忆与下发通知清理组", () =>
+            {
+                var oldSettings = Store.LoadSettings();
+                var oldNl = oldSettings.NotificationLayout;
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                NotificationEditWindow? d2 = null;
+                SettingsPushWindow? sp = null;
+                try
+                {
+                    if (!oldP) { Store.EnablePersistence = true; Store.SuppressWrites = false; }
+                    oldSettings.NotificationLayout ??= new ScheduleCore.Models.PanelLayout();
+                    oldSettings.NotificationLayout.EditSplitRatio = 0.6;
+                    Store.SaveSettings(oldSettings);
+
+                    d2 = new NotificationEditWindow();
+                    if (d2.FindName("BtnPurge") is not System.Windows.Controls.Button pb)
+                        throw new Exception("通知编辑窗缺「彻底删除」按钮");
+                    if (pb.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("诊断是 admin 身份，彻底删除按钮却没显示（该 admin-only 而不是对所有人隐藏）");
+
+                    var cl = d2.FindName("ColLeft") as System.Windows.Controls.ColumnDefinition;
+                    if (cl == null
+                        || cl.Width.GridUnitType != System.Windows.GridUnitType.Star
+                        || Math.Abs(cl.Width.Value - 0.6) > 0.01)
+                        throw new Exception("分栏比例没按记住的 0.6 还原（读到 "
+                                            + (cl == null ? "null" : cl.Width.ToString()) + "）");
+
+                    // 下发面板：通知清理组必须在，且默认不勾（不可恢复的动作不能是默认项）
+                    sp = new SettingsPushWindow();
+                    if (sp.FindName("ChkNoticeCleanup") is not System.Windows.Controls.CheckBox ck)
+                        throw new Exception("下发面板缺「⑦ 清理过期公告」组");
+                    if (ck.IsChecked == true)
+                        throw new Exception("「清理过期公告」默认就该是不勾");
+                    if (sp.FindName("DtpPurgeBefore") == null || sp.FindName("TxtTombKeep") == null)
+                        throw new Exception("下发面板缺清理截止日 / 保留期输入");
+
+                    // 组契约：写进 AppSettings、摘要与改动明细都要看得见
+                    var ps = new ScheduleCore.Services.PackageSettings
+                    { NoticeCleanupIncluded = true, NoticeTombstoneKeepDays = 30, NoticePurgeBefore = "2026-01-01" };
+                    var st = new AppSettings { NoticeTombstoneKeepDays = 15, NoticePurgeBefore = "" };
+                    if (!SettingsPushService.Summary(ps).Contains("通知清理"))
+                        throw new Exception("下发摘要没体现「通知清理」组");
+                    var ch = SettingsPushService.DescribeChanges(st, ps);
+                    if (!ch.Any(x => x.Contains("保留")) || !ch.Any(x => x.Contains("截止日")))
+                        throw new Exception("下发改动明细没列出保留期 / 截止日");
+                    SchedulePackage.ApplyPackageSettings(st, ps, includeCalendar: false);
+                    if (st.NoticeTombstoneKeepDays != 30 || st.NoticePurgeBefore != "2026-01-01")
+                        throw new Exception("下发应用没有写进保留期 / 截止日");
+                    var psOff = new ScheduleCore.Services.PackageSettings { NoticeTombstoneKeepDays = 99 };
+                    SchedulePackage.ApplyPackageSettings(st, psOff, includeCalendar: false);
+                    if (st.NoticeTombstoneKeepDays != 30)
+                        throw new Exception("没勾通知清理组却把保留期改了（应保留本机原值）");
+                }
+                finally
+                {
+                    try { d2?.Close(); } catch { }
+                    try { sp?.Close(); } catch { }
+                    try
+                    {
+                        var s3 = Store.LoadSettings();
+                        s3.NotificationLayout ??= new ScheduleCore.Models.PanelLayout();
+                        s3.NotificationLayout.EditSplitRatio = oldNl?.EditSplitRatio ?? 0;
+                        Store.EnablePersistence = true;
+                        Store.SaveSettings(s3);
+                    }
+                    catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                }
+                return null;
+            });
+
             // r67 事项列表便签：通知从「一整条跑马灯」升级成与作业 / 缺交 / 值日并列的便签。
             // 这一段是纯内存断言（不落盘），锁住四条最容易回退的语义：
             //   ① 墓碑别再被改回物理删除  ② 置顶永不过期  ③ 跑马灯只滚两条  ④ 便签窗结构还在
@@ -3235,6 +3502,11 @@ public partial class App : System.Windows.Application
                 var w = new MainWindow { InitialTabIndex = 5 };
                 if (w.BtnToggleNotice == null || w.BtnEditNotice == null)
                     throw new Exception("便签管理页缺「通知公告」的显示 / 编辑入口");
+                if (w.FindName("ImgCustomPreview") == null || w.FindName("ImgCdPreview") == null
+                    || w.FindName("ImgDutyPreview") == null || w.FindName("ImgNoticePreview") == null)
+                    throw new Exception("便签管理页不是六张预览卡（新四张缩略图缺失）");
+                if (w.FindName("BtnToggleCustomAll") == null)
+                    throw new Exception("自定义便签缺「全部显示 / 隐藏全部」总开关");
                 if (w.NotesScroll == null)
                     throw new Exception("便签管理页滚动容器丢失（截图 / 定位会失效）");
                 return w;
@@ -5686,10 +5958,10 @@ public partial class App : System.Windows.Application
                     if (w.DiagThemeItemCount != ScheduleCore.Models.HomeworkThemes.Presets.Count)
                         throw new Exception("主题风格下拉项数不对（现在 " + w.DiagThemeItemCount + " 个，应该是 "
                                             + ScheduleCore.Models.HomeworkThemes.Presets.Count + " 个）");
-                    if (w.DiagRowCount != 4)
-                        throw new Exception("为便签外观多起了一行（Grid 行数 " + w.DiagRowCount + "，应该是 4）");
-                    if (!w.DiagThemeInFormatBar)
-                        throw new Exception("主题风格下拉没有和文字格式工具条放在同一行");
+                    if (w.DiagRowCount != 2)
+                        throw new Exception("窗口顶层行数不对（现在 " + w.DiagRowCount + " 行，应该是 2：标题 / 主区）");
+                    if (!w.DiagThemeOwnCard)
+                        throw new Exception("便签外观（主题风格 / 字号）应该在自己的卡片里，不能被塞回文字格式那一行");
 
                     // 初始选中态必须跟 settings.json 一致，不能自己编一个默认值
                     string want = string.IsNullOrWhiteSpace(oldTheme) ? "blue" : oldTheme.Trim();
@@ -13385,6 +13657,36 @@ public partial class App : System.Windows.Application
 
     /// <summary>r246 截图：教室机工作台，四张卡都选了「跟随便签」——
     /// 科目 / 岗位 / 通知标题跟便签标题色，内容 / 人员跟便签正文色，一眼看得出「分别跟随」。</summary>
+    /// <summary>清理过期之后的样子。★ 只在 CB_DATA_DIR 数据副本上跑，别清真实通知。</summary>
+    private static Window DiagNotificationPurged(bool showDeleted)
+    {
+        // 诊断模式全局 SuppressWrites=true，这里只放开数据副本（CB_DATA_DIR）才允许写
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR")))
+        {
+            Store.EnablePersistence = true;
+            Store.SuppressWrites = false;
+        }
+        var w = new NotificationEditWindow();
+        DiagOpaqueBacking(w);
+        w.DiagPurgeExpired();
+        if (showDeleted) w.DiagPickFilter("deleted");
+        return w;
+    }
+
+    /// <summary>r247：通知编辑窗（玻璃底 → 先铺不透明衬底再拍）。
+    /// revive=true 时切到「已撤下」筛选并选中第一条，核对按钮变「重新上架」。</summary>
+    private static Window DiagNotificationEditShot(bool revive)
+    {
+        var w = new NotificationEditWindow();
+        DiagOpaqueBacking(w);
+        if (revive)
+        {
+            w.DiagPickFilter("deleted");
+            w.DiagSelectRow(0);
+        }
+        return w;
+    }
+
     private static Window DiagClassroomNoteColorView()
     {
         PrepareWorkbenchShotData();
@@ -15642,6 +15944,23 @@ public partial class App : System.Windows.Application
                 Check("r147 待办：教师机数发件、教室机数收件（方向分流）",
                       PendingTodoService.Compute(tst3, classroomSide: true).Todo == 1 &&
                       PendingTodoService.Compute(tst3, classroomSide: false).Todo == 1);
+
+                // r248 右下角提示卡的数字：跟着台账现算，别再自己累计。
+                // 用户反馈的正是「大屏上已经裁过了，小窗还写着 3 条待确认」。
+                Check("r248 小窗待确认数走同一套待办口径",
+                      BoardSyncService.PendingDecisionCount(tst3) == 1,
+                      "实际 " + BoardSyncService.PendingDecisionCount(tst3));
+                Check("r248 小窗待确认数：冲突要算、撤回单不算",
+                      BoardSyncService.PendingDecisionCount(tst2) == 1,
+                      "实际 " + BoardSyncService.PendingDecisionCount(tst2));
+
+                // r248 小窗一次只处理一条：清单必须和上面的计数同源，且最早的排前面
+                var pdv = BoardSyncService.PendingDecisionRecords(tst);
+                if (pdv.Count != BoardSyncService.PendingDecisionCount(tst) || pdv.Count != 2)
+                    throw new Exception("待裁决清单与计数不一致（清单 " + pdv.Count
+                                        + " / 计数 " + BoardSyncService.PendingDecisionCount(tst) + "）");
+                if (pdv[0].MsgId != "m1")
+                    throw new Exception("待裁决清单没有把最早那条排在最前（首条是 " + pdv[0].MsgId + "）");
 
                 Check("r147 角标文字：0 空 / 99+ 封顶",
                       PendingTodoService.BadgeText(0) == "" &&

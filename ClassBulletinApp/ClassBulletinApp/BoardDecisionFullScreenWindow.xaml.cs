@@ -229,6 +229,9 @@ public partial class BoardDecisionFullScreenWindow : Window, IGlassSurface
             _busy = false;
             if (ok)
             {
+                // 大屏把这条裁掉了 → 右下角提示卡上的「待确认 N 条」要跟着减。
+                // 提示卡自己收不到裁决事件，只能由这里叫醒它按台账重算（减到 0 会自己收起）。
+                BoardSyncNotifier.RefreshPopup();
                 await Task.Delay(700);
                 _index++;
                 if (_index >= _prompts.Count) Close(); else RenderCurrent();

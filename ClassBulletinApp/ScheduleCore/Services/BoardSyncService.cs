@@ -1356,7 +1356,9 @@ public static class BoardSyncService
                     {
                         appliedId = BoardSyncIds.DerivedItemId(targetId, o.MsgId);
                         // 命中墓碑也算「已经有了」—— 这正是「已撤回的通知不会被复活」的关键
-                        if (!list.Any(x => x.Id == appliedId))
+                        // ★ 已被管理员「彻底删除」的 id 更要拦住：数据都抹了，晚到的指令不许再加回来
+                        if (!list.Any(x => x.Id == appliedId)
+                            && !NotificationCleanupService.IsDropped(appliedId))
                         {
                             // 「覆盖同标题」由发布老师逐条决定；置顶的旧通知不覆盖
                             if (o.OverwriteSame)
@@ -1833,6 +1835,9 @@ public static class BoardSyncService
                     var back = list.FirstOrDefault(x => x.Id == old.Id);
                     if (back == null)
                     {
+                        // 撤销裁决是用户明确要求的恢复动作：若这条曾被「彻底删除」，把 id 从白名单里摘掉，
+                        // 否则它活着、名字却还躺在"永不复活"名单上，下次同 id 就再也插不进来。
+                        NotificationCleanupService.Revive(old.Id);
                         old.Deleted = false;
                         old.DeletedAt = null;
                         list.Add(old);
@@ -2388,6 +2393,37 @@ public static class BoardSyncService
         var recs = (st ?? LoadState()).Records;
         int terminal = recs.Count(r => r.IsTerminal);
         return (recs.Count, terminal, recs.Count - terminal);
+    }
+
+    /// <summary>
+    /// 右下角提示卡要显示的「还压在教室里等人裁决」的条数。
+    /// <para>★ 直接复用 r147 / r215 定下的待办口径（收件待裁决 + 冲突，撤回单不算），
+    /// 不另起一套判断 —— 否则提示卡的数字和托盘角标、工作台「需要你处理」会对不上。</para>
+    /// <para>★ 为什么每次现算而不是让提示卡自己减 1：裁决可能来自全屏裁决窗、消息台账、
+    /// 甚至下一轮轮询，递减入口根本收不全；累计值迟早对不上真实台账。现算永远对。</para>
+    /// </summary>
+    public static int PendingDecisionCount(BoardSyncState? st = null)
+        => PendingTodoService.Compute(st, classroomSide: true).Todo;
+
+    /// <summary>
+    /// 待裁决的收件清单，<b>最早的排在前面</b> —— 右下角提示卡一次只显示一条，先处理压得最久的。
+    /// <para>★ 口径与 <see cref="PendingDecisionCount"/> 完全同源（都走
+    /// <see cref="PendingTodoService.IsTodo"/>）：撤回单不算、冲突要算、已裁决的不算。
+    /// 两处若各写一套，卡片上的「还有 N 条」和实际能点到的条数立刻对不上。</para>
+    /// <para>★ 游客模式（不写盘）返回空：那种状态下裁决根本落不了地，给个能点的按钮等于挖坑。</para>
+    /// </summary>
+    public static List<BoardMessageRecord> PendingDecisionRecords(BoardSyncState? st = null)
+    {
+        if (!Store.EnablePersistence) return new List<BoardMessageRecord>();
+        List<BoardMessageRecord> recs;
+        try { recs = (st ?? LoadState()).Records; }
+        catch { return new List<BoardMessageRecord>(); }   // 台账坏了就当没有，绝不让提示卡崩掉
+
+        return recs
+            .Where(r => r?.Order != null && PendingTodoService.IsTodo(r, classroomSide: true))
+            .OrderBy(r => r.Order.CreatedAt)
+            .ThenBy(r => r.MsgId, StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>

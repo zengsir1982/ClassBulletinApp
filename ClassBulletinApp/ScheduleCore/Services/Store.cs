@@ -89,6 +89,8 @@ public static class Store
 
     static string TeacherSchedulePath => Path.Combine(AppDir, "teacher_schedule.json");
     static string NotificationsPath => Path.Combine(AppDir, "notifications.json");
+    /// <summary>已彻底删除的通知 id 白名单（永不复活）。与 notifications.json 分开放：那份是数据，这是一份"黑名单"。</summary>
+    static string DroppedNoticesPath => Path.Combine(AppDir, "notifications_dropped.json");
     static string SettingsPath => Path.Combine(AppDir, "settings.json");
     /// <summary>轻量模式清单。独立于 settings.json：完整模式配置永不被轻量模式覆盖。</summary>
     static string LightModePath => Path.Combine(AppDir, "lightmode.json");
@@ -521,6 +523,27 @@ public static class Store
     /// <summary>全量读取，<b>含墓碑</b>。只给写回方与诊断用。</summary>
     public static List<Notification> LoadNotificationsAll()
         => ReadJsonOrNull<List<Notification>>(NotificationsPath) ?? new();
+
+    /// <summary>
+    /// 读「已彻底删除」白名单。同步链落地任何通知之前都要过一遍：
+    /// 这些 id 一律丢弃，否则一台离线很久的教室机收到旧变更单就会把它们加回来。
+    /// </summary>
+    public static List<DroppedNotice> LoadDroppedNotices()
+        => ReadJsonOrNull<List<DroppedNotice>>(DroppedNoticesPath) ?? new();
+
+    public static void SaveDroppedNotices(List<DroppedNotice> list)
+    {
+        if (!EnablePersistence) { LastWriteError = "游客模式：改动没有保存"; return; }
+        WriteJsonAtomic(DroppedNoticesPath, list);
+    }
+
+    /// <summary>id 是否已被彻底删除（O(n) 扫描，白名单通常只有几十条，够用）。</summary>
+    public static bool IsNoticeDropped(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        var v = id.Trim();
+        return LoadDroppedNotices().Any(x => string.Equals(x.Id, v, StringComparison.Ordinal));
+    }
 
     /// <summary>
     /// 保存教师个人日程。与作业 / 值日同一套：原子写（tmp→Move→回读）并在失败时写 LastWriteError，
@@ -1314,7 +1337,7 @@ public static class Store
                 SchedulePath, TeacherSchedulePath, OverridesPath,
                 NotificationsPath, SettingsPath, HomeworkPath, MissingPath,
                 CountdownPath, DutyPath, UsersPath,
-                PersonalAgendaPath, ResourceIndexPath
+                PersonalAgendaPath, ResourceIndexPath, DroppedNoticesPath
             }.Where(File.Exists).ToList();
 
             if (files.Count == 0) return "";
@@ -1441,7 +1464,7 @@ public static class Store
             {
                 "schedule.json", "teacher_schedule.json", "overrides.json",
                 "notifications.json", "settings.json", "homework.json", "missing.json",
-                "countdown.json", "duty.json", "users.json"
+                "countdown.json", "duty.json", "users.json", "notifications_dropped.json"
             };
 
             int restored = 0;

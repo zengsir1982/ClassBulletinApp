@@ -60,19 +60,27 @@ public class Notification
     /// <summary>打墓碑的时间，用于编辑窗按「撤下时间」排序与展示。</summary>
     public DateTime? DeletedAt { get; set; }
 
+    /// <summary>
+    /// 已从清单里「清理」掉（过期归档）。同样是软标记，数据保留、可在「已撤下」里重新上架。
+    /// <para>★ 为什么要和 <see cref="Deleted"/> 分开：到期后本来就会被判为过期而不再显示，
+    /// 老师手动撤下过的过期项更是 <c>Deleted=true</c>；如果「清理过期」只看未撤下的，
+    /// 就会出现「列表里明明一排已过期，却提示没有需要清理的」。分开记才能"清掉"又不丢数据。</para>
+    /// </summary>
+    public bool Purged { get; set; }
+
     /// <summary>是否已过截止时间（置顶不算过期，仍继续显示）。</summary>
     [JsonIgnore]
     public bool IsExpired => !Pinned && DueAt is DateTime d && DateTime.Now > d;
 
-    /// <summary>是否该出现在便签 / 跑马灯里：未打墓碑且未过期。</summary>
+    /// <summary>是否该出现在便签 / 跑马灯里：未打墓碑、未清理且未过期。</summary>
     [JsonIgnore]
-    public bool IsLive => !Deleted && !IsExpired;
+    public bool IsLive => !Deleted && !Purged && !IsExpired;
 
     public string CreatedText => CreatedAt.ToString("yyyy-MM-dd HH:mm");
 
     /// <summary>列表里的墓碑标记（空串 = 正常项，控件不占宽）。</summary>
     [JsonIgnore]
-    public string StateText => Deleted ? "（已撤下）" : "";
+    public string StateText => Purged ? "（已清理）" : Deleted ? "（已撤下）" : "";
 
     /// <summary>事项便签右侧的截止标签：今天 / 明天 / 11-15 / 长期 / 已过期。</summary>
     [JsonIgnore]
@@ -99,4 +107,24 @@ public class Notification
 
     /// <summary>列表里「切换范围」按钮的文案：显示的是"点了会变成什么"。</summary>
     public string ScopeButtonText => Scope == "school" ? "设为本班" : "设为全校";
+}
+
+/// <summary>
+/// 已被「彻底删除」的通知 id 白名单（notifications_dropped.json）。
+/// <para>★ 这是"永不复活"的唯一保险：notifications.json 里删干净了也没用，任何一台离线很久的
+/// 教室机只要收到一条旧变更单，就能把同 id 的通知重新加回来。同步链落地前必须先用这份名单过滤。</para>
+/// <para>只存 id + 时间 + 原因，条目极小；不设过期 —— 一旦删除就永久记住。</para>
+/// </summary>
+public class DroppedNotice
+{
+    public string Id { get; set; } = "";
+
+    /// <summary>删除时间（本机时区）。</summary>
+    public DateTime DroppedAt { get; set; } = DateTime.Now;
+
+    /// <summary>删除来源：manual（管理员手动）/ retention（保留期到期）/ push（管理员下发）。</summary>
+    public string Reason { get; set; } = "manual";
+
+    /// <summary>删除前的内容摘要，方便事后追溯（不留全文，白名单要保持小）。</summary>
+    public string Preview { get; set; } = "";
 }

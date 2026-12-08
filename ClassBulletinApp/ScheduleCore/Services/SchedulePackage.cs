@@ -860,6 +860,15 @@ public static class SchedulePackage
             st.BoardSyncRoot = ps.BoardSyncRoot;
         }
 
+        // r248 通知清理组：只在显式声明包含时才写。★ 保留期与「一刀切截止日」是两件事 ——
+        //   前者是长期口径（教室机每天启动自查），后者是一次性指令（本次下发完就该清空）。
+        //   所以截止日由调用方（SettingsPushService）在用完立刻擦掉，这里照样写进来。
+        if (ps.NoticeCleanupIncluded)
+        {
+            st.NoticeTombstoneKeepDays = Math.Clamp(ps.NoticeTombstoneKeepDays, 0, 3650);
+            st.NoticePurgeBefore = (ps.NoticePurgeBefore ?? "").Trim();
+        }
+
         // r143 教学日历组：这里只写「开学日」（它在 settings.json 里）。
         // 校历本体住在 schedule.json，由调用方按代次判定后另写（见 ApplyCalendarToLocalSchedule）。
         if (includeCalendar && ps.CalendarIncluded && !string.IsNullOrWhiteSpace(ps.SemesterStartMonday))
@@ -1017,8 +1026,15 @@ public static class SchedulePackage
                 // 同 Id 的以包里的为准（复活而非重复追加）
                 var byId = new Dictionary<string, Notification>();
                 foreach (var x in cur) byId[x.Id] = x;
+                // 白名单只读一次：一条通知一次文件解析，包大时是白白的重复 IO
+                var droppedIds = new HashSet<string>(
+                    Store.LoadDroppedNotices().Select(x => x.Id ?? "").Where(x => x.Length > 0),
+                    StringComparer.Ordinal);
                 foreach (var n in pkg.Notices)
                 {
+                    // ★ 本机管理员「彻底删除」过的通知不再随包回来（永不复活）。
+                    //   代价：发布端若不改内容就重发同一条全校通知，id 不变 → 会被这里挡住。
+                    if (droppedIds.Contains(n.Id)) continue;
                     n.Deleted = false;
                     n.DeletedAt = null;
                     if (byId.TryGetValue(n.Id, out var same)) cur.Remove(same);
@@ -1361,4 +1377,18 @@ public class PackageSettings
 
     /// <summary>校历规则（调休补课 / 放假）。</summary>
     public List<SchoolCalendarRule> Calendar { get; set; } = new();
+
+    // ── 通知清理（r248）：彻底删除过期公告，一刀切 ─────────────────────
+
+    /// <summary>本组是否随本次下发（false = 不动教室机的清理口径）。</summary>
+    public bool NoticeCleanupIncluded { get; set; }
+
+    /// <summary>
+    /// 截止时间早于这一天（yyyy-MM-dd）的通知，在教室机上<b>彻底删除</b>并记入"
+    /// 永不复活"白名单。留空 = 本次不删任何东西，只同步保留期。
+    /// </summary>
+    public string NoticePurgeBefore { get; set; } = "";
+
+    /// <summary>墓碑保留天数（从撤下时间算，0 = 永不自动删）。</summary>
+    public int NoticeTombstoneKeepDays { get; set; } = 15;
 }

@@ -34,7 +34,7 @@
         </Border>
 
         <!-- 设置分组 -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,16,24,8">
+        <ScrollViewer x:Name="Scroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,16,24,8">
             <StackPanel>
 
                 <!-- ① 显示 -->
@@ -231,6 +231,42 @@
                                    Text="只影响「有没有更新」的判断：清掉后教室机下次检查会认为有新版本，重下一遍整包。课表内容本身不会被改坏，但会多一次下载。"/>
                         <TextBlock x:Name="TxtRevSummary" FontSize="12" Foreground="{DynamicResource BodyBrush}"
                                    TextWrapping="Wrap" Margin="22,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- ⑦ 通知清理（r248）：彻底删除过期公告。一刀切，admin-only 才会看到这个窗口。 -->
+                <Border Background="#FDF3F2" BorderBrush="#C0392B" BorderThickness="1.2"
+                        CornerRadius="10" Padding="18,16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="⑦ 清理过期公告（彻底删除，不可恢复）"
+                                   FontSize="15" FontWeight="Bold" Foreground="#C0392B" Margin="0,0,0,8"/>
+                        <CheckBox x:Name="ChkNoticeCleanup" FontSize="13" Foreground="#8A2B20"
+                                  Content="随本次下发通知清理口径（默认不勾）"
+                                  Checked="ChkNoticeCleanup_Changed" Unchecked="ChkNoticeCleanup_Changed"/>
+
+                        <StackPanel x:Name="PnlNoticeCleanup" IsEnabled="False" Opacity="0.55" Margin="22,10,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <TextBlock Text="已撤下的公告保留" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource BodyBrush}"/>
+                                <TextBox x:Name="TxtTombKeep" Width="60" Margin="8,0" FontSize="13" Padding="6,4"
+                                         VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                                <TextBlock Text="天（从撤下那天算，0 = 永不自动删除）" FontSize="13"
+                                           VerticalAlignment="Center" Foreground="{DynamicResource BodyBrush}"/>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <TextBlock Text="截止时间早于" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource BodyBrush}"/>
+                                <DatePicker x:Name="DtpPurgeBefore" Width="150" Margin="8,0" FontSize="13"
+                                            VerticalContentAlignment="Center"/>
+                                <TextBlock Text="的公告，全部彻底删除（留空 = 本次只同步保留期）" FontSize="13"
+                                           VerticalAlignment="Center" Foreground="{DynamicResource BodyBrush}"/>
+                            </StackPanel>
+
+                            <TextBlock FontSize="11.5" Foreground="#8A2B20" TextWrapping="Wrap"
+                                       LineHeight="18"
+                                       Text="⚠ 删除是把数据从教室机的 notifications.json 里抹掉，并记入「永不复活」名单：之后旧变更单、旧数据包都不会把它加回来（想重新发布同一条全校公告，得改内容让 id 变化）。置顶公告不在一刀切范围内。只影响教室机本机数据，你这里的源数据不会被删。"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 

@@ -204,6 +204,18 @@ public static class BoardSyncNotifier
     }
 
     /// <summary>
+    /// 裁决 / 撤回之后让右下角提示卡按台账重算一次（会把已处理掉的条数减掉，减到 0 就自己收起）。
+    /// <para>★ 由「全屏裁决窗」和「消息台账」在成功之后调：这两处是唯一能把收件变终态的地方，
+    /// 提示卡自己收不到通知，只能这样被叫醒。</para>
+    /// </summary>
+    internal static void RefreshPopup()
+        => Dispatch(() =>
+        {
+            var p = _popup;
+            if (p != null && p.IsVisible) p.Refresh();
+        });
+
+    /// <summary>
     /// 回到 UI 线程后再决定弹什么 / 念什么：上课时间不弹窗、不念「课间播」的语音，只入档。
     /// <para>语音与弹窗是两条独立的路：教室机可能关掉了弹提示卡，但仍希望把通知念出来。</para>
     /// </summary>
@@ -274,14 +286,16 @@ public static class BoardSyncNotifier
             var shownForces = inClass ? allow : forces;
             if (shownForces.Count > 0 && s.BoardSyncFullScreenReminder) ShowFullScreen(shownForces, s);
 
-            // 「不提醒」的单只静默入档，不进右下角合并卡片；剩下的待确认条数照旧。
+            // 「不提醒」的单只静默入档，不进右下角合并卡片；剩下的待确认条数由卡片按台账现算。
             int visibleAdded = Math.Max(0, added - Math.Max(0, silent));
             if (visibleAdded <= 0 && autoApplied <= 0) return;
-            if (_popup != null && _popup.IsVisible) { _popup.Bump(visibleAdded, autoApplied); return; }
-            _popup = new BoardSyncPopup();
-            _popup.Closed += (_, _) => _popup = null;
-            _popup.Bump(visibleAdded, autoApplied);
-            _popup.Show();          // 非模态，不会像 ShowDialog 那样禁用其它顶层窗口
+            if (_popup != null && _popup.IsVisible) { _popup.Bump(autoApplied); return; }
+            var popup = new BoardSyncPopup();
+            // 台账里已经没有待裁决收件（例如这一批刚到就被别处裁掉了）—— 白弹一张只会打扰
+            if (!popup.Bump(autoApplied)) return;
+            popup.Closed += (_, _) => { if (ReferenceEquals(_popup, popup)) _popup = null; };
+            _popup = popup;
+            popup.Show();          // 非模态，不会像 ShowDialog 那样禁用其它顶层窗口
         }
         catch (Exception ex)
         {
@@ -360,20 +374,45 @@ public static class BoardSyncNotifier
     }
 }
 
-/// <summary>课间提示卡：右下角、置顶、多条合并成一个数字，点开才进信息管理器。</summary>
+/// <summary>
+/// 课间提示卡：右下角、置顶，<b>一次处理一条</b>（最早到的那条），三个裁决按钮直接摆在卡上。
+/// <para>★ 为什么不再只是「打开信息管理器 + 稍后处理」：老师真正要做的事是裁决，每次都得先点开台账、
+/// 再在一排记录里找到那一行，等于把最简单的一步藏起来了。卡片上就地办完，才对得起「提示卡」三个字。</para>
+/// <para>★ 为什么一次只显示一条：这是四百来像素宽的小卡，塞三条进去每条只剩一行摘要，
+/// 反而看不清到底改的是什么。裁完自动跳下一条，标题右侧的条数徽标跟着减。</para>
+/// <para>★ 按钮不写死三个：按 <see cref="BoardSyncConsts.DecisionsFor"/> 生成 ——
+/// 新增 / 修改类是「另加一条 / 替换原条 / 忽略」，删除类只有「删掉原条 / 保持不动」。</para>
+/// </summary>
 public class BoardSyncPopup : Window
 {
-    readonly Wpf.TextBlock _text = new()
-    {
-        FontSize = 15, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
-    };
-    int _count;
+    static readonly System.Windows.Media.Brush InkBrush = new SolidColorBrush(Color.FromRgb(0x1F, 0x33, 0x55));
+    static readonly System.Windows.Media.Brush BodyBrush = new SolidColorBrush(Color.FromRgb(0x47, 0x54, 0x67));
+    static readonly System.Windows.Media.Brush MutedBrush = new SolidColorBrush(Color.FromRgb(0x7A, 0x62, 0x48));
+    static readonly System.Windows.Media.Brush LinkBrush = new SolidColorBrush(Color.FromRgb(0x1E, 0x4D, 0x8F));
+    static readonly System.Windows.Media.Brush WarnBrush = new SolidColorBrush(Color.FromRgb(0xA3, 0x40, 0x0B));
+    static readonly System.Windows.Media.Brush PrimaryFill = new SolidColorBrush(Color.FromRgb(0x1E, 0x4D, 0x8F));
+    static readonly System.Windows.Media.Brush SoftEdge = new SolidColorBrush(Color.FromRgb(0xE0, 0xC4, 0x8A));
+
+    /// <summary>标题右侧「N 条待确认」徽标。</summary>
+    readonly Wpf.TextBlock _badgeText = new() { FontSize = 12, Foreground = LinkBrush };
+    readonly Wpf.Border _badge;
+
+    readonly Wpf.TextBlock _summary = new() { FontSize = 14, TextWrapping = TextWrapping.Wrap, Foreground = BodyBrush };
+    readonly Wpf.TextBlock _hint = new() { FontSize = 12, Foreground = LinkBrush, Cursor = System.Windows.Input.Cursors.Hand };
+    readonly Wpf.TextBlock _status = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+    readonly Wpf.WrapPanel _actions = new();
+
+    /// <summary>每个按钮「本来能不能点」（替换原条在本地找不到目标时就是不能）—— 裁决期间统一禁用，之后按原值还原。</summary>
+    readonly List<(Wpf.Button Btn, bool Can)> _buttonState = new();
+
+    /// <summary>累计「已自动增加、无需确认」的条数，只用于收尾文案；待裁决数一律按台账现算。</summary>
     int _autoCount;
+    bool _busy;
 
     public BoardSyncPopup()
     {
         Title = "班级内容变更单";
-        Width = 360;
+        Width = 480;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         Topmost = true;
@@ -383,45 +422,245 @@ public class BoardSyncPopup : Window
 
         var work = SystemParameters.WorkArea;
         Left = Math.Max(0, work.Right - Width - 18);
-        Top = Math.Max(0, work.Bottom - 210);
+        Top = Math.Max(0, work.Bottom - 280);
 
-        var root = new Wpf.StackPanel { Margin = new Thickness(16) };
-        root.Children.Add(new Wpf.TextBlock
+        _badge = new Wpf.Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xE8, 0xF1, 0xFF)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x9C, 0xBF, 0xE8)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(8, 1, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            Child = _badgeText
+        };
+
+        var root = new Wpf.StackPanel { Margin = new Thickness(16, 14, 16, 16) };
+
+        // ---- 标题行：标题 / 条数徽标 / 右上角收起 ----
+        var head = new Wpf.DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 10) };
+
+        // ★ 「稍后处理」不再占一个按钮位：它本来就不是裁决（大屏裁决窗里也是单独一组、
+        //   走次级样式），并到 × 上更诚实 —— 点 × = 先不管，内容一个字都不改。
+        var close = new Wpf.TextBlock
+        {
+            Text = "×", FontSize = 16, Cursor = System.Windows.Input.Cursors.Hand,
+            Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            ToolTip = "先不管：收起这张卡，不做裁决、内容不改。下次有新变更单还会提醒。"
+        };
+        close.MouseLeftButtonUp += (_, _) => Close();
+        Wpf.DockPanel.SetDock(close, Wpf.Dock.Right);
+        head.Children.Add(close);
+
+        Wpf.DockPanel.SetDock(_badge, Wpf.Dock.Right);
+        head.Children.Add(_badge);
+
+        head.Children.Add(new Wpf.TextBlock
         {
             Text = "📨 收到班级内容变更单", FontSize = 17, FontWeight = FontWeights.Bold,
-            Foreground = new SolidColorBrush(Color.FromRgb(0x1F, 0x33, 0x55)),
-            Margin = new Thickness(0, 0, 0, 10)
+            Foreground = InkBrush, VerticalAlignment = VerticalAlignment.Center
         });
-        root.Children.Add(_text);
+        root.Children.Add(head);
 
-        var bar = new Wpf.StackPanel { Orientation = Wpf.Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
-        var open = new Wpf.Button { Content = "打开信息管理器", Padding = new Thickness(12, 6, 12, 6) };
-        open.Click += (_, _) =>
+        // ---- 当前这一条的摘要：整块可点，进信息管理器看全部 ----
+        var quote = new Wpf.Border
         {
-            var w = new BoardSyncWindow();
-            w.Show();
-            Close();
+            Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xF3, 0xD6)),
+            BorderBrush = SoftEdge,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(8, 6, 8, 6),
+            Margin = new Thickness(0, 0, 0, 4),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "点这条打开信息管理器，逐条查看、指定目标或撤回",
+            Child = _summary
         };
-        var later = new Wpf.Button { Content = "稍后处理", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(8, 0, 0, 0) };
-        later.Click += (_, _) => Close();
-        bar.Children.Add(open);
-        bar.Children.Add(later);
-        root.Children.Add(bar);
-        Content = root;
-    
-        GlassChrome.Prepare(this);}
+        quote.MouseLeftButtonUp += (_, _) => OpenLedger();
+        root.Children.Add(quote);
 
-    public void Bump(int n, int autoApplied = 0)
+        _hint.Text = "点这条看全部 ›";
+        _hint.Margin = new Thickness(0, 0, 0, 12);
+        _hint.MouseLeftButtonUp += (_, _) => OpenLedger();
+        root.Children.Add(_hint);
+
+        root.Children.Add(_actions);
+
+        _status.Margin = new Thickness(0, 8, 0, 0);
+        root.Children.Add(_status);
+
+        Content = root;
+
+        GlassChrome.Prepare(this);
+    }
+
+    /// <summary>打开信息管理器（台账已接管后续处理，这张卡收起来）。</summary>
+    void OpenLedger()
     {
-        _count += Math.Max(0, n);
+        try { new BoardSyncWindow().Show(); } catch { /* 打不开也别把卡片卡死在这儿 */ }
+        Close();
+    }
+
+    /// <summary>
+    /// 新到一批变更单：只累计「已自动增加、无需确认」的条数，<b>待确认数按台账现算</b>。
+    /// <para>★ 为什么不再用「累计收到 − 累计自动增加」：全屏裁决窗、消息台账、下一轮轮询都能
+    /// 把单子裁掉，递减入口根本收不全，累计值迟早和真实台账对不上（用户看到的正是
+    /// 「大屏上已经裁过了，小窗还写着 3 条待确认」）。</para>
+    /// </summary>
+    /// <returns>true = 还有内容要显示；false = 已经没有待办，不必弹这张卡。</returns>
+    public bool Bump(int autoApplied = 0)
+    {
         _autoCount += Math.Max(0, autoApplied);
-        int pending = Math.Max(0, _count - _autoCount);
-        _text.Text = pending > 0
-            ? $"共有 {pending} 条来自教师机的变更单待确认。\n" +
-              "请由电教管理员逐条选择「另加一条 / 替换原条 / 忽略」。"
-            : $"收到 {_autoCount} 条通知，教室机已按发送方指定自动增加（无需确认）。\n" +
-              "内容已落地，可在「消息台账 / 回执」里核对或撤回。";
-        if (pending > 0 && _autoCount > 0)
-            _text.Text += $"\n另有 {_autoCount} 条通知已自动增加。";
+        return Refresh();
+    }
+
+    /// <summary>
+    /// 按台账重算并重绘，返回是否还有内容可显示。
+    /// 裁决 / 撤回之后外部会主动调一次 —— 否则裁完小窗还挂着旧数字。
+    /// </summary>
+    public bool Refresh()
+    {
+        if (_busy) return true;   // 正在裁决：等它自己回来刷，别中途把当前这条换掉
+
+        List<BoardMessageRecord> list;
+        try { list = BoardSyncService.PendingDecisionRecords(); }
+        catch { list = new List<BoardMessageRecord>(); }   // 台账正在写 / 损坏：宁可空着也别崩
+
+        if (list.Count == 0)
+        {
+            if (_autoCount > 0)
+            {
+                // 全自动落地、本来就不需要确认：给个收尾说明，别让老师以为漏了单
+                _badgeText.Text = $"已自动增加 {_autoCount} 条";
+                _summary.Text = "这几条教室机已按发送方指定自动增加，无需确认，内容已落地。";
+                _hint.Text = "点这条打开信息管理器，核对或撤回 ›";
+                _hint.Visibility = Visibility.Visible;
+                _actions.Children.Clear();
+                _buttonState.Clear();
+                _status.Visibility = Visibility.Collapsed;
+                return true;
+            }
+            // 已经全部裁完：卡片留着只会让人以为还有事没做
+            if (IsVisible) Close();
+            return false;
+        }
+
+        var rec = list[0];
+        var o = rec.Order;
+
+        _badgeText.Text = $"{list.Count} 条待确认";
+        _summary.Text = string.IsNullOrWhiteSpace(o.Summary) ? "（这条没有摘要，点开看详情）" : o.Summary;
+        _hint.Text = list.Count > 1 ? "点这条看全部 ›" : "点这条看详情 ›";
+        _hint.Visibility = Visibility.Visible;
+        _status.Visibility = Visibility.Collapsed;
+        BuildActions(rec);
+        return true;
+    }
+
+    /// <summary>
+    /// 按这条变更单的类型生成裁决按钮。
+    /// <para>★ 文案用 <c>DecisionShort</c>（「另加一条」）而不是 <c>DecisionName</c>（「另加一条（原条保留）」）：
+    /// 小卡只有一行按钮的位置，括号说明塞不进；完整说明放进 ToolTip。
+    /// 大屏裁决窗仍用长文案，那边空间足够、也离眼睛更远。</para>
+    /// <para>★ 整周值日走 <c>WeeklyDecision*</c>：逐格覆盖时说「另加一条」会被当成往值日表再加一份。</para>
+    /// </summary>
+    void BuildActions(BoardMessageRecord rec)
+    {
+        _actions.Children.Clear();
+        _buttonState.Clear();
+
+        var o = rec.Order;
+        foreach (string d in BoardSyncConsts.DecisionsFor(o.Op))
+        {
+            bool needTarget = !o.IsWeeklyDuty
+                && d is BoardSyncConsts.DecReplace or BoardSyncConsts.DecDelete;
+            bool canTarget = !needTarget || BoardSyncService.LocalHasItem(o.Entity, o.ItemId);
+
+            string label = o.IsWeeklyDuty
+                ? BoardSyncConsts.WeeklyDecisionShort(d, o.DutyCellPatch)
+                : BoardSyncConsts.DecisionShort(d);
+            if (d == BoardSyncConsts.DecAppend) label = BoardSyncConsts.RecommendedMark + label;
+            bool primary = d == BoardSyncConsts.DecAppend;
+
+            string tip = canTarget
+                ? (o.IsWeeklyDuty
+                    ? BoardSyncConsts.WeeklyDecisionTip(d, o.DutyCellPatch)
+                    : BoardSyncConsts.DecisionTip(d))
+                : "教室里找不到要对上的原条目，请点上面的摘要进「信息管理器」现场指定目标。";
+
+            var btn = new Wpf.Button
+            {
+                Content = label,
+                Tag = d,
+                IsEnabled = canTarget,
+                FontSize = 14,
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 0),
+                MinWidth = 92,
+                Background = primary ? PrimaryFill : Brushes.White,
+                Foreground = primary ? Brushes.White : InkBrush,
+                BorderBrush = primary ? PrimaryFill : SoftEdge,
+                FontWeight = primary ? FontWeights.Bold : FontWeights.Normal,
+                ToolTip = tip
+            };
+            string decision = d;
+            btn.Click += (_, _) => _ = DecideAsync(rec.MsgId, decision);
+
+            _actions.Children.Add(btn);
+            _buttonState.Add((btn, canTarget));
+        }
+    }
+
+    void SetActionsEnabled(bool on)
+    {
+        foreach (var (btn, can) in _buttonState) btn.IsEnabled = on && can;
+    }
+
+    /// <summary>
+    /// 就地裁决这一条：写盘 / 排回执都在后台线程，成功就重新读台账（自动跳到下一条或收尾）。
+    /// <para>★ 失败时 <b>不</b> 重绘：把 <see cref="_status"/> 里的报错留在卡上，重绘会把它抹掉。</para>
+    /// </summary>
+    async Task DecideAsync(string msgId, string decision)
+    {
+        if (_busy) return;
+        _busy = true;
+        SetActionsEnabled(false);
+        _status.Foreground = MutedBrush;
+        _status.Text = "正在应用…";
+        _status.Visibility = Visibility.Visible;
+
+        bool ok = false;
+        try
+        {
+            var res = await Task.Run(() => BoardSyncService.Apply(msgId, decision));
+            ok = res.Ok;
+            if (ok)
+            {
+                _status.Visibility = Visibility.Collapsed;
+                // 与消息台账 / 全屏裁决窗同口径：只有真改了内容的裁决才广播给界面
+                if (decision is not (BoardSyncConsts.DecIgnore or BoardSyncConsts.DecKeep))
+                {
+                    AppEvents.RaiseDutyChanged();
+                    AppEvents.RaiseNotificationChanged();
+                    AppEvents.RaiseBackdropChanged();
+                }
+            }
+            else
+            {
+                _status.Foreground = WarnBrush;
+                _status.Text = "❌ " + res.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            _status.Foreground = WarnBrush;
+            _status.Text = "处理失败：" + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            if (ok) Refresh(); else SetActionsEnabled(true);
+        }
     }
 }

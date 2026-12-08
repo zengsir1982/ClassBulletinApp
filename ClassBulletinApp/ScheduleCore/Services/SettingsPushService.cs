@@ -241,6 +241,22 @@ public static class SettingsPushService
         }
 
         SchedulePackage.ApplyPackageSettings(st, man.Settings, includeCalendar: calAccept);
+
+        // r248 通知清理组：真正下刀（彻底删除）只在本机执行一次，命令本身用完即焚 ——
+        // 截止日留在 settings.json 里毫无意义（下次启动的自查只看保留期），反而会让
+        // 以后新建的、截止日恰好很早的通知被莫名其妙清掉。
+        int noticePurged = 0;
+        if (man.Settings.NoticeCleanupIncluded)
+        {
+            try { noticePurged = NotificationCleanupService.PurgeBefore(man.Settings.NoticePurgeBefore); }
+            catch { noticePurged = 0; }
+            if (noticePurged > 0)
+                changes.Add($"彻底删除过期公告 {noticePurged} 条");
+
+            // 截止日一次性：清空；清了几条已经记进 changes 与上次下发信息
+            st.NoticePurgeBefore = "";
+        }
+
         st.AppliedSettingsRev = Math.Max(st.AppliedSettingsRev, man.SettingsRev);
         st.LastSettingsPushId = man.SettingsPushId ?? "";
         st.LastAppliedSettingsInfo =
@@ -275,6 +291,7 @@ public static class SettingsPushService
         int n = 9 + 1 /* Reminder */ + 6 /* 同步开关（含教师机轮询） */;
         if (ps.SourceGroupIncluded) n += 7;
         if (ps.CalendarIncluded) n += 1;
+        if (ps.NoticeCleanupIncluded) n += 2;
         return n;
     }
 
@@ -284,6 +301,7 @@ public static class SettingsPushService
         var parts = new List<string> { "显示 9 项", "提醒 1 组", "同步 6 项" };
         if (ps.SourceGroupIncluded) parts.Add("更新来源 7 项");
         if (ps.CalendarIncluded) parts.Add("教学日历 1 组");
+        if (ps.NoticeCleanupIncluded) parts.Add("通知清理 2 项");
         return string.Join(" · ", parts);
     }
 
@@ -372,6 +390,13 @@ public static class SettingsPushService
             C("更新间隔", st.UpdateIntervalMinutes, ps.UpdateIntervalMinutes);
             C("启动延迟", st.UpdateStartupDelaySeconds, ps.UpdateStartupDelaySeconds);
             C("同步根目录", st.BoardSyncRoot, ps.BoardSyncRoot);
+        }
+
+        // r248 通知清理组
+        if (ps.NoticeCleanupIncluded)
+        {
+            C("通知墓碑保留(天)", st.NoticeTombstoneKeepDays, ps.NoticeTombstoneKeepDays);
+            C("清理截止日", st.NoticePurgeBefore, ps.NoticePurgeBefore);
         }
 
         return list;

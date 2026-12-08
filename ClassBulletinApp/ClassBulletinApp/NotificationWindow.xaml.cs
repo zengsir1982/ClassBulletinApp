@@ -42,6 +42,28 @@ public partial class NotificationWindow : Window, IGlassSurface
     /// <summary>诊断（--ui-check）用：确认「移上去变透明」这条链真的接上了（穿透态下肉眼很难验证）。</summary>
     internal HoverFader? Fader => _fader;
 
+    /// <summary>诊断：真实通知条底色的不透明度（0~1）。用来锁「调底色不许动文字」。</summary>
+    internal double DiagBarBgAlpha
+        => Bar.Background is SolidColorBrush sb ? sb.Color.A / 255.0 : 1.0;
+
+    /// <summary>诊断：整窗不透明度。改底色时这个值必须一动不动（HoverFader 拿它当基准）。</summary>
+    internal double DiagWindowOpacity => Opacity;
+
+    /// <summary>诊断：按给定「底色不透明度」重算一遍真实通知条，返回实际落到底色上的 alpha（0~1）。</summary>
+    internal double DiagApplyBarBg(double opacity)
+    {
+        var l = Store.LoadSettings().NotificationLayout ?? new PanelLayout();
+        double old = l.BarBgOpacity;
+        try
+        {
+            l.BarBgOpacity = opacity;
+            _layout = l;
+            ApplyBarStyle(l);
+            return DiagBarBgAlpha;
+        }
+        finally { l.BarBgOpacity = old; }
+    }
+
     /// <summary>程序化应用布局期间置 true，避免把自动定位 / 自动隐藏的位移当作拖动保存。</summary>
     private bool _applyingLayout;
 
@@ -229,6 +251,30 @@ public partial class NotificationWindow : Window, IGlassSurface
         if (_layout != null && string.IsNullOrWhiteSpace(_layout.BarColor))
             Bar.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "PrimaryDarkBrush");
         GlassBrush.Apply(Bar, settings);
+        ApplyBarBgAlpha();
+    }
+
+    /// <summary>
+    /// 「底色不透明度」：只把条子底色的 alpha 调低，<b>文字 / 按钮 / 徽章一律保持不透明</b>。
+    /// <para>★ 为什么不用 Window.Opacity：那是整窗透明度，字会跟着一起糊掉（用户反馈的就是这个）；
+    /// 而且穿透态下 HoverFader 正拿 Opacity 当基准值做动画，改它会连带把「移上去让开」弄坏。</para>
+    /// <para>★ 为什么排在 <see cref="GlassBrush.Apply"/> 之后：玻璃自己也会压 alpha（取通透值），
+    /// 这里再取两者更小的那个，两种设置叠在一起不会互相盖掉。</para>
+    /// </summary>
+    private void ApplyBarBgAlpha()
+    {
+        if (_layout == null) return;
+        if (Bar.Background is not SolidColorBrush sb) return;   // 主题刷 / 渐变刷不动，保持原样
+
+        double v = _layout.BarBgOpacity <= 0 ? 1.0 : _layout.BarBgOpacity;   // 0 = 老存档没这个字段
+        byte want = (byte)Math.Round(255 * Math.Clamp(v, 0.2, 1.0));
+        var c = sb.Color;
+        byte a = Math.Min(c.A, want);
+        if (a == c.A) return;   // 实色（默认）一个字节都不写，老用户零改动
+
+        var brush = new SolidColorBrush(Color.FromArgb(a, c.R, c.G, c.B));
+        brush.Freeze();
+        Bar.Background = brush;
     }
 
     private void OnLayoutChanged(PanelLayout? schedule, PanelLayout? notification)

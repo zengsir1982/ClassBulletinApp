@@ -175,6 +175,22 @@ public class AppSettings
     /// </summary>
     public double NoticeNoteScale { get; set; } = 1.0;
 
+    /// <summary>
+    /// 通知墓碑（已撤下 / 已过期）保留天数，默认 15，0 = 永不自动物理删除。
+    /// <para>★ 从「撤下时间」(<see cref="Notification.DeletedAt"/>) 起算，不是从截止时间起算 ——
+    /// 按截止时间算的话，一条过期半年的老数据一上线就被判"到点可删"，等于绕过人工确认。</para>
+    /// <para>★ 删除时会同步把 id 写进 <c>notifications_dropped.json</c>，那份白名单才是"永不复活"的
+    /// 真正保险：光删数据没用，任何一台晚到的旧变更单都能把它加回来。</para>
+    /// </summary>
+    public int NoticeTombstoneKeepDays { get; set; } = 15;
+
+    /// <summary>
+    /// 管理员下发的一刀切清理口径（yyyy-MM-dd，留空 = 不清理）：
+    /// 截止时间早于这一天的通知在教室机上直接删除并记入 dropped 白名单。
+    /// <para>只由「设置下发」写入，随 PackageSettings.NoticeCleanupIncluded 一起下发。</para>
+    /// </summary>
+    public string NoticePurgeBefore { get; set; } = "";
+
     /// <summary>缺交作业名单便签固定摆放的左上角 X（为空表示未设置，首次弹出时自动定位）。</summary>
     public double? MsWinLeft { get; set; }
 

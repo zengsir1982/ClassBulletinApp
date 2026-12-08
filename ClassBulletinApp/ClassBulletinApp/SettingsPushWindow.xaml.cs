@@ -82,6 +82,31 @@ public partial class SettingsPushWindow : Window
         PnlSource.Opacity = on ? 1.0 : 0.55;
     }
 
+    /// <summary>r248：⑦ 通知清理。勾上主项才放开保留期 / 截止日（依赖关系要看得见）。</summary>
+    void ChkNoticeCleanup_Changed(object sender, RoutedEventArgs e)
+    {
+        if (PnlNoticeCleanup == null) return;      // XAML 解析期可能先触发一次
+        bool on = ChkNoticeCleanup.IsChecked == true;
+        PnlNoticeCleanup.IsEnabled = on;
+        PnlNoticeCleanup.Opacity = on ? 1.0 : 0.55;
+    }
+
+    /// <summary>--shot settingspushcleanup：勾上清理组并滚到底，否则截图只拍得到前几组。</summary>
+    internal void DiagShowCleanupGroup()
+    {
+        try
+        {
+            ChkNoticeCleanup.IsChecked = true;
+            TxtTombKeep.Text = "15";
+            DtpPurgeBefore.SelectedDate = DateTime.Today.AddMonths(-2);
+            ChkNoticeCleanup_Changed(null!, null!);
+            UpdateLayout();
+            Scroller.ScrollToEnd();
+            UpdateLayout();
+        }
+        catch { }
+    }
+
     void LoadFromSettings()
     {
         _src = FeedSourceFactory.Create(_s);
@@ -123,6 +148,12 @@ public partial class SettingsPushWindow : Window
         TxtSyncRoot.Text = _s.BoardSyncRoot ?? "";
 
         SetSourcePanelEnabled(false);
+
+        // ⑦ 通知清理：默认不勾（这是不可恢复的破坏性动作，不能是"顺手一起发"的默认项）
+        ChkNoticeCleanup.IsChecked = false;
+        TxtTombKeep.Text = _s.NoticeTombstoneKeepDays.ToString();
+        DtpPurgeBefore.SelectedDate = null;
+        ChkNoticeCleanup_Changed(null!, null!);
         UpdateReminderSummary();
 
         // 轻量模式接管的项在这里也只读；下发模板不应绕过本机轻量策略。
@@ -274,6 +305,15 @@ public partial class SettingsPushWindow : Window
             ps.BoardSyncRoot = TxtSyncRoot.Text.Trim();
         }
 
+        // r248 通知清理组：勾了才带。截止日留空 = 只同步保留期，不删任何东西（安全默认）。
+        if (ChkNoticeCleanup.IsChecked == true)
+        {
+            ps.NoticeCleanupIncluded = true;
+            ps.NoticeTombstoneKeepDays = Math.Clamp(
+                ParseInt(TxtTombKeep.Text, _s.NoticeTombstoneKeepDays), 0, 3650);
+            ps.NoticePurgeBefore = DtpPurgeBefore.SelectedDate is DateTime d ? d.ToString("yyyy-MM-dd") : "";
+        }
+
         // r143 教学日历：开学日 + 校历整组。代次按内容指纹算，内容没变就不涨 ——
         // 否则每次下发都把代次推高，教室机就得跟着重刷一遍校历。
         if (ChkCalendar.IsChecked == true)
@@ -313,6 +353,12 @@ public partial class SettingsPushWindow : Window
         if (reset.Any)
             list.Add(RevResetService.Describe(reset.Applied, reset.PackageSha)
                      + "。清零不可撤销，教室机会把收到的内容全部当成新的应用一遍。");
+        if (ps.NoticeCleanupIncluded)
+            list.Add(string.IsNullOrWhiteSpace(ps.NoticePurgeBefore)
+                ? $"通知清理：本次只把「已撤下保留 {ps.NoticeTombstoneKeepDays} 天」同步下去，不删除任何公告。"
+                : $"通知清理：教室机上截止时间早于 {ps.NoticePurgeBefore} 的公告会被彻底删除"
+                  + "（置顶的除外），不可恢复；保留期同步为 "
+                  + (ps.NoticeTombstoneKeepDays <= 0 ? "永不自动删" : $"{ps.NoticeTombstoneKeepDays} 天") + "。");
         return list;
     }
 

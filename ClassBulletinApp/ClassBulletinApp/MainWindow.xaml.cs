@@ -79,7 +79,6 @@ public partial class MainWindow : Window
     private DateTime _stampInfo = DateTime.MinValue;
 
     public ObservableCollection<string> ClassNames { get; } = new();
-    public ObservableCollection<Notification> Notifications { get; } = new();
 
     /// <summary>打开时默认选中的标签页下标（0=周课程表,1=数据管理,2=显示设置,3=提醒设置,4=通知公告,
     /// 5=便签管理,6=信息管理,7=用户中心,8=关于,9=今日首页）。
@@ -106,10 +105,12 @@ public partial class MainWindow : Window
         InitializeComponent();
         ApplyShellChromeMode();
         FitToWorkArea();
+        // r248：启动时按「墓碑保留期」清一次通知（默认 15 天，0 = 永不自动删）。
+        // 只跑一次：挂在轮询 / 刷新链上会反复写盘。诊断模式 EnablePersistence=false，天然不写。
+        try { ScheduleCore.Services.NotificationCleanupService.SweepOnStartupOnce(); } catch { }
         // r231：在显示之前就把外壳换好，否则会先闪一下别的底色再变
         ApplyShellStyle();
         CbClass.ItemsSource = ClassNames;
-        NotificationsPanel.ItemsSource = Notifications;
 
         // 桌面最大化窗口监视（2 秒轮询，开销极小）
         _winTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -1274,10 +1275,12 @@ public partial class MainWindow : Window
             if (ChkBothWeeks != null) ChkBothWeeks.IsChecked = settings.ShowAlternateWeekLessons;
             if (ChkTwoFinger != null) ChkTwoFinger.IsChecked = settings.TwoFingerScroll;
             TouchInputBinder.RefreshSetting();
-            ReloadNotes();
             ReloadHomework();
             ReloadMissing();
-            ReloadNotifStyle();
+            ReloadCountdownPreview();
+            ReloadDutyPreview();
+            ReloadNoticePreview();
+            ReloadCustomPreview();
             PopulateThemeCombo(settings.Theme);
             PopulateClockCombo(settings.ScheduleClockMode);
             InitGlassControls();
@@ -1335,6 +1338,9 @@ public partial class MainWindow : Window
             AppEvents.BackdropChanged += UpdateMsWpButton;
             AppEvents.HomeworkChanged += ReloadHomework;
             AppEvents.MissingChanged += ReloadMissing;
+            AppEvents.CountdownChanged += ReloadCountdownPreview;
+            AppEvents.DutyChanged += ReloadDutyPreview;
+            AppEvents.NotificationChanged += ReloadNoticePreview;
             AppEvents.CustomNoteChanged += OnCustomNoteChanged;
             AppEvents.RestoreFloating += OnRestoreFloating;
         }
@@ -1933,6 +1939,11 @@ public partial class MainWindow : Window
         if (BtnToggleCd != null) BtnToggleCd.Content = _cdOn ? "隐藏倒计时便签" : "显示倒计时便签";
         if (BtnToggleDuty != null) BtnToggleDuty.Content = _dutyOn ? "隐藏值日便签" : "显示值日便签";
         if (BtnToggleNotice != null) BtnToggleNotice.Content = _noticeOn ? "隐藏通知公告便签" : "显示通知公告便签";
+        if (BtnToggleCustomAll != null)
+        {
+            bool anyCustom = Store.LoadSettings().CustomNotes?.Any(n => n.Visible) == true;
+            BtnToggleCustomAll.Content = anyCustom ? "隐藏全部自定义便签" : "显示全部自定义便签";
+        }
         UpdateModeIndicator();
         // 悬浮课表底部「通知 / 黑板」胶囊据此同步高亮（所有开关路径最终都会走到这里）
         PublishQuickToolsState();
@@ -2007,16 +2018,6 @@ public partial class MainWindow : Window
         // r146：回执面板含机器名 / 部署信息，只读但属于发布端总览 → 同下发设置，仅管理员
         Set(BtnUpdateReceipts, canPublish, UserSession.DenyPublish);
         Set(BtnManageUsers, UserSession.CanManageUsers, "只有管理员可以管理用户。");
-
-        // 发全校通知的勾选框：无权限时禁用并强制本班（需求一）。
-        // 防止电教管理员误发全校通知；无权限只能发本班，授权后可发全校。
-        if (ChkNewNoticeSchool != null)
-        {
-            bool canSchool = UserSession.CanSendSchoolNotice;
-            ChkNewNoticeSchool.IsEnabled = canSchool;
-            if (!canSchool) ChkNewNoticeSchool.IsChecked = false;
-            ChkNewNoticeSchool.ToolTip = canSchool ? null : UserSession.DenySendSchoolNotice;
-        }
 
         // 恢复本机被停用的调课（班主任默认有：那是他自己班的记录）
         Set(BtnRestoreSuspended, UserSession.CanRestoreSuspended, UserSession.DenyRestoreSuspended);
@@ -2284,6 +2285,30 @@ public partial class MainWindow : Window
     }
 
     // ---------- 提醒提示外观（小窗 + 全屏共用） ----------
+    // 颜色下拉项与通知条共用同一形态；通知条设置已并入编辑窗，这里只留下提醒外观仍需要的部分。
+    private sealed class NotifColorOption
+    {
+        public string Name { get; init; } = "";
+        public string Hex { get; init; } = "";
+        public System.Windows.Media.Brush Swatch { get; init; } = System.Windows.Media.Brushes.Transparent;
+    }
+
+    private static NotifColorOption ColorOption(string name, string hex) => new()
+    {
+        Name = name,
+        Hex = hex,
+        Swatch = ThemeHelper.Brush(hex, System.Windows.Media.Colors.Gray)
+    };
+
+    private static NotifColorOption EnsureNotifColor(List<NotifColorOption> list, string? hex)
+    {
+        var v = (hex ?? "").Trim();
+        var hit = list.FirstOrDefault(x => string.Equals(x.Hex, v, StringComparison.OrdinalIgnoreCase));
+        if (hit != null) return hit;
+        var opt = ColorOption(string.IsNullOrEmpty(v) ? "默认" : "自定义 " + v.ToUpperInvariant(), v);
+        list.Add(opt);
+        return opt;
+    }
 
     /// <summary>外观控件是否已就绪（避免加载期 SelectionChanged / ValueChanged 触发保存）。</summary>
     private bool _popupStyleReady;
@@ -2726,6 +2751,90 @@ public partial class MainWindow : Window
         UpdateMsWpButton();
     }
 
+    // ---------- 便签管理页另外四张预览卡 ----------
+    /// <summary>倒计时便签预览：与桌面背景 / 悬浮便签同一套卡片渲染。</summary>
+    private void ReloadCountdownPreview()
+    {
+        try
+        {
+            var board = Store.LoadCountdown();
+            ImgCdPreview.Source = BackdropRenderer.RenderCountdownPreview(board, 320, 380);
+        }
+        catch { }
+    }
+
+    /// <summary>值日名单便签预览。</summary>
+    private void ReloadDutyPreview()
+    {
+        try
+        {
+            var board = Store.LoadDuty();
+            ImgDutyPreview.Source = BackdropRenderer.RenderDutyPreview(board, 320, 380);
+        }
+        catch { }
+    }
+
+    /// <summary>通知公告便签预览：与悬浮便签一样只画未撤下、未过期的通知。</summary>
+    private void ReloadNoticePreview()
+    {
+        try
+        {
+            var live = NoticeWindow.LiveForBoard();
+            ImgNoticePreview.Source = BackdropRenderer.RenderNoticePreview(live, 320, 380);
+        }
+        catch { }
+    }
+
+    /// <summary>自定义便签预览：多张时取第一张，单张可见性仍在编辑窗里控制。</summary>
+    private void ReloadCustomPreview()
+    {
+        try
+        {
+            if (ImgCustomPreview == null) return;
+            var note = Store.LoadSettings().CustomNotes?.FirstOrDefault();
+            if (note != null)
+            {
+                ImgCustomPreview.Source = BackdropRenderer.RenderCustomNotePreview(note, 320, 380);
+                ImgCustomPreview.Visibility = Visibility.Visible;
+                if (TxtCustomEmpty != null) TxtCustomEmpty.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                ImgCustomPreview.Source = null;
+                ImgCustomPreview.Visibility = Visibility.Collapsed;
+                if (TxtCustomEmpty != null) TxtCustomEmpty.Visibility = Visibility.Visible;
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>自定义便签总开关：任一张显示时一键全隐；全隐时一键全显。</summary>
+    private void BtnToggleCustomAll_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var s = Store.LoadSettings();
+            var notes = s.CustomNotes ?? new System.Collections.Generic.List<CustomNote>();
+            if (notes.Count == 0)
+            {
+                TxtStatus.Text = "还没有自定义便签，请先点「新增 / 编辑…」。";
+                return;
+            }
+            bool anyVisible = notes.Any(n => n.Visible);
+            foreach (var n in notes) n.Visible = !anyVisible;
+            Store.SaveSettings(s);
+            foreach (var n in notes)
+            {
+                if (n.Visible) ShowCustomNote(n.Id);
+                else HideCustomNote(n.Id, forceClose: true);
+            }
+            ReloadCustomPreview();
+            UpdateToggleLabels();
+            AppEvents.RaiseCustomNoteChanged();
+        }
+        catch (Exception ex) { TxtStatus.Text = "切换自定义便签失败：" + ex.Message; }
+    }
+
     private void BtnEditMs_Click(object sender, RoutedEventArgs e) => EditMissingLocal();
 
     /// <summary>编辑本班缺交名单：内容页按钮与教室机工作台「缺交名单」卡头「编辑 ›」共用。</summary>
@@ -2914,7 +3023,9 @@ public partial class MainWindow : Window
 
     private void OnCustomNoteChanged(string? id)
     {
-        // 浮动窗已各自刷新；托盘菜单里不再有便签子菜单，无需再同步。
+        // 浮动窗已各自刷新；这里只同步便签管理页的预览与总开关文案。
+        ReloadCustomPreview();
+        UpdateToggleLabels();
     }
 
     private void BtnLayout_Click(object sender, RoutedEventArgs e)
@@ -4710,6 +4821,15 @@ public partial class MainWindow : Window
                 RefreshTodayPage();
                 return;
             }
+            // 通知公告卡右上「通知公告 ›」：直接开编辑窗，不再绕到便签管理页
+            // （r247 已把「内容 → 通知公告」并入编辑窗，那一页现在没有独立 Tab 了，
+            //   再跳过去只会落在便签管理上，老师还得再点一次「编辑」）
+            if (action == "noticeedit")
+            {
+                OpenNotificationEditor();
+                RefreshTodayPage();
+                return;
+            }
             if (action == "duty")
             {
                 PublishDutyFromWorkbench();
@@ -5690,7 +5810,7 @@ public partial class MainWindow : Window
         }
         if (selectDefaultTab && MainTabs != null)
         {
-            int[] def = { 9, 0, 4, 6, 2 };
+            int[] def = { 9, 0, 5, 6, 2 };
             MainTabs.SelectedIndex = Math.Clamp(def[group], 0, MainTabs.Items.Count - 1);
         }
         // r167：必须在 SelectedIndex 定下来之后再算高亮，否则读到的是上一页
@@ -8616,455 +8736,6 @@ public partial class MainWindow : Window
     }
 
     // ---------- 通知 / 公告 ----------
-    // ---------- 通知条字体 / 背景（顶部字幕条统一外观，选中即生效） ----------
-    private sealed class NotifColorOption
-    {
-        public string Name { get; init; } = "";
-        public string Hex { get; init; } = "";
-        public System.Windows.Media.Brush Swatch { get; init; } = System.Windows.Media.Brushes.Transparent;
-    }
-
-    /// <summary>通知条外观控件是否已就绪（避免加载期 SelectionChanged 触发保存）。</summary>
-    private bool _notifStyleReady;
-
-    private static readonly string[] NotifFonts =
-    {
-        "Microsoft YaHei UI", "微软雅黑", "黑体", "宋体", "楷体", "仿宋", "等线", "幼圆",
-        "隶书", "华文行楷", "华文新魏", "Arial", "Segoe UI", "Times New Roman", "Consolas"
-    };
-
-    /// <summary>
-    /// 字号档位：从 12（很小）到 96（特别大）。数字本身就是字号，选完一眼能对上。
-    /// <para>原来的 20~64 九档只是"够用"，现在补细：通知条要刚好填满屏幕时，20 与 24 的差别很明显。</para>
-    /// </summary>
-    private static readonly string[] NotifSizes =
-    {
-        "12", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32", "36",
-        "40", "44", "48", "54", "60", "66", "72", "80", "88", "96"
-    };
-
-    private static NotifColorOption ColorOption(string name, string hex) => new()
-    {
-        Name = name,
-        Hex = hex,
-        Swatch = ThemeHelper.Brush(hex, System.Windows.Media.Colors.Gray)
-    };
-
-    private static List<NotifColorOption> NotifTextColorOptions() => new()
-    {
-        ColorOption("白色", "#FFFFFF"),
-        ColorOption("米白", "#FFF8E7"),
-        ColorOption("亮黄", "#FFE9A8"),
-        ColorOption("金黄", "#FFD54F"),
-        ColorOption("橙色", "#FFD8A8"),
-        ColorOption("西瓜红", "#FF8A80"),
-        ColorOption("天蓝", "#CFE6FF"),
-        ColorOption("湖蓝", "#8ED6FF"),
-        ColorOption("薄荷", "#C9F7E8"),
-        ColorOption("浅绿", "#D5F5D8"),
-        ColorOption("草绿", "#A5E6A0"),
-        ColorOption("粉色", "#FFD9E6"),
-        ColorOption("淡紫", "#E4D9FF"),
-        ColorOption("浅灰", "#D8DEE9"),
-        ColorOption("深灰", "#2B2F36"),
-        ColorOption("纯黑", "#000000")
-    };
-
-    private static List<NotifColorOption> NotifBarColorOptions() => new()
-    {
-        new() { Name = "跟随主题", Hex = "", Swatch = ThemeHelper.Brush("#8A94A6", System.Windows.Media.Colors.Gray) },
-        ColorOption("深蓝", "#1B3A66"),
-        ColorOption("藏青", "#12294A"),
-        ColorOption("钢蓝", "#2C4A6E"),
-        ColorOption("墨绿", "#10403B"),
-        ColorOption("深灰", "#2B2F36"),
-        ColorOption("酒红", "#5B1F2A"),
-        ColorOption("咖啡", "#4B3427"),
-        ColorOption("紫黑", "#2E2233"),
-        ColorOption("浅色", "#F1F4F9"),
-        ColorOption("淡蓝", "#DCEBFF"),
-        ColorOption("纯白", "#FFFFFF")
-    };
-
-    /// <summary>
-    /// 把（可能来自系统取色器的）自定义色补进下拉。
-    /// 不补的话：重开界面时找不到这个颜色 → 下拉落回第一项 → 用户一保存就被改掉了。
-    /// </summary>
-    private static NotifColorOption EnsureNotifColor(List<NotifColorOption> list, string? hex)
-    {
-        var v = (hex ?? "").Trim();
-        var hit = list.FirstOrDefault(x => string.Equals(x.Hex, v, StringComparison.OrdinalIgnoreCase));
-        if (hit != null) return hit;
-
-        var opt = ColorOption(string.IsNullOrEmpty(v) ? "跟随主题" : "自定义 " + v.ToUpperInvariant(), v);
-        list.Add(opt);
-        return opt;
-    }
-
-    // r75：通知条格式条的状态（字号磅值 + 文字颜色）。
-    // 原来靠两个 ComboBox 的 SelectedItem 记状态，现在字号是 A± 步进、颜色是色板弹层，得自己记账。
-    private int _notifSize = 28;
-    private string _notifTextHex = "";
-    private List<NotifColorOption> _notifTextOptions = new();
-
-    /// <summary>把设置里的字体 / 字号 / 字色 / 背景色同步到控件与预览条（不触发保存）。</summary>
-    private void ReloadNotifStyle()
-    {
-        var nl = Store.LoadSettings().NotificationLayout ?? new PanelLayout();
-        _notifStyleReady = false;
-        try
-        {
-            // 字体：设置里存的可能是旧版本 / 系统里自带的字体（不在预设表里），补一项而不是悄悄换回默认
-            string fam = string.IsNullOrWhiteSpace(nl.FontFamily) ? NotifFonts[0] : nl.FontFamily;
-            var fonts = NotifFonts.ToList();
-            int fi = fonts.IndexOf(fam);
-            if (fi < 0) { fonts.Insert(0, fam); fi = 0; }
-            CbNotifFont.ItemsSource = fonts;
-            CbNotifFont.SelectedIndex = fi;
-
-            // 字号：老数据可能存着 25 这种「不在档位表里」的值 —— 照原值显示，A± 时才吸附到最近档
-            _notifSize = Math.Clamp((int)Math.Round(nl.FontSize <= 0 ? 28 : nl.FontSize), 12, 96);
-            UpdateNotifSizeUi();
-
-            // 文字颜色：空 = 跟随通知条底色的默认白字
-            _notifTextOptions = NotifTextColorOptions();
-            _notifTextHex = string.IsNullOrWhiteSpace(nl.TextColor) ? "" : nl.TextColor!.Trim();
-            BuildNotifSwatches();
-
-            var bars = NotifBarColorOptions();
-            CbNotifBg.ItemsSource = bars;
-            CbNotifBg.SelectedItem = EnsureNotifColor(bars, nl.BarColor ?? "");
-        }
-        finally
-        {
-            _notifStyleReady = true;
-            ApplyNotifPreview();
-        }
-    }
-
-    /// <summary>字号那一格 + 右侧摘要 + 色条颜色（三个地方读的是同一份状态）。</summary>
-    private void UpdateNotifSizeUi()
-    {
-        TxtNotifSize.Text = _notifSize + " 号";
-        NotifColorBar.Fill = NotifTextBrush();
-        TxtNotifStyleMeta.Text = "字号 " + _notifSize
-                                 + (string.IsNullOrEmpty(_notifTextHex) ? " · 默认白字" : " · " + _notifTextHex!.ToUpperInvariant());
-    }
-
-    private System.Windows.Media.Brush NotifTextBrush()
-        => string.IsNullOrEmpty(_notifTextHex)
-            ? System.Windows.Media.Brushes.White
-            : ThemeHelper.Brush(_notifTextHex!, System.Windows.Media.Colors.White);
-
-    /// <summary>按档位表顺序步进（12,14,16…96），不是 ±1 磅 —— ±1 会把「18→19」这种半档写成歪值。</summary>
-    private void StepNotifSize(int dir)
-    {
-        var arr = NotifSizes.Select(int.Parse).ToArray();
-        int idx = Array.FindIndex(arr, v => v == _notifSize);
-        if (idx < 0)
-        {
-            idx = 0;
-            while (idx < arr.Length - 1 && arr[idx] < _notifSize) idx++;
-        }
-        idx = Math.Clamp(idx + dir, 0, arr.Length - 1);
-        if (arr[idx] == _notifSize) return;
-        _notifSize = arr[idx];
-        UpdateNotifSizeUi();
-        SaveNotifStyle();
-    }
-
-    private void BtnNotifSizeDown_Click(object sender, RoutedEventArgs e) => StepNotifSize(-1);
-    private void BtnNotifSizeUp_Click(object sender, RoutedEventArgs e) => StepNotifSize(1);
-
-    /// <summary>重建文字颜色色板（与格式条同一个色格样式；自定义色会被补齐到末尾，不会丢）。</summary>
-    private void BuildNotifSwatches()
-    {
-        if (_notifTextOptions.Count == 0) _notifTextOptions = NotifTextColorOptions();
-        var list = _notifTextOptions;
-        var cur = EnsureNotifColor(list, string.IsNullOrEmpty(_notifTextHex) ? "#FFFFFF" : _notifTextHex);
-        NotifSwatchGrid.Children.Clear();
-        foreach (var opt in list)
-        {
-            var sw = new System.Windows.Controls.Border
-            {
-                Style = (System.Windows.Style)FindResource("BarSwatchStyle"),
-                Background = opt.Swatch,
-                ToolTip = opt.Name,
-                Tag = opt
-            };
-            if (string.Equals(opt.Hex ?? "", cur.Hex ?? "", StringComparison.OrdinalIgnoreCase))
-            {
-                sw.BorderBrush = new System.Windows.Media.SolidColorBrush(
-                    System.Windows.Media.Color.FromRgb(0x1E, 0x4F, 0xA3));
-                sw.BorderThickness = new Thickness(2);
-            }
-            var picked = opt;
-            sw.MouseLeftButtonUp += (_, _) =>
-            {
-                _notifTextHex = picked.Hex ?? "";
-                NotifColorPopup.IsOpen = false;
-                BuildNotifSwatches();
-                SaveNotifStyle();
-            };
-            NotifSwatchGrid.Children.Add(sw);
-        }
-        NotifColorBar.Fill = NotifTextBrush();
-        TxtNotifStyleMeta.Text = "字号 " + _notifSize
-                                 + (string.IsNullOrEmpty(_notifTextHex) ? " · 默认白字" : " · " + _notifTextHex!.ToUpperInvariant());
-    }
-
-    private void BtnNotifColor_Click(object sender, RoutedEventArgs e)
-    {
-        BuildNotifSwatches();
-        NotifColorPopup.IsOpen = true;
-    }
-
-    private void BtnNotifMoreColor_Click(object sender, RoutedEventArgs e)
-    {
-        if (!EditorStyleOptions.TryPickColor(string.IsNullOrEmpty(_notifTextHex) ? "#FFFFFF" : _notifTextHex, out string hex))
-        {
-            TxtStatus.Text = "没有取到颜色，保持原样。";
-            return;
-        }
-        _notifTextHex = hex;
-        NotifColorPopup.IsOpen = false;
-        BuildNotifSwatches();
-        SaveNotifStyle();
-        TxtStatus.Text = "通知条字色已设为自定义颜色 " + hex.ToUpperInvariant() + "。";
-    }
-
-    /// <summary>恢复默认：微软雅黑 / 28 号 / 白字 / 跟随主题的深蓝底。</summary>
-    private void BtnNotifReset_Click(object sender, RoutedEventArgs e)
-    {
-        _notifStyleReady = false;
-        try
-        {
-            _notifSize = 28;
-            _notifTextHex = "";
-            if (CbNotifFont.ItemsSource is List<string> fs)
-            {
-                int i = fs.IndexOf(NotifFonts[0]);
-                CbNotifFont.SelectedIndex = i >= 0 ? i : 0;
-            }
-            if (CbNotifBg.ItemsSource is List<NotifColorOption> bars)
-                CbNotifBg.SelectedItem = EnsureNotifColor(bars, "");
-        }
-        finally { _notifStyleReady = true; }
-        UpdateNotifSizeUi();
-        BuildNotifSwatches();
-        SaveNotifStyle();
-        TxtStatus.Text = "通知条外观已恢复默认。";
-    }
-
-    /// <summary>预览条与顶部通知字幕条用同一套字体 / 字号 / 颜色，改完立刻能看到效果。</summary>
-    private void ApplyNotifPreview()
-    {
-        try
-        {
-            var font = CbNotifFont.SelectedItem as string ?? NotifFonts[0];
-            NotifPreviewText.FontFamily = new System.Windows.Media.FontFamily(font);
-            NotifPreviewText.FontSize = Math.Clamp(_notifSize, 12, 120);
-            NotifPreviewText.Foreground = NotifTextBrush();
-
-            var bg = CbNotifBg.SelectedItem as NotifColorOption;
-            if (bg == null || string.IsNullOrEmpty(bg.Hex))
-                NotifPreview.SetResourceReference(Border.BackgroundProperty, "PrimaryDarkBrush");
-            else
-                NotifPreview.Background = ThemeHelper.Brush(bg.Hex, System.Windows.Media.Color.FromRgb(0x1B, 0x3A, 0x66));
-        }
-        catch { }
-    }
-
-    private static double ParseNotifSize(string? text)
-    {
-        double v = 28;
-        if (double.TryParse(text, out double d)) v = d;
-        return Math.Clamp(v, 12, 120);
-    }
-
-    private void NotifStyle_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_notifStyleReady) return;
-        SaveNotifStyle();
-    }
-
-    /// <summary>把当前格式条 / 下拉里的字体、字号、字色、背景写进设置，并让顶部字幕条立即按新外观重排。</summary>
-    private void SaveNotifStyle()
-    {
-        try
-        {
-            var s = Store.LoadSettings();
-            s.NotificationLayout ??= new PanelLayout();
-            s.NotificationLayout.FontFamily = CbNotifFont.SelectedItem as string ?? "";
-            s.NotificationLayout.FontSize = _notifSize;
-            s.NotificationLayout.TextColor = _notifTextHex;
-            s.NotificationLayout.BarColor = (CbNotifBg.SelectedItem as NotifColorOption)?.Hex ?? "";
-            Store.SaveSettings(s);
-
-            ApplyNotifPreview();
-            AppEvents.RaiseLayoutChanged();   // 顶部字幕条立即换字体 / 颜色
-            TxtStatus.Text = "通知条字体与背景已更新。";
-        }
-        catch (Exception ex)
-        {
-            TxtStatus.Text = "保存通知条外观失败：" + ex.Message;
-        }
-    }
-
-    private void BtnNotifBgPick_Click(object sender, RoutedEventArgs e)
-    {
-        var cur = CbNotifBg.SelectedItem as NotifColorOption;
-        if (!EditorStyleOptions.TryPickColor(cur?.Hex, out string hex))
-        {
-            TxtStatus.Text = "没有取到颜色，保持原样。";
-            return;
-        }
-
-        var list = CbNotifBg.ItemsSource as List<NotifColorOption> ?? NotifBarColorOptions();
-        var opt = EnsureNotifColor(list, hex);
-
-        // 换数据源会先触发一次"没有选中项"的 SelectionChanged，用标志挡住，避免把设置写成空值
-        _notifStyleReady = false;
-        try
-        {
-            CbNotifBg.ItemsSource = null;
-            CbNotifBg.ItemsSource = list;
-            CbNotifBg.SelectedItem = opt;
-        }
-        finally { _notifStyleReady = true; }
-
-        SaveNotifStyle();
-        TxtStatus.Text = "通知条背景已设为自定义颜色 " + hex.ToUpperInvariant() + "。";
-    }
-
-    private void BtnAddNotice_Click(object sender, RoutedEventArgs e)
-    {
-        var title = TxtNewTitle.Text.Trim();
-        var content = TxtNewContent.Text.Trim();
-        if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(content)) return;
-        bool school = ChkNewNoticeSchool?.IsChecked == true;
-        // 无发全校通知权限时强制降级为本班，并提示（需求一）
-        if (school && !UserSession.CanSendSchoolNotice)
-        {
-            school = false;
-            TxtStatus.Text = "当前身份不能发布全校通知，已改为本班通知（只在本机显示）。";
-        }
-        else
-        {
-            TxtStatus.Text = school
-                ? "已添加全校通知：会随数据包同步到所有教室机（发布 / 自动更新后生效）。"
-                : "已添加本班通知：只在本机显示。";
-        }
-        Notifications.Insert(0, new Notification
-        {
-            Title = title,
-            Content = content,
-            CreatedAt = DateTime.Now,
-            Scope = school ? "school" : "local"
-        });
-        SaveNotes();
-        TxtNewTitle.Text = "";
-        TxtNewContent.Text = "";
-        // 范围勾选保持用户上一次的选择（连续发多条全校通知时不用每次重勾）
-        AppEvents.RaiseNotificationChanged();
-    }
-
-    /// <summary>切换一条通知的范围（全校 ⇄ 本班）。</summary>
-    private void BtnNoticeScope_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not System.Windows.Controls.Button b || b.Tag is not string id) return;
-        var item = Notifications.FirstOrDefault(n => n.Id == id);
-        if (item == null) return;
-
-        // 想从「本班」升到「全校」但无权限：拦截（需求一）。降级（全校→本班）始终允许。
-        if (item.Scope != "school" && !UserSession.CanSendSchoolNotice)
-        {
-            TxtStatus.Text = UserSession.DenySendSchoolNotice;
-            return;
-        }
-
-        item.Scope = item.Scope == "school" ? "local" : "school";
-        SaveNotes();
-        ReloadNotes();   // 重绑一次，按钮文案 / 徽标才会跟着变
-        AppEvents.RaiseNotificationChanged();
-        TxtStatus.Text = item.Scope == "school"
-            ? "已设为全校通知：下次「发布到数据源」时会同步到所有教室机。"
-            : "已设为本班通知：只在本机显示，不再随数据包发出。";
-    }
-
-    private void BtnDeleteNotice_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.Button b && b.Tag is string id)
-        {
-            var item = Notifications.FirstOrDefault(n => n.Id == id);
-            if (item != null)
-            {
-                // 打墓碑而不是移除：物理删除会让晚到的旧变更单把它重新加回来
-                var all = Store.LoadNotificationsAll();
-                var target = all.FirstOrDefault(x => x.Id == item.Id);
-                if (target != null)
-                {
-                    target.Deleted = true;
-                    target.DeletedAt = DateTime.Now;
-                    Store.SaveNotifications(all);
-                }
-                Notifications.Remove(item);
-                AppEvents.RaiseNotificationChanged();
-            }
-        }
-    }
-
-    private void BtnPin_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.Button b && b.Tag is string id)
-        {
-            var item = Notifications.FirstOrDefault(n => n.Id == id);
-            if (item != null)
-            {
-                item.Pinned = !item.Pinned;
-                SaveNotes();
-                ReloadNotes();
-                AppEvents.RaiseNotificationChanged();
-            }
-        }
-    }
-
-    private void ReloadNotes()
-    {
-        var list = Store.LoadNotifications()
-            .OrderByDescending(n => n.Pinned)
-            .ThenByDescending(n => n.CreatedAt)
-            .ToList();
-        Notifications.Clear();
-        foreach (var n in list) Notifications.Add(n);
-    }
-
-    private void SaveNotes()
-    {
-        // ★ 不能直接 SaveNotifications(Notifications)：这个集合只装「未撤下」的项，
-        //   直接保存会把墓碑整批冲掉，等于又退回物理删除（晚到的旧指令会复活已撤下的通知）。
-        //   这里按 Id 把界面上的改动 patch 回全量列表，墓碑原样保留。
-        var all = Store.LoadNotificationsAll();
-        var byId = new Dictionary<string, Notification>();
-        foreach (var x in all) byId[x.Id] = x;
-        foreach (var n in Notifications)
-        {
-            if (byId.TryGetValue(n.Id, out var target))
-            {
-                target.Title = n.Title;
-                target.Content = n.Content;
-                target.Pinned = n.Pinned;
-                target.Scope = n.Scope;
-                target.DueAt = n.DueAt;
-                // r72：文字格式跟着 patch，别让主页的置顶 / 编辑把编辑窗设好的样式冲掉
-                target.TitleStyle = n.TitleStyle?.Clone();
-                target.ContentStyle = n.ContentStyle?.Clone();
-            }
-            else all.Add(n);
-        }
-        Store.SaveNotifications(all);
-    }
-
     // ---------- 作业公示 ----------
     private static readonly string[] HwAnchors =
     {

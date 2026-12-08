@@ -2,106 +2,318 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ctl="clr-namespace:ClassBulletinApp.Controls"
-        Title="编辑通知 / 公告" Height="700" Width="690"
-        WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
+        Title="编辑通知 / 公告" Height="930" Width="960"
+        MinWidth="760" MinHeight="660"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize">
+    <!-- r248：左列三张卡（通知条外观 / 便签外观 / 本条通知），右列清单 + 胶囊筛选 + 三个处理按钮。
+         字体与字号 A− A+ 已收成「条子字号」三档；清理过期入口已撤（历史数据里的 Purged 判据仍保留）；
+         关闭靠系统标题栏 X（不再单放按钮，改动未保存时关闭会提示）。 -->
+    <Window.Resources>
+        <!-- 操作按钮：模板一律 TemplateBinding，代码里改 Background / BorderBrush / Foreground 仍然生效
+             （「撤下选中 / 重新上架」会按选中项动态换色） -->
+        <Style x:Key="CardBtn" TargetType="Button">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="{DynamicResource BodyBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{DynamicResource CrControl}" SnapsToDevicePixels="True"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
     <Grid x:Name="RootGrid" Margin="18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="📢 通知 / 公告编辑（双击下方条目可载入修改）" FontSize="18" FontWeight="Bold"
+        <TextBlock Grid.Row="0" Text="通知 / 公告编辑（双击清单条目可载入修改；选中多条可批量撤下）" FontSize="18" FontWeight="Bold"
                    Foreground="{DynamicResource InkBrush}" Margin="0,0,0,10" TextWrapping="Wrap"/>
 
-        <ListBox Grid.Row="1" x:Name="Lst" FontSize="14" MouseDoubleClick="Lst_MouseDoubleClick"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto">
-            <ListBox.ItemTemplate>
-                <DataTemplate>
-                    <StackPanel Margin="2,3">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource InkBrush}"/>
-                            <Border Background="#EEF2FF" CornerRadius="3" Padding="5,0" Margin="6,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding ScopeText}" FontSize="11" Foreground="#4338CA"/>
-                            </Border>
-                            <Border Background="#FFF4E5" CornerRadius="3" Padding="5,0" Margin="4,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding DueText}" FontSize="11" Foreground="#8A5A00"/>
-                            </Border>
-                            <TextBlock Text="{Binding StateText}" FontSize="11" Foreground="{DynamicResource HintBrush}" Margin="4,0,0,0" VerticalAlignment="Center"/>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="ColLeft" Width="*" MinWidth="380"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition x:Name="ColRight" Width="360" MinWidth="300"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- ============ 左列：通知条外观 / 便签外观 / 本条通知 ============ -->
+            <Grid Grid.Column="0" Margin="0,0,4,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- 卡①：悬浮通知条自己的外观 -->
+                <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtBarOpacityMode" Text="底色不透明度" FontSize="12" Width="78"
+                                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0"
+                                           ToolTip="只把条子的底色调淡，文字始终保持清晰。与「显示设置」里的整窗不透明度是两回事。"/>
+                                <Slider x:Name="SlBarOpacity" Width="120" Minimum="20" Maximum="100" Value="100"
+                                        VerticalAlignment="Center" ValueChanged="SlBarOpacity_ValueChanged"/>
+                                <TextBlock x:Name="TxtBarOpacity" Text="100%" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                           VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            </StackPanel>
+                            <TextBlock Text="悬浮通知条（外观）" FontSize="14" FontWeight="Bold"
+                                       Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+                        </DockPanel>
+
+                        <Border x:Name="NotifBarPreview" CornerRadius="8" Padding="12,8" Margin="0,8,0,0" MinHeight="46">
+                            <TextBlock x:Name="NotifBarPreviewText" Text="预览：今天下午第 8 节后全校大扫除"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        </Border>
+
+                        <WrapPanel Margin="0,8,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                                <TextBlock Text="条子字号" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,5,0"
+                                           ToolTip="悬浮通知条上那排大字的字号。只影响通知条，不影响便签和本条通知的正文。"/>
+                                <ComboBox x:Name="CbBarSize" Width="104" MinHeight="28" FontSize="12"
+                                          Style="{StaticResource AppCombo}" Padding="8,0,26,0"
+                                          SelectionChanged="CbBarSize_Changed"
+                                          ToolTip="悬浮通知条上那排大字的字号。只影响通知条，不影响便签和本条通知的正文。"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="文字色" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <ComboBox x:Name="CbBarTextColor" Width="104" MinHeight="28" FontSize="12"
+                                          Style="{StaticResource AppCombo}" Padding="8,0,26,0" SelectionChanged="BarStyle_Changed">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" Margin="2">
+                                                <Rectangle Width="14" Height="14" RadiusX="3" RadiusY="3" Fill="{Binding Swatch}"
+                                                           Stroke="{DynamicResource HintBrush}" StrokeThickness="1" Margin="0,0,6,0"/>
+                                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="12"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                                <Button x:Name="BtnBarTextPick" Content="调色…" Padding="8,4" FontSize="12" Margin="6,0,0,0"
+                                        Style="{StaticResource CardBtn}" Click="BtnBarTextPick_Click"
+                                        ToolTip="从调色板里选一个不在列表里的颜色"/>
+                            </StackPanel>
+                        </WrapPanel>
+
+                        <WrapPanel Margin="0,8,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="背景底色" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <ComboBox x:Name="CbBarBg" Width="112" MinHeight="28" FontSize="12"
+                                          Style="{StaticResource AppCombo}" Padding="8,0,26,0" SelectionChanged="BarStyle_Changed">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" Margin="2">
+                                                <Rectangle Width="14" Height="14" RadiusX="3" RadiusY="3" Fill="{Binding Swatch}"
+                                                           Stroke="{DynamicResource HintBrush}" StrokeThickness="1" Margin="0,0,6,0"/>
+                                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="12"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                                <Button x:Name="BtnBarBgPick" Content="调色…" Padding="8,4" FontSize="12" Margin="6,0,0,0"
+                                        Style="{StaticResource CardBtn}" Click="BtnBarBgPick_Click"/>
+                            </StackPanel>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 卡②：便签外观（本机偏好，与这一条通知无关，但入口只在这里） -->
+                <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="便签外观" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+                            <TextBlock Text="只在本机生效，与当前这一条通知无关" FontSize="11" Foreground="{DynamicResource HintBrush}"
+                                       VerticalAlignment="Center" Margin="8,0,0,0"/>
                         </StackPanel>
-                        <TextBlock Text="{Binding Content}" FontSize="13" Foreground="{DynamicResource BodyBrush}" TextWrapping="Wrap"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="主题风格" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <ComboBox x:Name="CbNoteTheme" Width="132" MinHeight="28" FontSize="12" Margin="0,0,16,0"
+                                      Style="{StaticResource AppCombo}" Padding="8,0,26,0" SelectionChanged="CbNoteTheme_Changed">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="2">
+                                            <Rectangle Width="16" Height="16" RadiusX="4" RadiusY="4"
+                                                       Fill="{Binding Background}" Stroke="{DynamicResource HintBrush}"
+                                                       StrokeThickness="1" Margin="0,0,7,0"/>
+                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="12"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Text="字号" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <ComboBox x:Name="CbNoteScale" Width="76" MinHeight="28" FontSize="12"
+                                      Style="{StaticResource AppCombo}" Padding="8,0,26,0" SelectionChanged="CbNoteScale_Changed">
+                                <ComboBoxItem Content="小" Tag="0.9"/>
+                                <ComboBoxItem Content="标准" Tag="1"/>
+                                <ComboBoxItem Content="大" Tag="1.15"/>
+                            </ComboBox>
+                        </StackPanel>
                     </StackPanel>
-                </DataTemplate>
-            </ListBox.ItemTemplate>
-        </ListBox>
+                </Border>
 
-        <StackPanel Grid.Row="2" Margin="0,10,0,0">
-            <!-- 文字格式：全窗只一条工具条，放在第一个输入框上方；焦点落在标题 / 内容就改各自的格式 -->
-            <!-- 文字格式 + 便签主题风格：同一行左右两组，中间用一条细线分开。
-                 左边管「当前这一条通知」的文字，右边管「整块便签」的配色，别混为一谈。-->
-            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6"
-                    Padding="10,6" Margin="0,0,0,8">
-                <DockPanel LastChildFill="False">
-                    <!-- 右组：整块便签的外观（主题风格 + 字号）——与上面「文字格式」是两码事：
-                         左边管「当前这一条通知」的字，右边管「整块便签」的配色与大小，都只在本机生效。
-                         r144：字号从「便签管理 → 风格…」搬到这里，那个独立窗已删除。 -->
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="7,0,0,0">
-                        <Border Width="1" Height="18" Background="{DynamicResource LineBrush}" Margin="0,0,7,0"/>
-                        <TextBlock Text="主题风格" FontSize="13" Foreground="{DynamicResource MutedBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0"
-                                   ToolTip="整块通知公告便签的配色。只在本机生效，不随数据包同步；不是当前这一条通知的文字格式。"/>
-                        <ComboBox x:Name="CbNoteTheme" Width="118" FontSize="13" Margin="0,0,8,0"
-                                  SelectionChanged="CbNoteTheme_Changed">
-                            <ComboBox.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Margin="2">
-                                        <Rectangle Width="16" Height="16" RadiusX="4" RadiusY="4"
-                                                   Fill="{Binding Background}" Stroke="{DynamicResource HintBrush}"
-                                                   StrokeThickness="1" Margin="0,0,7,0"/>
-                                        <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="12"/>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ComboBox.ItemTemplate>
-                        </ComboBox>
-                        <TextBlock Text="字号" FontSize="13" Foreground="{DynamicResource MutedBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0"
-                                   ToolTip="整块便签的字号档位（小 / 标准 / 大）。只在本机生效，不随数据包同步。"/>
-                        <ComboBox x:Name="CbNoteScale" Width="72" FontSize="13"
-                                  SelectionChanged="CbNoteScale_Changed">
-                            <ComboBoxItem Content="小" Tag="0.9"/>
-                            <ComboBoxItem Content="标准" Tag="1"/>
-                            <ComboBoxItem Content="大" Tag="1.15"/>
-                        </ComboBox>
-                    </StackPanel>
+                <!-- 卡③：本条通知（文字格式 + 内容） -->
+                <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-                    <TextBlock Text="文字格式" FontSize="13" Foreground="{DynamicResource MutedBrush}"
-                               VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <ctl:TextStylePicker x:Name="PickStyle" StyleChanged="Style_Changed"/>
-                </DockPanel>
-            </Border>
-            <TextBlock Text="标题（选填）" FontSize="13" Foreground="{DynamicResource MutedBrush}"/>
-            <TextBox x:Name="TxtTitle" FontSize="15" Padding="9" Margin="0,3,0,8" Background="White" BorderBrush="{DynamicResource InputBorderBrush}"/>
-            <TextBlock Text="内容" FontSize="13" Foreground="{DynamicResource MutedBrush}"/>
-            <TextBox x:Name="TxtContent" FontSize="14" Padding="9" Height="76" TextWrapping="Wrap" AcceptsReturn="True"
-                     Background="White" BorderBrush="{DynamicResource InputBorderBrush}" VerticalScrollBarVisibility="Auto"/>
-            <CheckBox x:Name="ChkSchool" Content="设为全校通知（随数据包同步到所有教室机；不勾选则只在本机显示）"
-                      FontSize="13" Foreground="{DynamicResource BodyBrush}" Margin="0,9,0,0"/>
-            <TextBlock Text="截止日期（有效期到哪天为止；留空 = 长期有效。到期后只在通知公告便签与跑马灯撤下，数据保留、可再改回来；置顶的通知不撤）"
-                       FontSize="13" Foreground="{DynamicResource MutedBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>
-            <DatePicker x:Name="DtpDue" FontSize="14" Margin="0,3,0,0" FirstDayOfWeek="Monday"
-                        BorderBrush="{DynamicResource InputBorderBrush}" Background="White"/>
-            <CheckBox x:Name="ChkShowDeleted" Content="显示已撤下的通知（选中后点「更新选中」可恢复）"
-                      FontSize="13" Foreground="{DynamicResource MutedBrush}" Margin="0,10,0,0" Click="ChkShowDeleted_Click"/>
-        </StackPanel>
+                        <Border Grid.Row="0" Background="{DynamicResource BarSurfaceBrush}" CornerRadius="6" Padding="10,5" Margin="0,0,0,10">
+                            <DockPanel LastChildFill="False">
+                                <TextBlock Text="本条通知文字格式" FontSize="13" Foreground="{DynamicResource MutedBrush}"
+                                           VerticalAlignment="Center" Margin="0,0,10,0"
+                                           ToolTip="只改这一条通知的标题 / 正文。便签配色与通知条字号不在这张卡里。"/>
+                                <ctl:TextStylePicker x:Name="PickStyle" StyleChanged="Style_Changed"/>
+                            </DockPanel>
+                        </Border>
 
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button x:Name="BtnAdd" Content="添加通知" Padding="12,7" FontSize="14" Margin="0,0,8,0" Click="BtnAdd_Click"
-                    Background="{DynamicResource PrimaryBrush}" Foreground="White" BorderBrush="{DynamicResource PrimaryBrush}"/>
-            <Button x:Name="BtnUpdate" Content="更新选中" Padding="12,7" FontSize="14" Margin="0,0,8,0" Click="BtnUpdate_Click"/>
-            <Button x:Name="BtnDelete" Content="撤下选中" Padding="12,7" FontSize="14" Margin="0,0,8,0" Click="BtnDelete_Click"
-                    Background="#FDECEA" BorderBrush="#F5B7B1" Foreground="{DynamicResource DangerBrush}"/>
-            <Button x:Name="BtnClose" Content="关闭" Padding="12,7" FontSize="14" Click="BtnClose_Click"/>
-        </StackPanel>
+                        <TextBlock Grid.Row="1" Text="标题（选填）" FontSize="13" Foreground="{DynamicResource MutedBrush}"/>
+                        <TextBox Grid.Row="2" x:Name="TxtTitle" FontSize="15" Padding="9" Margin="0,3,0,8" TextChanged="Draft_Changed"
+                                 Background="White" BorderBrush="{DynamicResource InputBorderBrush}"/>
+
+                        <TextBlock Grid.Row="3" Text="内容" FontSize="13" Foreground="{DynamicResource MutedBrush}"/>
+                        <TextBox Grid.Row="4" x:Name="TxtContent" FontSize="14" Padding="9" Margin="0,3,0,0" MinHeight="96"
+                                 TextWrapping="Wrap" AcceptsReturn="True" VerticalAlignment="Stretch" TextChanged="Draft_Changed"
+                                 Background="White" BorderBrush="{DynamicResource InputBorderBrush}" VerticalScrollBarVisibility="Auto"/>
+
+                        <CheckBox Grid.Row="5" x:Name="ChkSchool" Content="设为全校通知（随数据包同步到所有教室机；不勾选则只在本机显示）"
+                                  FontSize="13" Foreground="{DynamicResource BodyBrush}" Margin="0,10,0,0" Click="Draft_Changed"/>
+
+                        <TextBlock Grid.Row="6" Text="截止日期（留空 = 长期有效；到期后只在便签与跑马灯撤下，数据保留；置顶通知不撤）"
+                                   FontSize="13" Foreground="{DynamicResource MutedBrush}" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                        <DockPanel Grid.Row="7" Margin="0,3,0,0">
+                            <CheckBox x:Name="ChkShowDeleted" Content="显示已撤下的通知（与「已撤下」筛选等价，保留兼容）"
+                                      FontSize="12" Foreground="{DynamicResource MutedBrush}" DockPanel.Dock="Right"
+                                      VerticalAlignment="Center" Margin="10,0,0,0" Click="ChkShowDeleted_Click"/>
+                            <DatePicker x:Name="DtpDue" FontSize="14" FirstDayOfWeek="Monday" SelectedDateChanged="Draft_Changed"
+                                        BorderBrush="{DynamicResource InputBorderBrush}" Background="White"/>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ============ 可拖分栏 ============ -->
+            <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="Transparent" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
+                          Cursor="SizeWE" ToolTip="拖动可调整左右两列宽度（比例会记住）"
+                          DragCompleted="Split_DragCompleted"/>
+
+            <!-- ============ 右列：清单 + 胶囊筛选 + 三个处理按钮 ============ -->
+            <Grid Grid.Column="2" Margin="6,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                    <!-- 标题行：管理员动作 dock 到右边，标题吃剩余宽度（窄框里标题被裁的老坑） -->
+                    <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                        <Button x:Name="BtnPurge" DockPanel.Dock="Right" Content="彻底删除…" Visibility="Collapsed"
+                                Height="24" Padding="9,0" Margin="8,0,0,0" FontSize="11.5"
+                                Style="{StaticResource CardBtn}"
+                                Background="White" BorderBrush="#F5B7B1"
+                                Foreground="{DynamicResource DangerBrush}" Click="BtnPurge_Click"
+                                ToolTip="仅管理员：把「已撤下且已过期」的公告从数据里抹掉，并记入永不复活名单。不可恢复。"/>
+                        <TextBlock Text="通知清单" FontSize="14" FontWeight="Bold"
+                                   Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <Border Style="{StaticResource SegBar}" HorizontalAlignment="Stretch" Height="32" Padding="3"
+                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                        <UniformGrid Columns="4" Rows="1">
+                            <Button x:Name="BtnFilterAll" Content="全部" Tag="all" Click="Filter_Click"
+                                    Style="{StaticResource AppSubNavButton}" Height="26" Padding="4,0"/>
+                            <Button x:Name="BtnFilterLive" Content="显示中" Tag="live" Click="Filter_Click"
+                                    Style="{StaticResource AppSubNavButton}" Height="26" Padding="4,0"/>
+                            <Button x:Name="BtnFilterDeleted" Content="已撤下" Tag="deleted" Click="Filter_Click"
+                                    Style="{StaticResource AppSubNavButton}" Height="26" Padding="4,0"/>
+                            <Button x:Name="BtnFilterExpired" Content="已过期" Tag="expired" Click="Filter_Click"
+                                    Style="{StaticResource AppSubNavButton}" Height="26" Padding="4,0"/>
+                        </UniformGrid>
+                    </Border>
+                </StackPanel>
+
+                <ListBox Grid.Row="1" x:Name="Lst" FontSize="14" MouseDoubleClick="Lst_MouseDoubleClick"
+                         SelectionMode="Extended" BorderThickness="0" Background="Transparent"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="2,4,2,4">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource InkBrush}"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="130"/>
+                                    <Border Background="#EEF2FF" CornerRadius="3" Padding="5,0" Margin="5,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ScopeText}" FontSize="11" Foreground="#4338CA"/>
+                                    </Border>
+                                    <Border Background="#FFF4E5" CornerRadius="3" Padding="5,0" Margin="4,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding DueText}" FontSize="11" Foreground="#8A5A00"/>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding StateText}" FontSize="11" Foreground="{DynamicResource HintBrush}" Margin="0,2,0,0"/>
+                                <TextBlock Text="{Binding Content}" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="38"
+                                           ToolTip="{Binding Content}" ToolTipService.InitialShowDelay="400"/>
+                                <Border Height="1" Background="#EEF2F7" Margin="0,7,0,0"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <StackPanel Grid.Row="2">
+                    <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,8,0,10"/>
+                    <UniformGrid Columns="3" Rows="1">
+                        <Button x:Name="BtnAdd" Content="添加通知" Margin="0,0,6,0" Style="{StaticResource CardBtn}"
+                                Background="{DynamicResource PrimaryBrush}" BorderBrush="{DynamicResource PrimaryBrush}"
+                                Foreground="White" FontWeight="SemiBold" Click="BtnAdd_Click"/>
+                        <Button x:Name="BtnUpdate" Content="更新选中" Margin="0,0,6,0" Style="{StaticResource CardBtn}"
+                                Background="{DynamicResource PrimaryLightBrush}" BorderBrush="{DynamicResource PrimaryBorderBrush}"
+                                Foreground="{DynamicResource PrimaryDarkBrush}" Click="BtnUpdate_Click"
+                                ToolTip="把输入框里的内容写回选中的那一条（只能一条）"/>
+                        <Button x:Name="BtnDelete" Content="撤下选中" Style="{StaticResource CardBtn}"
+                                Background="#FDECEA" BorderBrush="#F5B7B1" Foreground="{DynamicResource DangerBrush}"
+                                Click="BtnDelete_Click"/>
+                    </UniformGrid>
+                    <TextBlock x:Name="TxtListHint" Text="Ctrl / Shift 多选可批量撤下或批量重新上架；撤下只打墓碑、数据保留，可在「已撤下」里恢复。改动要点按钮才存盘，直接关窗会提示。"
+                               FontSize="11" Foreground="{DynamicResource HintBrush}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
     </Grid>
 </Window>

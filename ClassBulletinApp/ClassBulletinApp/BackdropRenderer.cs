@@ -517,6 +517,30 @@ public static class BackdropRenderer
         return RenderCardBitmap(card, width, maxHeight);
     }
 
+    /// <summary>倒计时便签预览图。</summary>
+    internal static BitmapSource RenderCountdownPreview(CountdownBoard board, double width = 320, double maxHeight = 400)
+    {
+        double scale = PreviewScale(width);
+        var card = BuildCountdownCard(board, scale, v => Math.Max(9, v * scale));
+        return RenderCardBitmap(card, width, maxHeight);
+    }
+
+    /// <summary>值日名单便签预览图。</summary>
+    internal static BitmapSource RenderDutyPreview(DutyBoard board, double width = 320, double maxHeight = 400)
+    {
+        double scale = PreviewScale(width);
+        var card = BuildDutyCard(board, scale, v => Math.Max(9, v * scale));
+        return RenderCardBitmap(card, width, maxHeight);
+    }
+
+    /// <summary>通知公告便签预览图（只画未撤下、未过期的通知）。</summary>
+    internal static BitmapSource RenderNoticePreview(IReadOnlyList<Notification> live, double width = 320, double maxHeight = 400)
+    {
+        double scale = PreviewScale(width);
+        var card = BuildNoticeCard(live, scale, v => Math.Max(9, v * scale));
+        return RenderCardBitmap(card, width, maxHeight);
+    }
+
     /// <summary>把一张便签卡片排版成指定宽度后渲染为位图（超出最大高度时裁切）。</summary>
     private static BitmapSource RenderCardBitmap(FrameworkElement card, double width, double maxHeight)
     {

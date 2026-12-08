@@ -94,6 +94,17 @@ public class PanelLayout
     /// <summary>通知条背景色（#RRGGBB，留空 = 跟随界面主题的深色）。</summary>
     public string BarColor { get; set; } = "";
 
+    /// <summary>
+    /// 通知条<b>底色</b>不透明度 0.2~1.0（1.0 = 实色）。
+    /// <para>★ 与 <see cref="Opacity"/> / <see cref="OverlayOpacity"/> 的区别：那两个是整窗透明度
+    /// （<c>Window.Opacity</c>），一调连字一起变淡；本字段只把条子底色的 alpha 调低，
+    /// <b>文字永远保持不透明</b>。和「提醒设置 → 弹出提醒卡」的 <c>PopupOpacity</c> 同一个口径
+    /// （那边注释写的就是「只把卡片底色调淡，文字保持清晰」）。</para>
+    /// <para>★ 为什么必须是独立字段而不是复用 Opacity：穿透态下 HoverFader 拿 Opacity 当基准值做
+    /// HoldEnd 动画，把它调低会让"移上去让开"整个失效；而且整窗淡化时文字一起糊，正是要修的问题。</para>
+    /// </summary>
+    public double BarBgOpacity { get; set; } = 1.0;
+
     /// <summary>通知字幕滚动速度（像素/秒）。</summary>
     public double MarqueeSpeed { get; set; } = 120;
 
@@ -104,6 +115,15 @@ public class PanelLayout
     /// <para>默认 true（旧存档缺字段时按 true 反序列化），但徽章还要求本机有未过期倒计时事件才显示。</para>
     /// </summary>
     public bool ShowCountdownBadge { get; set; } = true;
+
+    /// <summary>
+    /// 通知编辑窗左列（编辑区）占总宽的比例，0 = 没拖过、用默认布局（右列固定 360）。
+    /// <para>★ 只认 [0.40, 0.74]：越界说明是脏数据、或窗口被夹到很窄 —— 宁可回默认，
+    /// 也不能把左列压成一条缝，那个窗里左列才是主工作区。</para>
+    /// <para>★ 落在 <c>PanelLayout</c>（不是 AppSettings）是为了跟通知条观感放一起，
+    /// 它本来就是这个窗口的"外观记忆"承载体。</para>
+    /// </summary>
+    public double EditSplitRatio { get; set; }
 
     /// <summary>是否已由用户拖动过（有自由坐标）。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
