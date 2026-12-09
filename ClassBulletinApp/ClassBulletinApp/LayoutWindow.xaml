@@ -170,6 +170,48 @@
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
+            <!-- 贴桌面（r249）：把控制面板压到桌面底层，不是把内容画成壁纸 -->
+            <TabItem Header="贴桌面">
+                <ScrollViewer Margin="10">
+                    <StackPanel>
+                        <TextBlock Text="贴桌面（教室大屏常驻）" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,6"/>
+                        <TextBlock Text="打开后窗口压在所有普通窗口之下、桌面图标之上：课件一开就盖住它，关掉又回到桌面。它不抢焦点，也不会出现在 Alt+Tab / 任务栏里。"
+                                   FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                        <CheckBox x:Name="ChkDeskPinEnable" Content="启用贴桌面" FontSize="14" Margin="0,0,0,10"/>
+                        <CheckBox x:Name="ChkDeskPinAutoStart" Content="程序启动时自动进入贴桌面（教室机）" FontSize="14" Margin="22,0,0,10"/>
+                        <CheckBox x:Name="ChkDeskPinAvoidIcons" Content="左侧给桌面图标留空（办公室机友好；关掉则整屏铺满）" FontSize="14" Margin="22,0,0,6"/>
+                        <StackPanel Orientation="Horizontal" Margin="44,0,0,10">
+                            <TextBlock Text="预留宽度：" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="TxtDeskPinReserve" Width="72" Height="26" FontSize="12"
+                                     ToolTip="0 = 自动测量图标真实宽度；填数字 = 手动指定（像素逻辑单位）。自动挡不准时再改这里。"/>
+                            <TextBlock Text="逻辑像素（0 = 自动测量图标区）" FontSize="12" Foreground="{DynamicResource HintBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        </StackPanel>
+                        <CheckBox x:Name="ChkDeskPinPassthrough" Content="鼠标穿透：点得到底下的桌面图标" FontSize="14" Margin="22,0,0,10"/>
+                        <CheckBox x:Name="ChkDeskPinLock" Content="进入贴桌面时顺带开启防误触锁定" FontSize="14" Margin="22,0,0,10"/>
+                        <CheckBox x:Name="ChkDeskPinRestore" Content="按 Win+D 显示桌面之后，1 秒内自动回到桌面底层" FontSize="14" Margin="22,0,0,14"/>
+
+                        <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14,12">
+                            <StackPanel>
+                                <TextBlock Text="层级" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,6"/>
+                                <RadioButton x:Name="RbDeskAboveIcons" Content="图标之上（置底常驻，本版支持）" FontSize="13" IsChecked="True" Margin="0,0,0,6"/>
+                                <RadioButton x:Name="RbDeskBelowIcons" Content="图标之下（真壁纸层，第二期）" FontSize="13" IsEnabled="False"
+                                             Foreground="{DynamicResource MutedBrush}"
+                                             ToolTip="需要把窗口挂进 Explorer 的桌面层；换壁纸 / Explorer 重启会让它消失，本版不做"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,14,0,0">
+                            <StackPanel>
+                                <TextBlock Text="进去编辑 / 退出贴桌面" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,6"/>
+                                <TextBlock Text="Ctrl+Alt+E  临时浮起来编辑，30 秒没操作自动沉回去" FontSize="13" Foreground="{DynamicResource BodyBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="Ctrl+Alt+D  退出贴桌面，窗口恢复成普通窗口" FontSize="13" Foreground="{DynamicResource BodyBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="托盘图标右键：贴桌面：开 / 关（贴桌面时托盘顶端会固定一条退出入口）" FontSize="13" Foreground="{DynamicResource BodyBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
         </TabControl>
 
         <!-- 全局玻璃底色已迁到「显示设置 → 界面主题」（r77）。此处不再提供玻璃设置。 -->

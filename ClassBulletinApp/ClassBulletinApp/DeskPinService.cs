@@ -1,0 +1,407 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using ScheduleCore.Models;
+using ScheduleCore.Services;
+
+namespace ClassBulletinApp;
+
+/// <summary>
+/// 「贴桌面」：把主窗压到所有普通窗口之下、桌面图标之上（方案 B · 置底常驻）。
+/// <para>★ 只改窗口的扩展样式与 Z 序，不 SetParent、不碰 Explorer 的 WorkerW。
+/// 这样 Explorer 重启 / 换壁纸 / 装桌面整理软件都不会让窗口"消失"。图标层级（方案 A）
+/// 留在 <see cref="AppSettings.DeskPinLayer"/> 字段里，但本版不实现。</para>
+/// <para>★ 三条退出路径必须都留着：托盘命令、全局热键 Ctrl+Alt+D、调用设置窗口把开关关掉。
+/// 任何一条漏了，老师都会遇到"程序在跑但屏幕上什么都没有、也点不到"的死局。</para>
+/// </summary>
+public sealed class DeskPinService : IDisposable
+{
+    const int GWL_EXSTYLE = -20;
+    const long WS_EX_TOOLWINDOW = 0x00000080L;
+    const long WS_EX_NOACTIVATE = 0x08000000L;
+    const int WM_WINDOWPOSCHANGING = 0x0046;
+    const int WM_HOTKEY = 0x0312;
+    const uint SWP_NOSIZE = 0x0001;
+    const uint SWP_NOMOVE = 0x0002;
+    const uint SWP_NOZORDER = 0x0004;
+    const uint SWP_NOACTIVATE = 0x0010;
+    const uint SWP_NOSENDCHANGING = 0x0400;
+    const int SW_SHOWNOACTIVATE = 4;
+    const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    const uint MOD_ALT = 0x0001;
+    const uint MOD_CONTROL = 0x0002;
+    const int HOTKEY_EDIT = 1;
+    const int HOTKEY_EXIT = 2;
+    const uint VK_E = 0x45;
+    const uint VK_D = 0x44;
+    static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+    static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    static readonly TimeSpan EditIdle = TimeSpan.FromSeconds(30);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x, y, cx, cy;
+        public uint flags;
+    }
+
+    delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild,
+        uint dwEventThread, uint dwmsEventTime);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+    static extern int GetWindowLong32(IntPtr h, int idx);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+    static extern IntPtr GetWindowLongPtr64(IntPtr h, int idx);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+    static extern int SetWindowLong32(IntPtr h, int idx, int value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+    static extern IntPtr SetWindowLongPtr64(IntPtr h, int idx, IntPtr value);
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")]
+    static extern bool RegisterHotKey(IntPtr h, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")]
+    static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")]
+    static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc,
+        IntPtr idProcess, uint idThread, uint flags);
+    [DllImport("user32.dll")]
+    static extern bool UnhookWinEvent(IntPtr hook);
+
+    static IntPtr GetEx(IntPtr h) => IntPtr.Size == 8
+        ? GetWindowLongPtr64(h, GWL_EXSTYLE)
+        : new IntPtr(GetWindowLong32(h, GWL_EXSTYLE));
+
+    static void SetEx(IntPtr h, IntPtr value)
+    {
+        if (IntPtr.Size == 8) SetWindowLongPtr64(h, GWL_EXSTYLE, value);
+        else SetWindowLong32(h, GWL_EXSTYLE, value.ToInt32());
+    }
+
+    readonly Window _w;
+    IntPtr _hwnd;
+    long _oldEx;
+    double _oldL, _oldT, _oldW, _oldH;
+    WindowState _oldState;
+    HwndSourceHook? _hook;
+    WinEventProc? _winEventProc;
+    IntPtr _winEventHook;
+    DispatcherTimer? _watch;
+    DispatcherTimer? _idle;
+    bool _active, _editing, _hotkeys, _disposed;
+    // r249c：两个热键各自的成功标志 —— 原来用 `A && B` 连写，A 被占用时 B 根本不注册，
+    // 且 _hotkeys=false 导致退出时一个都不注销（残留全局热键）。必须拆开。
+    bool _editHotkeyOk, _exitHotkeyOk;
+    string _lastError = "";
+
+    /// <summary>当前是否处于贴桌面（含临时编辑态）。</summary>
+    public bool IsActive => _active;
+
+    /// <summary>当前是否临时浮起来可编辑（编辑态下不强制置底）。</summary>
+    public bool IsEditing => _active && _editing;
+
+    /// <summary>供诊断读：全局热键是否注册成功（穿透窗收不到普通 KeyDown，必须靠它退出）。</summary>
+    internal bool DiagHotkeysRegistered => _hotkeys;
+
+    /// <summary>r249c：Ctrl+Alt+E（浮起编辑）是否注册成功；失败时 MainWindow 提示走托盘兜底。</summary>
+    internal bool EditHotkeyOk => _editHotkeyOk;
+
+    /// <summary>r249c：Ctrl+Alt+D（退出）是否注册成功。</summary>
+    internal bool ExitHotkeyOk => _exitHotkeyOk;
+
+    /// <summary>供诊断读：原生扩展样式，断言 TOOLWINDOW / NOACTIVATE 位。
+    /// ★ 服务尚未 Enter 时 _hwnd 还是 0，但诊断要在进贴桌面之前读基准值，
+    ///   所以回退到窗口自身句柄（EnsureHandle 之后就已存在），不能返回 0 说谎。</summary>
+    internal long DiagExStyle
+    {
+        get
+        {
+            var h = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(_w).Handle;
+            return h == IntPtr.Zero ? 0 : GetEx(h).ToInt64();
+        }
+    }
+
+    /// <summary>供诊断读：Enter / Exit 失败时的具体异常，避免只报"拿不到句柄"。</summary>
+    internal string DiagLastError => _lastError;
+
+    /// <summary>供诊断读：Enter 时保存的原始扩展样式，用于比对退出是否完全复原。</summary>
+    internal long DiagOldEx => _oldEx;
+
+    public event EventHandler<bool>? StateChanged;
+
+    /// <summary>r249c：编辑态进出事件。MainWindow 用它把「锁定」临时挂起 / 恢复——
+    /// 否则浮起后鼠标仍被藏、点击仍被 LockOverlay 拦，用户以为 Ctrl+Alt+E 没生效。</summary>
+    public event EventHandler<bool>? EditStateChanged;
+
+    public DeskPinService(Window w) => _w = w ?? throw new ArgumentNullException(nameof(w));
+
+    /// <summary>
+    /// 进入贴桌面。★ 必须等窗口句柄创建出来（OnSourceInitialized 之后）才能调用。
+    /// </summary>
+    public bool Enter()
+    {
+        if (_active || _disposed)
+        {
+            _lastError = _active ? "already active" : "disposed";
+            return false;
+        }
+        try
+        {
+            // ★ 不能只读 .Handle：未 Show 的窗口它恒为 0（诊断 / 截图辅助就是这种）。
+            // EnsureHandle 会强制建句柄并触发 SourceInitialized；句柄已存在时直接复用，不会重入。
+            var helper = new WindowInteropHelper(_w);
+            _hwnd = helper.Handle;
+            if (_hwnd == IntPtr.Zero) _hwnd = helper.EnsureHandle();
+            if (_hwnd == IntPtr.Zero) { _lastError = "hwnd is zero"; return false; }
+
+            _oldEx = GetEx(_hwnd).ToInt64();
+            _oldState = _w.WindowState;
+            _oldL = _w.Left; _oldT = _w.Top; _oldW = _w.Width; _oldH = _w.Height;
+
+            // 矩形取工作区（已让出任务栏）。★ 用 DIP，不要再乘 DPI —— WPF 的 Left/Top 就是 DIP。
+            var wa = SystemParameters.WorkArea;
+            _w.WindowState = WindowState.Normal;
+            if (!double.IsNaN(wa.Width) && wa.Width > 100)
+            {
+                double left = wa.Left, top = wa.Top, width = wa.Width, height = wa.Height;
+                var st = Store.LoadSettings();
+                if (st.DeskPinAvoidIcons)
+                {
+                    // ★ 不再写死 96：量桌面图标真实右边界（按 DPI 换算成 DIP），
+                    // 两列图标 / 125% 缩放都避得开。手动覆盖值 > 0 时直接用它。
+                    double reserve = DesktopIconProbe.Measure(st.DeskPinIconReserveDip);
+                    reserve = Math.Min(reserve, width * 0.4);   // 再兜一道：绝不让窗口被挤没
+                    left += reserve;
+                    width -= reserve;
+                }
+                _w.Left = left; _w.Top = top; _w.Width = width; _w.Height = height;
+            }
+
+            SetEx(_hwnd, new IntPtr(_oldEx | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+            // 复用现成的 WS_EX_TRANSPARENT + 局部命中钩子；关掉穿透时老师能直接点面板
+            FloatingHelper.SetClickThrough(_w, Store.LoadSettings().DeskPinPassthrough);
+
+            _editing = false;
+            _active = true;
+            InstallHooks();
+            ForceBottom();
+            StateChanged?.Invoke(this, true);
+            return true;
+        }
+        catch (Exception ex) { _lastError = ex.ToString(); Rollback(); return false; }
+    }
+
+    /// <summary>退出贴桌面，把样式、矩形、热键、钩子全部还原。</summary>
+    public bool Exit()
+    {
+        if (!_active) return false;
+        try
+        {
+            LeaveEdit(silent: true);
+            UninstallHooks();
+            FloatingHelper.SetClickThrough(_w, false);
+            if (_hwnd != IntPtr.Zero) SetEx(_hwnd, new IntPtr(_oldEx));
+            _w.Left = _oldL; _w.Top = _oldT; _w.Width = _oldW; _w.Height = _oldH;
+            _w.WindowState = _oldState;
+        }
+        catch { }
+        finally
+        {
+            _active = false;
+            _editing = false;
+            StateChanged?.Invoke(this, false);
+        }
+        return true;
+    }
+
+    /// <summary>临时浮起来编辑：去掉 NOACTIVATE 与穿透，不再压 Z 序；30 秒无操作沉回去。</summary>
+    public bool EnterEdit()
+    {
+        if (!_active || _editing) return false;
+        try
+        {
+            _editing = true;
+            SetEx(_hwnd, new IntPtr((GetEx(_hwnd).ToInt64() & ~WS_EX_NOACTIVATE) | WS_EX_TOOLWINDOW));
+            FloatingHelper.SetClickThrough(_w, false);
+            SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING);
+            // ★ Activate 只是"锦上添花"让焦点回来；未 Show 的诊断窗 / 某些环境会抛异常，
+            //   绝不能因此让整个编辑态回滚（否则老师点一下就弹回贴桌面）。
+            try { _w.Activate(); } catch { }
+            _idle = new DispatcherTimer { Interval = EditIdle };
+            _idle.Tick += (_, _) => LeaveEdit(silent: false);
+            _idle.Start();
+            StateChanged?.Invoke(this, true);
+            EditStateChanged?.Invoke(this, true);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>从编辑态沉回贴桌面。</summary>
+    public bool LeaveEdit(bool silent = false)
+    {
+        if (!_active || !_editing) return false;
+        try
+        {
+            _idle?.Stop();
+            _idle = null;
+            _editing = false;
+            SetEx(_hwnd, new IntPtr(GetEx(_hwnd).ToInt64() | WS_EX_NOACTIVATE));
+            FloatingHelper.SetClickThrough(_w, Store.LoadSettings().DeskPinPassthrough);
+            ForceBottom();
+            if (!silent)
+            {
+                StateChanged?.Invoke(this, true);
+                EditStateChanged?.Invoke(this, false);
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>编辑态里有任何鼠标 / 键盘动作就重新计时。</summary>
+    internal void NoteEditActivity()
+    {
+        if (_idle == null) return;
+        _idle.Stop();
+        _idle.Start();
+    }
+
+    void ForceBottom()
+    {
+        if (_hwnd == IntPtr.Zero || _editing) return;
+        // 这里不设 SWP_NOACTIVATE：进入贴桌面时窗口本来就没焦点
+        SetWindowPos(_hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    }
+
+    void InstallHooks()
+    {
+        var src = HwndSource.FromHwnd(_hwnd);
+        if (src != null)
+        {
+            _hook = PinHook;
+            src.AddHook(_hook);
+        }
+
+        // ★ 穿透窗收不到普通 KeyDown：Ctrl+Alt+E/D 必须注册成全局热键。
+        // HWND 自己收 WM_HOTKEY，不要求它是前台窗口。
+        // ★ 必须分别注册：Ctrl+Alt+E 常被输入法 / 显卡驱动占用，
+        //   用 && 连写会让占用时连 Ctrl+Alt+D 都不注册，退出热键一起失灵。
+        _editHotkeyOk = RegisterHotKey(_hwnd, HOTKEY_EDIT, MOD_CONTROL | MOD_ALT, VK_E);
+        _exitHotkeyOk = RegisterHotKey(_hwnd, HOTKEY_EXIT, MOD_CONTROL | MOD_ALT, VK_D);
+        _hotkeys = _editHotkeyOk || _exitHotkeyOk;
+
+        _winEventProc = WinEventCallback;
+        _winEventHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART,
+            IntPtr.Zero, _winEventProc, IntPtr.Zero, 0, WINEVENT_OUTOFCONTEXT);
+
+        // 兜底：Win+D 被某些桌面软件改写时不发事件，1 秒查一次 IsIconic（只在贴桌面态存在）
+        _watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _watch.Tick += (_, _) =>
+        {
+            if (!_active || !Store.LoadSettings().DeskPinRestoreOnShowDesktop) return;
+            if (_hwnd != IntPtr.Zero && IsIconic(_hwnd))
+            {
+                // ★ SW_SHOWNOACTIVATE：绝不能把它还原到前台，否则老师正打的字全丢了
+                ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+                ForceBottom();
+            }
+        };
+        _watch.Start();
+    }
+
+    void UninstallHooks()
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            if (_hook != null) HwndSource.FromHwnd(_hwnd)?.RemoveHook(_hook);
+            if (_editHotkeyOk) UnregisterHotKey(_hwnd, HOTKEY_EDIT);
+            if (_exitHotkeyOk) UnregisterHotKey(_hwnd, HOTKEY_EXIT);
+        }
+        _hook = null;
+        _hotkeys = false;
+        _editHotkeyOk = false;
+        _exitHotkeyOk = false;
+        if (_winEventHook != IntPtr.Zero) UnhookWinEvent(_winEventHook);
+        _winEventHook = IntPtr.Zero;
+        _winEventProc = null;
+        _watch?.Stop();
+        _watch = null;
+    }
+
+    IntPtr PinHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (!_active) return IntPtr.Zero;
+
+        if (msg == WM_HOTKEY)
+        {
+            int id = wParam.ToInt32();
+            if (id == HOTKEY_EDIT)
+            {
+                if (_editing) LeaveEdit(); else EnterEdit();
+                handled = true;
+            }
+            else if (id == HOTKEY_EXIT)
+            {
+                Exit();
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        // ★ 不在编辑态才压 Z 序：编辑态要临时浮起来让人点，压住就点不到了
+        if (msg != WM_WINDOWPOSCHANGING || _editing || hwnd != _hwnd) return IntPtr.Zero;
+        try
+        {
+            var wp = Marshal.PtrToStructure<WINDOWPOS>(lParam);
+            wp.hwndInsertAfter = HWND_BOTTOM;
+            wp.flags &= ~SWP_NOZORDER;     // 不清这个位，系统根本不理 hwndInsertAfter
+            Marshal.StructureToPtr(wp, lParam, false);
+            // 不要 handled=true：WPF / MaximizeBoundsHook 之后还要读这个结构
+        }
+        catch { }
+        return IntPtr.Zero;
+    }
+
+    void WinEventCallback(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild,
+        uint thread, uint time)
+    {
+        if (!_active || hwnd != _hwnd) return;
+        if (!Store.LoadSettings().DeskPinRestoreOnShowDesktop) return;
+        // OUTOFCONTEXT 回调不在 UI 线程，切回来再做窗口操作
+        try
+        {
+            _w.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_active) return;
+                ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+                ForceBottom();
+            }));
+        }
+        catch { }
+    }
+
+    void Rollback()
+    {
+        try { UninstallHooks(); } catch { }
+        _active = false;
+        _editing = false;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        if (_active) Exit();
+        _disposed = true;
+    }
+}

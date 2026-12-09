@@ -38,6 +38,11 @@ public partial class MainWindow : Window
 
     private bool _isFull;
     private bool _locked;
+    // r249c：浮起编辑时「挂起」锁定的标记。_locked 本身不变，只是临时放行鼠标 / 点击，
+    // 沉回编辑态时按这个标记恢复，避免"浮起来了却点不动、鼠标也不见"。
+    private bool _lockSuspendedByEdit;
+    // r249：贴桌面（置底常驻）。★ 只在 OnSourceInitialized 之后 Enter —— 那时句柄才存在。
+    private DeskPinService? _deskPin;
     private bool _exiting;
 
     /// <summary>P1 新导航：诊断 / 托盘是否显式指定过起始页。没指定才默认落到「今日」。</summary>
@@ -105,6 +110,39 @@ public partial class MainWindow : Window
         InitializeComponent();
         ApplyShellChromeMode();
         FitToWorkArea();
+
+        _deskPin = new DeskPinService(this);
+        _deskPin.StateChanged += (_, active) =>
+        {
+            if (active) ApplyWindowRegion(0);     // 贴桌面时收掉圆角，别看成一张浮窗
+            else ApplyShellStyle();               // 退出后按用户原设置画回来
+        };
+        // r249c：编辑态进出 → 挂起 / 恢复锁定。★ _locked 不动，只是临时放行鼠标和点击。
+        _deskPin.EditStateChanged += (_, editing) =>
+        {
+            if (editing)
+            {
+                if (_locked)
+                {
+                    _lockSuspendedByEdit = true;
+                    LockOverlay.Visibility = Visibility.Collapsed;
+                    Cursor = System.Windows.Input.Cursors.Arrow;
+                }
+                EditBadge.Opacity = 1;
+            }
+            else
+            {
+                if (_lockSuspendedByEdit)
+                {
+                    _lockSuspendedByEdit = false;
+                    if (_locked) LockOverlay.Visibility = Visibility.Visible;
+                }
+                EditBadge.Opacity = 0;
+            }
+        };
+        // 编辑态里的任何操作都把「30 秒自动沉回」重新计时
+        PreviewMouseDown += (_, _) => _deskPin?.NoteEditActivity();
+        PreviewKeyDown += (_, _) => _deskPin?.NoteEditActivity();
         // r248：启动时按「墓碑保留期」清一次通知（默认 15 天，0 = 永不自动删）。
         // 只跑一次：挂在轮询 / 刷新链上会反复写盘。诊断模式 EnablePersistence=false，天然不写。
         try { ScheduleCore.Services.NotificationCleanupService.SweepOnStartupOnce(); } catch { }
@@ -811,6 +849,20 @@ public partial class MainWindow : Window
     // ---------- r231 外壳诊断接口（--ui-check 用，不参与运行时逻辑） ----------
     internal bool DiagAllowsTransparency => AllowsTransparency;
     internal bool DiagShellLayered => _layeredShell;
+
+    // r249 贴桌面诊断钩子（同程序集可见，不进正式界面）
+    internal DeskPinService? DiagDeskPin => _deskPin;
+    internal bool DiagTrayHasDeskPinExit
+    {
+        get
+        {
+            if (_trayMenu == null) return false;
+            foreach (System.Windows.Forms.ToolStripItem i in _trayMenu.Items)
+                if (i is System.Windows.Forms.ToolStripMenuItem m && (m.Tag as string) == TrayCommands.DeskPin)
+                    return true;
+            return false;
+        }
+    }
     /// <summary>设置页那几个控件平时由 Loaded 里的 InitShellControls 装载；诊断不 Show 窗口，得手动叫一次。</summary>
     internal void DiagInitShell() => InitShellControls();
     internal bool DiagShellLayeredChecked => ChkShellLayered?.IsChecked == true;
@@ -1118,6 +1170,59 @@ public partial class MainWindow : Window
             src?.AddHook(MaximizeBoundsHook);
         }
         catch { /* 拿不到句柄就退回系统默认边界，最坏是最大化时差几个像素 */ }
+
+        // r249b：开机自启不能放在这里 —— SourceInitialized 早于 Show()，
+        //   WPF 在 Show() 时会重设扩展样式，把 WS_EX_TOOLWINDOW / NOACTIVATE 冲掉，
+        //   结果"设置说开着、屏幕上是普通窗口"。改到 Loaded（窗口已显示）里执行。
+    }
+
+    /// <summary>r249：进入贴桌面。失败绝不写 DeskPinEnabled —— 否则会出现"设置说开着、屏幕啥也没有"。</summary>
+    public bool StartDeskPin()
+    {
+        if (_deskPin == null || _deskPin.IsActive) return false;
+        if (!_deskPin.Enter()) return false;
+        try
+        {
+            var s = Store.LoadSettings();
+            s.DeskPinEnabled = true;
+            Store.SaveSettings(s);
+            if (s.DeskPinLockOnEnter && !_locked) ToggleLock();
+            string hotkeyHint = "已贴到桌面底层：课件会盖住它；Ctrl+Alt+E 编辑，Ctrl+Alt+D 退出";
+            // r249c：热键被占用时明确提示，并给出托盘兜底路径（不再悄悄失灵）
+            if (!_deskPin.EditHotkeyOk)
+                hotkeyHint += "；⚠ Ctrl+Alt+E 被占用，请用托盘「浮起编辑 / 沉回」";
+            if (!_deskPin.ExitHotkeyOk)
+                hotkeyHint += "；⚠ Ctrl+Alt+D 被占用，请用托盘「退出贴桌面」";
+            TxtStatus.Text = hotkeyHint;
+            RebuildTrayMenu();
+        }
+        catch { }
+        return true;
+    }
+
+    /// <summary>r249：退出贴桌面。save=false 用于设置窗已经写过 DeskPinEnabled 的情况。</summary>
+    public void StopDeskPin(bool save = true)
+    {
+        if (_deskPin == null || !_deskPin.IsActive) return;
+        var s = Store.LoadSettings();
+        bool unlock = s.DeskPinLockOnEnter && _locked;
+        _deskPin.Exit();
+        if (save)
+        {
+            s.DeskPinEnabled = false;
+            Store.SaveSettings(s);
+        }
+        if (unlock) ToggleLock();
+        TxtStatus.Text = "已退出贴桌面，窗口恢复为普通窗口";
+        RebuildTrayMenu();
+    }
+
+    /// <summary>布局设置窗保存后调用：开关状态变了就立刻生效，不等重启。</summary>
+    public void ApplyDeskPinSettingFromUi()
+    {
+        var s = Store.LoadSettings();
+        if (s.DeskPinEnabled && _deskPin?.IsActive != true) StartDeskPin();
+        else if (!s.DeskPinEnabled && _deskPin?.IsActive == true) StopDeskPin(save: false);
     }
 
     /// <summary>
@@ -1427,7 +1532,17 @@ public partial class MainWindow : Window
         // 升级后一次性说明：等窗口真正显示出来再弹，否则 Owner 还没就位
         Loaded += (_, _) =>
         {
+            // r249b：开机自启必须等窗口 Show() 之后 —— WPF 在 Show() 时会重设扩展样式，
+            //   放在 OnSourceInitialized 里会被冲掉，变成"设置开着、屏幕上是普通窗口"。
+            try
+            {
+                if (Store.LoadSettings().DeskPinAutoStart && _deskPin?.IsActive != true)
+                    StartDeskPin();
+            }
+            catch { }
             ShowUpgradeNoticeOnce();
+            // r249：教室机第一次开机问一次「要不要贴桌面」；诊断 / 截图模式跳过（模态框会挂死自动化）。
+            AskDeskPinOnClassroomOnce();
             // 软件自身更新已改为纯手动：只有「关于 → 检查更新」才联网，不再启动后自动弹窗。
         };
 
@@ -1507,6 +1622,75 @@ public partial class MainWindow : Window
             TxtStatus.Text += " [更新说明显示失败：" + ex.Message + "]";
         }
     }
+
+    /// <summary>
+    /// r249：教室机第一次开机问一次「要不要把窗口贴在桌面上」。
+    /// <para>★ 三条铁律：① 只在<b>教室机</b>问（<see cref="BoardSyncService.IsClassroomMachine"/>），
+    /// 办公室机默认关、绝不打扰；② 靠 <see cref="AppSettings.DeskPinAsked"/> 保证只问一次，
+    /// 同意 / 拒绝都写盘，以后开机不再弹；③ 诊断 / 截图模式（<see cref="App.IsDiagnostic"/>）直接跳过，
+    /// 模态框挂在自动化流程上等于死机。</para>
+    /// <para>选「是」= 进入贴桌面并开开机自启；选「否」= 保持普通窗口、标记已问。
+    /// 之后随时可用托盘菜单 / 显示设置改，问一次不等于锁死。</para>
+    /// </summary>
+    private void AskDeskPinOnClassroomOnce()
+    {
+        if (App.IsDiagnostic) return;
+        try
+        {
+            // 只认真正的教室机；办公室机（含管理员发布机）默认关，不提示
+            bool isClassroom = BoardSyncService.IsClassroomMachine;
+            var st = Store.LoadSettings();
+            if (!ShouldAskDeskPinOnce(isClassroom, st))
+            {
+                // 已被人工开启 / 已问过但没进：把「已开启」这种情况补记一次 Asked，
+                // 免得用户明明设好了、下次又被问。未问过的办公室机保持 false，将来真成教室机还能问。
+                if (isClassroom && !st.DeskPinAsked && (st.DeskPinEnabled || st.DeskPinAutoStart))
+                {
+                    st.DeskPinAsked = true;
+                    Store.SaveSettings(st);
+                }
+                return;
+            }
+
+            var result = System.Windows.MessageBox.Show(
+                this,
+                "检测到这台机器是教室机。\n\n" +
+                "要不要把控制面板窗口「贴在桌面上」？贴上去之后：\n" +
+                "  • 平时只铺在桌面图标上方，一打开课件就被自动盖住，不挡讲课；\n" +
+                "  • 按 Ctrl+Alt+E 临时浮起来编辑，Ctrl+Alt+D 退出；\n" +
+                "  • 托盘菜单里也能随时开关。\n\n" +
+                "选「是」以后开机自动进入贴桌面；选「否」保持现在的普通窗口。\n" +
+                "这个选择只问这一次，之后到「显示设置 → 贴桌面」随时能改。",
+                "教室机：把窗口贴在桌面上？",
+                System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Question,
+                System.Windows.MessageBoxResult.No);
+
+            st = Store.LoadSettings();
+            st.DeskPinAsked = true;   // 无论同意 / 拒绝，问过就不再问
+            if (result == System.Windows.MessageBoxResult.Yes)
+            {
+                st.DeskPinAutoStart = true;
+                Store.SaveSettings(st);
+                StartDeskPin();
+                TxtStatus.Text = "已贴到桌面底层（开机自动生效）：Ctrl+Alt+E 编辑，Ctrl+Alt+D 退出";
+            }
+            else
+            {
+                st.DeskPinAutoStart = false;
+                Store.SaveSettings(st);
+                TxtStatus.Text = "保持普通窗口。以后可在「显示设置 → 贴桌面」或托盘菜单里开启";
+            }
+        }
+        catch { /* 弹窗失败绝不能挡住启动 */ }
+    }
+
+    /// <summary>
+    /// r249：是否该弹「教室机贴桌面」询问。抽成纯函数，供启动流程与诊断同一口径。
+    /// <para>只有「教室机 + 没问过 + 当前没开贴桌面」三者同时成立才问；办公室机永远 false（默认关、不打扰）。</para>
+    /// </summary>
+    internal static bool ShouldAskDeskPinOnce(bool isClassroomMachine, ScheduleCore.Models.AppSettings st)
+        => isClassroomMachine && !st.DeskPinAsked && !st.DeskPinEnabled && !st.DeskPinAutoStart;
 
     // ---------- 二一排课数据源（P2） ----------
 
@@ -3442,6 +3626,9 @@ public partial class MainWindow : Window
         var saved = s.TrayMenuItems;
         if (saved == null || saved.Count == 0) return TrayCommands.Defaults();
         if (TrayCommands.IsLegacyDefault(saved)) return TrayCommands.Defaults();
+        // r249b / r249c：历史默认都要升级，否则老用户托盘里看不到新入口
+        if (TrayCommands.IsPreviousDefault(saved)) return TrayCommands.Defaults();
+        if (TrayCommands.IsR249bDefault(saved)) return TrayCommands.Defaults();
         return saved;
     }
 
@@ -3494,6 +3681,23 @@ public partial class MainWindow : Window
             });
         }
 
+        // r249：贴桌面时无条件在托盘最顶端补一条退出入口（不依赖用户有没有把它排进菜单）。
+        // ★ 这是"退得出来"的最后一道保险：穿透 + NOACTIVATE 之后窗口点不到，托盘必须能救。
+        if (_deskPin?.IsActive == true)
+        {
+            bool hasPin = false;
+            foreach (System.Windows.Forms.ToolStripItem i in menu.Items)
+                if (i is System.Windows.Forms.ToolStripMenuItem m && (m.Tag as string) == TrayCommands.DeskPin)
+                    hasPin = true;
+            if (!hasPin)
+            {
+                menu.Items.Insert(0, new System.Windows.Forms.ToolStripMenuItem(
+                    "退出贴桌面（Ctrl+Alt+D）", null, (_, _) => StopDeskPin())
+                { Tag = TrayCommands.DeskPin });
+                if (menu.Items.Count > 1) menu.Items.Insert(1, new System.Windows.Forms.ToolStripSeparator());
+            }
+        }
+
         // 兜底：配置被删光 / 写坏时至少留一条「退出」，否则托盘图标点不出任何东西，程序关不掉
         bool hasExit = false;
         foreach (System.Windows.Forms.ToolStripItem i in menu.Items)
@@ -3534,6 +3738,22 @@ public partial class MainWindow : Window
             case TrayCommands.BackdropMissing: ToggleBackdropMissing(); break;
             case TrayCommands.BackdropOff: CancelBackdrop(confirm: false); break;
             case TrayCommands.ToggleHandBall: SetHandwritingBall(!Store.LoadSettings().ShowHandwritingBall); break;
+            case TrayCommands.DeskPin:
+                if (_deskPin?.IsActive == true) StopDeskPin(); else StartDeskPin();
+                break;
+            case TrayCommands.DeskPinEdit:
+                // r249c：非贴桌面态时这条没意义，明确提示而不是静默无反应
+                if (_deskPin?.IsActive != true)
+                {
+                    TxtStatus.Text = "请先从托盘开启「贴桌面」，再点「浮起编辑」";
+                    ShowMainWindow();
+                }
+                else if (_deskPin.IsEditing) _deskPin.LeaveEdit();
+                else _deskPin.EnterEdit();
+                break;
+            case TrayCommands.ToggleLock:
+                ToggleLock();
+                break;
             case TrayCommands.StopVoice: StopVoiceNow(); break;
             case TrayCommands.Exit: ExitApp(); break;
         }
@@ -3645,6 +3865,19 @@ public partial class MainWindow : Window
                     case TrayCommands.BackdropHomework: mi.Checked = b.ShowHomework; break;
                     case TrayCommands.BackdropMissing: mi.Checked = b.ShowMissing; break;
                     case TrayCommands.ToggleHandBall: mi.Checked = Store.LoadSettings().ShowHandwritingBall; break;
+                    case TrayCommands.DeskPin:
+                        mi.Checked = _deskPin?.IsActive == true;
+                        mi.Text = _deskPin?.IsActive == true ? "退出贴桌面（Ctrl+Alt+D）" : "贴桌面：开 / 关";
+                        break;
+                    case TrayCommands.DeskPinEdit:
+                        mi.Checked = _deskPin?.IsEditing == true;
+                        mi.Text = _deskPin?.IsEditing == true ? "沉回桌面底层" : "浮起编辑 / 沉回";
+                        mi.Enabled = _deskPin?.IsActive == true;   // 非贴桌面态禁用，避免点了没反应
+                        break;
+                    case TrayCommands.ToggleLock:
+                        mi.Checked = _locked;
+                        mi.Text = _locked ? "解除锁定（Ctrl+L）" : "锁定展示 / 解锁";
+                        break;
                     case TrayCommands.StopVoice: mi.Visible = true; break;
                 }
             }
@@ -3710,6 +3943,7 @@ public partial class MainWindow : Window
     private void ExitApp()
     {
         _exiting = true;
+        try { _deskPin?.Dispose(); } catch { }   // 退掉全局热键 / WinEvent，别留到进程外
         System.Windows.Application.Current.Shutdown();
     }
 
@@ -7196,8 +7430,13 @@ public partial class MainWindow : Window
     private void ToggleLock()
     {
         _locked = !_locked;
-        LockOverlay.Visibility = _locked ? Visibility.Visible : Visibility.Collapsed;
-        Cursor = _locked ? System.Windows.Input.Cursors.None : System.Windows.Input.Cursors.Arrow;
+        // r249c：锁定时不再藏鼠标 —— 防误触靠 LockOverlay 拦点击就够了，藏鼠标只会让人以为程序卡死。
+        // 编辑态里按 Ctrl+L 手动解锁：清掉挂起标记，沉回编辑态时不再把锁定恢复回来。
+        if (!_locked) _lockSuspendedByEdit = false;
+        // 编辑态浮起中（锁定被挂起）不要因为切换把覆盖层又显示出来
+        bool suspended = _deskPin?.IsEditing == true && _lockSuspendedByEdit;
+        LockOverlay.Visibility = (_locked && !suspended) ? Visibility.Visible : Visibility.Collapsed;
+        Cursor = System.Windows.Input.Cursors.Arrow;
     }
 
     // ---------- 设置 ----------
@@ -9229,8 +9468,15 @@ public partial class MainWindow : Window
     // ---------- 快捷键 ----------
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        // r249：贴桌面编辑态下 Esc = 沉回去（不是解锁）。Ctrl+Alt+E/D 是全局热键，
+        // 穿透态收不到本地 KeyDown，由 DeskPinService.RegisterHotKey 处理。
+        if (e.Key == Key.Escape && _deskPin?.IsEditing == true)
+        {
+            _deskPin.LeaveEdit();
+            e.Handled = true;
+        }
         // Ctrl+M：人工打断当前播报（M = mute）；所有登录方式都响应，和悬浮按钮 / 托盘同口径
-        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && e.Key == Key.M)
+        else if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && e.Key == Key.M)
         {
             StopVoiceNow();
             e.Handled = true;
@@ -9242,6 +9488,9 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.F11)
         {
+            // 贴桌面和全屏展示是互斥的两种"占屏"形态：先退贴桌面，再切全屏，
+            // 免得老师按了 F11 全屏却被置底钩子压在课件下面。
+            if (_deskPin?.IsActive == true) StopDeskPin();
             SetFullscreen(!_isFull);
             e.Handled = true;
         }

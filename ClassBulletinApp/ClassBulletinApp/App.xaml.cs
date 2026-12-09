@@ -411,6 +411,8 @@ public partial class App : System.Windows.Application
                     "maintodayteacher" => DiagTeacherView(9),
                     "mainremindteacher" => DiagTeacherView(3),
                     // r190：教师工作台实景（只写 CB_DATA_DIR 数据副本，先看 PrepareWorkbenchShotData）
+                    "deskpin" => DiagDeskPinShot(),
+                    "deskpinedit" => DiagDeskPinShot(edit: true),
                     "workbench" => DiagWorkbenchView(),
                     "workbenchadmin" => DiagWorkbenchAdminView(),
                     "workbenchonlymine" => DiagWorkbenchOnlyMineView(),
@@ -497,6 +499,8 @@ public partial class App : System.Windows.Application
                     "login" => new LoginWindow(),
                     "layout0" => new LayoutWindow { InitialTabIndex = 0 },
                     "layout1" => new LayoutWindow { InitialTabIndex = 1 },
+                    // r249：贴桌面设置页实景（第 4 个 TabItem）
+                    "deskpinsettings" => new LayoutWindow { InitialTabIndex = 3 },
                     "quicklaunch" => new QuickLaunchWindow(),
                     "customnoteedit" => new CustomNoteEditWindow(DiagCustomNoteId()),
                     // r69：工具条的「激活态」（默认打开窗口时是置灰的，截图看不到可用形态）
@@ -3117,6 +3121,165 @@ public partial class App : System.Windows.Application
                 deny.Close();
 
                 UserSession.SignIn(new AppUser { Username = "diag", Role = UserRole.Admin });
+                return null;
+            });
+
+            // r249：贴桌面 = 置底常驻。验四件最容易回退的事：
+            //   扩展样式位、全局热键（穿透后唯一退路）、编辑态还原、退出后完全复原。
+            Check("r249 贴桌面：层级、热键、编辑态与退出还原", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 0 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+                var oldSettings = Store.LoadSettings();
+                bool oldEnabled = oldSettings.DeskPinEnabled;
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    // ★ 未 Show 的窗口 .Handle 恒为 0，必须 EnsureHandle 强制建句柄；
+                    //   同时触发 SourceInitialized，before 才拿得到真实扩展样式用于退出比对。
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    long before = svc.DiagExStyle;
+
+                    if (!w.StartDeskPin()) throw new Exception("贴桌面进入失败：" + svc.DiagLastError);
+                    long on = svc.DiagExStyle;
+                    if ((on & 0x80L) == 0 || (on & 0x08000000L) == 0)
+                        throw new Exception("贴桌面缺 WS_EX_TOOLWINDOW / WS_EX_NOACTIVATE 位");
+                    if (!svc.DiagHotkeysRegistered)
+                        throw new Exception("全局热键没注册：鼠标穿透之后 Ctrl+Alt+D 退不出来");
+
+                    if (!svc.EnterEdit()) throw new Exception("编辑态进不去");
+                    if ((svc.DiagExStyle & 0x08000000L) != 0)
+                        throw new Exception("编辑态还留着 NOACTIVATE：输入框点不动");
+                    if (!svc.LeaveEdit()) throw new Exception("编辑态沉不回去");
+                    if ((svc.DiagExStyle & 0x08000000L) == 0)
+                        throw new Exception("沉回贴桌面后 NOACTIVATE 没恢复");
+
+                    // 二进二出：钩子 / 热键不能越积越多
+                    if (!svc.EnterEdit() || !svc.LeaveEdit())
+                        throw new Exception("贴桌面二进二出失败");
+
+                    w.StopDeskPin(save: false);
+                    if (svc.IsActive) throw new Exception("退出贴桌面后服务仍标记为活动");
+                    if (svc.DiagHotkeysRegistered) throw new Exception("退出后全局热键没注销");
+                    if (svc.DiagExStyle != before)
+                        throw new Exception($"退出后扩展样式没还原：before=0x{before:X} after=0x{svc.DiagExStyle:X} oldEx=0x{svc.DiagOldEx:X}（普通窗口可能点不动 / 不进任务栏）");
+                }
+                finally
+                {
+                    try { w.StopDeskPin(save: false); } catch { }
+                    try
+                    {
+                        var s2 = Store.LoadSettings();
+                        s2.DeskPinEnabled = oldEnabled;
+                        Store.EnablePersistence = true;
+                        Store.SaveSettings(s2);
+                    }
+                    catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    w.Close();
+                }
+                return null;
+            });
+
+            // r249：教室机「只问一次」的四象限。办公室机永远不问；教室机仅首次、未开贴桌面时问。
+            Check("r249 教室机只问一次：办公室不问 / 问过不再问 / 已开不再问", () =>
+            {
+                var s = new ScheduleCore.Models.AppSettings();
+                // 办公室机：无论什么状态都不问
+                if (ClassBulletinApp.MainWindow.ShouldAskDeskPinOnce(false, s))
+                    throw new Exception("办公室机不该被问贴桌面");
+                // 教室机首次：该问
+                if (!ClassBulletinApp.MainWindow.ShouldAskDeskPinOnce(true, s))
+                    throw new Exception("教室机首次该问贴桌面");
+                // 问过（同意或拒绝）：不再问
+                var asked = new ScheduleCore.Models.AppSettings { DeskPinAsked = true };
+                if (ClassBulletinApp.MainWindow.ShouldAskDeskPinOnce(true, asked))
+                    throw new Exception("问过之后不该再问");
+                // 已人工开启：不再问
+                var enabled = new ScheduleCore.Models.AppSettings { DeskPinEnabled = true };
+                if (ClassBulletinApp.MainWindow.ShouldAskDeskPinOnce(true, enabled))
+                    throw new Exception("已开启贴桌面不该再问");
+                var auto = new ScheduleCore.Models.AppSettings { DeskPinAutoStart = true };
+                if (ClassBulletinApp.MainWindow.ShouldAskDeskPinOnce(true, auto))
+                    throw new Exception("已设开机自启不该再问");
+                return null;
+            });
+
+            // r249b：图标避让——不再写死 96，按桌面图标真实右边界 + DPI 算；手动值可覆盖。
+            Check("r249b 贴桌面图标避让：手动覆盖 / 失败回退 / 安全上限", () =>
+            {
+                // 手动覆盖值原样返回（钳到上下限）
+                double manual = DesktopIconProbe.Measure(180);
+                if (Math.Abs(manual - 180) > 0.01)
+                    throw new Exception("手动预留宽度没被采用：" + manual);
+                double tooBig = DesktopIconProbe.Measure(9999);
+                if (tooBig > DesktopIconProbe.MaxDip + 0.01)
+                    throw new Exception("手动值没钳到上限：" + tooBig);
+                // 自动测量永远落在安全区间（允许探不到桌面 → fallback）
+                double auto = DesktopIconProbe.Measure(0);
+                if (auto <= 0 || auto > DesktopIconProbe.MaxDip)
+                    throw new Exception("自动测量的图标区宽度落在安全区间外：" + auto);
+                // 负数 = 无效手动值，应与自动测量走同一条路，不能返回负宽把窗口拉到屏幕外
+                double negative = DesktopIconProbe.Measure(-50);
+                if (Math.Abs(negative - auto) > 0.01)
+                    throw new Exception("负数预留宽度没回落到自动测量：" + negative + " vs " + auto);
+                if (DesktopIconProbe.FallbackDip <= 0)
+                    throw new Exception("失败回退值必须是正数");
+                return null;
+            });
+
+            // r249c：浮起编辑修复——托盘两入口 / 编辑态角标 / 热键独立注册（不再 && 短路）。
+            Check("r249c 浮起编辑：托盘兜底入口 + 编辑态角标 + 热键独立注册", () =>
+            {
+                // 两条新命令必须可配置且在默认菜单里（热键被占用时靠托盘兜底）
+                if (TrayCommands.Find(TrayCommands.DeskPinEdit) == null)
+                    throw new Exception("「浮起编辑」不是可配置托盘命令");
+                if (TrayCommands.Find(TrayCommands.ToggleLock) == null)
+                    throw new Exception("「锁定 / 解锁」不是可配置托盘命令");
+                var defs = TrayCommands.Defaults();
+                if (!defs.Exists(x => x.Command == TrayCommands.DeskPinEdit)
+                    || !defs.Exists(x => x.Command == TrayCommands.ToggleLock))
+                    throw new Exception("默认托盘菜单缺浮起编辑 / 锁定入口");
+
+                var w = new MainWindow { InitialTabIndex = 0 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+                // 编辑态角标必须在 XAML 里，且默认隐藏（浮起时才显示）
+                var badge = w.FindName("EditBadge") as System.Windows.FrameworkElement;
+                if (badge == null) throw new Exception("缺「编辑中」角标浮起看不出来");
+                if (badge.Opacity != 0)
+                    throw new Exception("编辑态角标应默认隐藏");
+
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    // 诊断机两个热键都应注册成功；独立标志任意一个为真即证明没被 && 短路吞掉
+                    if (!svc.EditHotkeyOk && !svc.ExitHotkeyOk)
+                        throw new Exception("两个全局热键都没注册成功");
+                    // 浮起编辑 → 角标应显示；沉回 → 角标隐藏
+                    if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
+                    if (badge.Opacity != 1)
+                        throw new Exception("浮起后「编辑中」角标没显示");
+                    if (!svc.LeaveEdit()) throw new Exception("沉回失败");
+                    if (badge.Opacity != 0)
+                        throw new Exception("沉回后「编辑中」角标没隐藏");
+                    w.StopDeskPin(save: false);
+                }
+                finally
+                {
+                    try { w.StopDeskPin(save: false); } catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    w.Close();
+                }
                 return null;
             });
 
@@ -7579,9 +7742,15 @@ public partial class App : System.Windows.Application
                 string want = string.Join(",", new[]
                 {
                     TrayCommands.Panel, TrayCommands.LightMode, TrayCommands.BackdropSettings,
+                    TrayCommands.DeskPin, TrayCommands.DeskPinEdit, TrayCommands.ToggleLock,
                     TrayCommands.Separator, TrayCommands.StopVoice, TrayCommands.Exit
                 });
                 if (seq != want) throw new Exception("默认菜单顺序不对：" + seq);
+                if (!defs.Exists(x => x.Command == TrayCommands.DeskPin))
+                    throw new Exception("r249b：默认菜单缺「贴桌面：开/关」，教师机右键找不到入口");
+                if (!defs.Exists(x => x.Command == TrayCommands.DeskPinEdit)
+                    || !defs.Exists(x => x.Command == TrayCommands.ToggleLock))
+                    throw new Exception("r249c：默认菜单缺「浮起编辑 / 锁定」，热键被占用时没有托盘兜底");
                 if (defs.Exists(x => x.Command == TrayCommands.UserCenter)
                     || defs.Exists(x => x.Command == TrayCommands.DoodleRoot))
                     throw new Exception("涂鸦板 / 用户中心不该出现在默认菜单里");
@@ -7626,6 +7795,50 @@ public partial class App : System.Windows.Application
                 if (!got.Exists(x => x.Command == TrayCommands.LightMode)
                     || !got.Exists(x => x.Command == TrayCommands.BackdropSettings))
                     throw new Exception("老默认配置迁移后缺轻量模式 / 桌面背景设置");
+
+                // r249b：r240~r248 的旧默认（6 项）也要升级出「贴桌面」入口
+                var prev = new List<TrayMenuItem>
+                {
+                    new() { Command = TrayCommands.Panel },
+                    new() { Command = TrayCommands.LightMode },
+                    new() { Command = TrayCommands.BackdropSettings },
+                    new() { Command = TrayCommands.Separator },
+                    new() { Command = TrayCommands.StopVoice },
+                    new() { Command = TrayCommands.Exit }
+                };
+                if (!TrayCommands.IsPreviousDefault(prev))
+                    throw new Exception("没认出 r240 的旧默认菜单");
+                prev[0].Text = "我的面板";
+                if (TrayCommands.IsPreviousDefault(prev))
+                    throw new Exception("改过名字的旧默认被当成默认，会覆盖用户自己的设置");
+                prev[0].Text = "";
+                st.TrayMenuItems = prev;
+                var gotPrev = (List<TrayMenuItem>)forMenu.Invoke(null, new object[] { st })!;
+                if (!gotPrev.Exists(x => x.Command == TrayCommands.DeskPin))
+                    throw new Exception("r240 旧默认升级后仍缺「贴桌面」入口");
+
+                // r249c：r249b 的 7 项默认（含 DeskPin）也要升级出「浮起编辑 / 锁定」
+                var prevB = new List<TrayMenuItem>
+                {
+                    new() { Command = TrayCommands.Panel },
+                    new() { Command = TrayCommands.LightMode },
+                    new() { Command = TrayCommands.BackdropSettings },
+                    new() { Command = TrayCommands.DeskPin },
+                    new() { Command = TrayCommands.Separator },
+                    new() { Command = TrayCommands.StopVoice },
+                    new() { Command = TrayCommands.Exit }
+                };
+                if (!TrayCommands.IsR249bDefault(prevB))
+                    throw new Exception("没认出 r249b 的旧默认菜单");
+                prevB[1].Text = "轻量";
+                if (TrayCommands.IsR249bDefault(prevB))
+                    throw new Exception("改过名字的 r249b 默认被当成默认");
+                prevB[1].Text = "";
+                st.TrayMenuItems = prevB;
+                var gotB = (List<TrayMenuItem>)forMenu.Invoke(null, new object[] { st })!;
+                if (!gotB.Exists(x => x.Command == TrayCommands.DeskPinEdit)
+                    || !gotB.Exists(x => x.Command == TrayCommands.ToggleLock))
+                    throw new Exception("r249b 旧默认升级后仍缺「浮起编辑 / 锁定」");
 
                 // 自己排过的配置一个字都不能动
                 st.TrayMenuItems = new List<TrayMenuItem>
@@ -13868,6 +14081,26 @@ public partial class App : System.Windows.Application
         Store.SaveSettings(st);
         SignInClassroomAdmin(st);
         return new MainWindow { InitialTabIndex = 9, Height = 1000, Width = 1760 };
+    }
+
+    /// <summary>--shot deskpin：直接把主窗摆成贴桌面形态，验排版与"不像浮窗"。</summary>
+    private static Window DiagDeskPinShot(bool edit = false)
+    {
+        PrepareWorkbenchShotData();
+        var w = new MainWindow { InitialTabIndex = 9 };
+        // ★ r249b：必须在 Show() 之后进贴桌面 —— 截图入口会在 Show 前把 Left/Top 设成 40,40，
+        //   且 WPF 在 Show() 时重设扩展样式。提前 Enter 会被冲掉，拍到普通窗口。
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.StartDeskPin();
+                if (edit) w.DiagDeskPin?.EnterEdit();   // r249c：拍「编辑中」角标浮起的形态
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
     }
 
     private static Window DiagWorkbenchView()

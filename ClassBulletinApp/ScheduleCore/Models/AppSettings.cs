@@ -191,6 +191,46 @@ public class AppSettings
     /// </summary>
     public string NoticePurgeBefore { get; set; } = "";
 
+    // ---------- 贴桌面（DeskPin，r249）----------
+    // ★ 这一组只改窗口层级 / 扩展样式 / 矩形，不进入同步包、不下发到教室机：
+    //   它会改变本机窗口能否被点到，属于"现场展示方式"，不是教学内容。
+
+    /// <summary>是否处于「贴桌面」形态。</summary>
+    public bool DeskPinEnabled { get; set; }
+
+    /// <summary>程序启动即进入贴桌面（教室机开机自启用）。</summary>
+    public bool DeskPinAutoStart { get; set; }
+
+    /// <summary>教室机是否已经就「要不要贴桌面」问过一次。
+    /// <para>问过之后无论同意 / 拒绝都置 true，以后开机不再打扰；办公室机永远不问（默认关）。
+    /// 用户仍可随时从托盘菜单或「显示设置 → 贴桌面」手动开关。</para></summary>
+    public bool DeskPinAsked { get; set; }
+
+    /// <summary>层级：<c>aboveIcons</c> = 图标之上（置底常驻，本版唯一实现）；belowIcons 预留给第二期。</summary>
+    public string DeskPinLayer { get; set; } = "aboveIcons";
+
+    /// <summary>覆盖范围：<c>workArea</c> = 工作区让出任务栏，<c>primary</c> = 只铺主屏。</summary>
+    public string DeskPinArea { get; set; } = "workArea";
+
+    /// <summary>自动测量桌面图标区并让出空白（办公室机友好；教室机可关掉整屏铺）。</summary>
+    public bool DeskPinAvoidIcons { get; set; } = true;
+
+    /// <summary>
+    /// 图标避让宽度的手动覆盖值（DIP）。0 = 自动测量桌面图标真实右边界；
+    /// &gt; 0 = 直接用这个值（自动测量不准 / 第三方桌面软件改了图标布局时用）。
+    /// </summary>
+    public double DeskPinIconReserveDip { get; set; }
+
+
+    /// <summary>进入贴桌面时顺带开启防误触锁定。</summary>
+    public bool DeskPinLockOnEnter { get; set; } = true;
+
+    /// <summary>Win+D / 显示桌面之后自动把窗口恢复到桌面底层。</summary>
+    public bool DeskPinRestoreOnShowDesktop { get; set; } = true;
+
+    /// <summary>贴桌面时鼠标穿透（点得到桌面图标）。</summary>
+    public bool DeskPinPassthrough { get; set; } = true;
+
     /// <summary>缺交作业名单便签固定摆放的左上角 X（为空表示未设置，首次弹出时自动定位）。</summary>
     public double? MsWinLeft { get; set; }
 
@@ -1244,6 +1284,13 @@ public static class TrayCommands
     // 程序只在一条「退出」都排不出来时兜底补一条（见 MainWindow.RebuildTrayMenu）。
     public const string StopVoice = "stop_voice";
     public const string Exit = "exit";
+    // r249b：贴桌面进默认菜单 —— 教师机 / 办公室机也要能随手开关，不再只在贴桌面态才补退出项。
+    // 处于贴桌面态时 MainWindow 仍会在顶部无条件补一条「退出贴桌面」，双保险。
+    public const string DeskPin = "desk_pin";
+    // r249c：编辑态浮起 / 沉回（等价 Ctrl+Alt+E，热键被占用时的托盘兜底）
+    public const string DeskPinEdit = "desk_pin_edit";
+    // r249c：防误触锁定 / 解锁（等价 Ctrl+L）
+    public const string ToggleLock = "toggle_lock";
 
     /// <summary>一条命令的默认文字与说明。</summary>
     public sealed class Def
@@ -1258,6 +1305,9 @@ public static class TrayCommands
         new() { Id = Panel,            Label = "打开控制面板", Hint = "显示主窗口" },
         new() { Id = LightMode,        Label = "轻量模式设置", Hint = "打开轻量模式窗：开启轻量并勾选要接管的项" },
         new() { Id = BackdropSettings, Label = "桌面背景设置", Hint = "打开「布局设置 › 桌面背景」，配置画到壁纸上的内容" },
+        new() { Id = DeskPin,          Label = "贴桌面：开 / 关", Hint = "把控制面板压到桌面底层（课件一开就盖住它），再点一次退出" },
+        new() { Id = DeskPinEdit,      Label = "浮起编辑 / 沉回", Hint = "贴桌面态下把窗口临时浮起来编辑，再点一次沉回桌面底层（等价 Ctrl+Alt+E）" },
+        new() { Id = ToggleLock,       Label = "锁定 / 解锁", Hint = "切换防误触锁定（等价 Ctrl+L）；锁定时鼠标仍可见，只是点击被拦" },
         new() { Id = StopVoice,        Label = "停止播报",     Hint = "立即停止正在朗读的语音（不关提醒窗，也不改语音开关）" },
         new() { Id = Exit,             Label = "退出",         Hint = "完全退出程序（含所有悬浮窗）" },
         new() { Id = Separator,        Label = "—— 分隔线 ——", Hint = "只显示一条横线" },
@@ -1290,15 +1340,18 @@ public static class TrayCommands
 
     /// <summary>
     /// 内置默认菜单（用户没配过时用它）：
-    /// 打开控制面板 / 轻量模式设置 / 桌面背景设置 ── 停止播报 / 退出。
-    /// <para>用户中心、涂鸦板、手写悬浮球都不进默认 —— 前两个在控制面板里本来就有入口，
-    /// 手写球默认是关的。想要的人在「任务栏菜单…」里加回来即可，顺序也随他排。</para>
+    /// 打开控制面板 / 轻量模式设置 / 桌面背景设置 / 贴桌面：开 / 关 ── 停止播报 / 退出。
+    /// <para>r249b：贴桌面移进默认 —— 默认状态仍是关的，但教师机 / 办公室机右键托盘就能随手开，
+    /// 不必先钻进「布局与显示设置」。涂鸦板、用户中心、手写悬浮球仍不进默认。</para>
     /// </summary>
     public static System.Collections.Generic.List<TrayMenuItem> Defaults() => new()
     {
         new TrayMenuItem { Command = Panel },
         new TrayMenuItem { Command = LightMode },
         new TrayMenuItem { Command = BackdropSettings },
+        new TrayMenuItem { Command = DeskPin },
+        new TrayMenuItem { Command = DeskPinEdit },
+        new TrayMenuItem { Command = ToggleLock },
         new TrayMenuItem { Command = Separator },
         new TrayMenuItem { Command = StopVoice },
         new TrayMenuItem { Command = Exit }
@@ -1313,6 +1366,41 @@ public static class TrayCommands
     {
         if (items == null || items.Count != 5) return false;
         var seq = new[] { Panel, UserCenter, Separator, ToggleHandBall, Exit };
+        for (int i = 0; i < seq.Length; i++)
+        {
+            if (!string.Equals((items[i].Command ?? "").Trim(), seq[i],
+                    System.StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(items[i].Text)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// r240 ~ r248 那版内置默认（面板 / 轻量模式 / 桌面背景 ── 停止播报 / 退出，6 项，无改名）。
+    /// <para>★ r249b 把「贴桌面」加进默认菜单后，这类"从没动过"的存档也要自动升级，
+    /// 否则老用户右键托盘永远看不到新入口。判据同 IsLegacyDefault：序列逐项相同且都没改过文字。</para>
+    /// </summary>
+    public static bool IsPreviousDefault(System.Collections.Generic.List<TrayMenuItem>? items)
+    {
+        if (items == null || items.Count != 6) return false;
+        var seq = new[] { Panel, LightMode, BackdropSettings, Separator, StopVoice, Exit };
+        for (int i = 0; i < seq.Length; i++)
+        {
+            if (!string.Equals((items[i].Command ?? "").Trim(), seq[i],
+                    System.StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(items[i].Text)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// r249b 那版默认（面板 / 轻量 / 桌面背景 / 贴桌面 ── 停止播报 / 退出，7 项无改名）。
+    /// <para>r249c 往默认菜单加了「浮起编辑」「锁定 / 解锁」两条，这批"从没动过"的存档也要升级。</para>
+    /// </summary>
+    public static bool IsR249bDefault(System.Collections.Generic.List<TrayMenuItem>? items)
+    {
+        if (items == null || items.Count != 7) return false;
+        var seq = new[] { Panel, LightMode, BackdropSettings, DeskPin, Separator, StopVoice, Exit };
         for (int i = 0; i < seq.Length; i++)
         {
             if (!string.Equals((items[i].Command ?? "").Trim(), seq[i],

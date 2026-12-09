@@ -11,7 +11,7 @@ public partial class LayoutWindow : Window
     private readonly AppSettings _s;
 
     private int _initialTabIndex;
-    /// <summary>打开时默认选中的标签页下标（0=课表悬浮窗，1=通知悬浮窗，2=桌面背景）。
+    /// <summary>打开时默认选中的标签页下标（0=课表悬浮窗，1=通知悬浮窗，2=桌面背景，3=贴桌面）。
     /// 必须用属性 setter 生效：以 `new LayoutWindow { InitialTabIndex = 2 }` 形式创建时，
     /// 初始化器是在构造函数之后才赋值的，构ctor 里读到的永远是旧值（曾经的隐藏 bug）。</summary>
     public int InitialTabIndex
@@ -61,6 +61,17 @@ public partial class LayoutWindow : Window
 
     private void LoadValues()
     {
+        // r249 贴桌面
+        ChkDeskPinEnable.IsChecked = _s.DeskPinEnabled;
+        ChkDeskPinAutoStart.IsChecked = _s.DeskPinAutoStart;
+        ChkDeskPinAvoidIcons.IsChecked = _s.DeskPinAvoidIcons;
+        TxtDeskPinReserve.Text = _s.DeskPinIconReserveDip > 0
+            ? ((int)Math.Round(_s.DeskPinIconReserveDip)).ToString() : "0";
+        ChkDeskPinPassthrough.IsChecked = _s.DeskPinPassthrough;
+        ChkDeskPinLock.IsChecked = _s.DeskPinLockOnEnter;
+        ChkDeskPinRestore.IsChecked = _s.DeskPinRestoreOnShowDesktop;
+        RbDeskAboveIcons.IsChecked = !string.Equals(_s.DeskPinLayer, "belowIcons", StringComparison.OrdinalIgnoreCase);
+
         var sl = _s.ScheduleLayout;
         SlSchOpacity.Value = sl.Opacity;
         SlSchOverlay.Value = sl.OverlayOpacity;
@@ -137,6 +148,20 @@ public partial class LayoutWindow : Window
     /// 注意：位置 / 大小不在这里同步——它们只由用户直接拖动窗口写入（所见即所得）。</summary>
     private void SyncControlsToSettings()
     {
+        // r249 贴桌面
+        _s.DeskPinEnabled = ChkDeskPinEnable.IsChecked == true;
+        _s.DeskPinAutoStart = ChkDeskPinAutoStart.IsChecked == true;
+        _s.DeskPinAvoidIcons = ChkDeskPinAvoidIcons.IsChecked == true;
+        // 0 / 空 / 非数字 = 自动测量；数字钳到 0~640
+        double reserve = 0;
+        double.TryParse(TxtDeskPinReserve.Text?.Trim(), out reserve);
+        _s.DeskPinIconReserveDip = Math.Clamp(reserve, 0, 640);
+        _s.DeskPinPassthrough = ChkDeskPinPassthrough.IsChecked == true;
+        _s.DeskPinLockOnEnter = ChkDeskPinLock.IsChecked == true;
+        _s.DeskPinRestoreOnShowDesktop = ChkDeskPinRestore.IsChecked == true;
+        // 本版只有 aboveIcons；belowIcons 的 RadioButton 是禁用的，不能被存档里的脏值带过去
+        _s.DeskPinLayer = "aboveIcons";
+
         var sl = _s.ScheduleLayout;
         sl.Opacity = SlSchOpacity.Value;
         sl.OverlayOpacity = SlSchOverlay.Value;
@@ -222,6 +247,12 @@ public partial class LayoutWindow : Window
         Store.SaveSettings(_s);
         AppEvents.RaiseLayoutChanged();
         GlassBrush.RefreshAll(_s);   // 保存后所有已打开的悬浮窗立刻换成新玻璃值
+        // r249：贴桌面开关立刻生效（不等重启）。主窗可能不存在（--shot 单独开布局窗），容错跳过。
+        try
+        {
+            if (System.Windows.Application.Current.MainWindow is MainWindow mw && mw.IsLoaded) mw.ApplyDeskPinSettingFromUi();
+        }
+        catch { }
         // 注意：本窗口既可能以 ShowDialog 打开（可设 DialogResult），也可能由便签「位置」按钮以 Show 打开，
         // 后者设 DialogResult 会抛异常，因此这里容错处理。
         try { DialogResult = true; } catch (InvalidOperationException) { }
