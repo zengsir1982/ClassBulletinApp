@@ -10,7 +10,9 @@
         Background="Transparent"
         WindowStartupLocation="CenterScreen" Loaded="Window_Loaded" KeyDown="Window_KeyDown"
         StateChanged="Window_StateChanged"
-        PreviewTouchDown="OnPreviewTouchDownKeepInnerTouch">
+        PreviewTouchDown="OnPreviewTouchDownKeepInnerTouch"
+        Stylus.IsPressAndHoldEnabled="False"
+        Stylus.IsFlicksEnabled="False">
     <!-- r229：系统标题栏让给我们自己的玻璃顶栏，最小化/最大化/关闭搬进顶栏右侧。
          ★ CaptionHeight=0 是必须的：给它 30 之类，窗口顶部会多出一条「系统认为能拖动」
            的隐形带，鼠标在顶栏按钮上按下也会被系统抢去拖窗，按钮点不动。
@@ -83,6 +85,109 @@
                                         Value="{DynamicResource PrimaryBrush}"/>
                                 <Setter TargetName="Bd" Property="Background"
                                         Value="{DynamicResource PrimarySoftBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- r250c：贴桌面态右下角那枚浮动按钮（触摸优先）。
+             ★ 教室大屏用手指：Windows 触屏推荐命中区 ≥ 44×44 DIP，
+               所以做成 48×48 正圆、离右下各 12px（也躲开系统边缘手势区）。
+             ★ 只放图标（用户拍板）：未锁定铅笔 / 锁定开锁，靠位置 + ToolTip 自解释。
+             ★ Tag="locked" 驱动锁定态外观（实心主色 + 外发光），由 UpdateDeskPinActionButton() 写。 -->
+        <Style x:Key="DeskPinActionButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+            <Setter Property="Width" Value="48"/>
+            <Setter Property="Height" Value="48"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{DynamicResource PrimaryLightBrush}"
+                                BorderBrush="{DynamicResource PrimaryBorderBrush}" BorderThickness="1"
+                                CornerRadius="24">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <!-- ★ 顺序不能乱：后面命中的 Setter 覆盖前面的。
+                                 锁定态先铺实心主色 + 外发光，再让普通悬停盖成浅色，
+                                 最后用 (locked + hover) 的 MultiTrigger 把它拉回深主色。 -->
+                            <Trigger Property="Tag" Value="locked">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimaryBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}"/>
+                                <!-- 外发光描边：让它在展示画面里「浮」出来一点，一眼看得出是按钮 -->
+                                <Setter TargetName="Bd" Property="Effect">
+                                    <Setter.Value>
+                                        <DropShadowEffect Color="#1E4FA3" ShadowDepth="0" BlurRadius="14"
+                                                          Opacity="0.65" RenderingBias="Performance"/>
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimaryBorderBrush}"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="Tag" Value="locked"/>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimaryDarkBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource PrimaryDarkBrush}"/>
+                            </MultiTrigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 确认条里的小按钮：44 高、最小 72 宽（触屏命中区），Tag="primary" 是实心主色 -->
+        <Style x:Key="DeskPinConfirmButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="MinWidth" Value="72"/>
+            <Setter Property="Padding" Value="16,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent"
+                                BorderBrush="{DynamicResource PrimaryBorderBrush}" BorderThickness="1"
+                                CornerRadius="22" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextBlock.Foreground="{TemplateBinding Foreground}"
+                                              TextBlock.FontSize="{TemplateBinding FontSize}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="primary">
+                                <Setter Property="Foreground" Value="White"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimaryBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="Tag" Value="primary"/>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimaryDarkBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource PrimaryDarkBrush}"/>
+                            </MultiTrigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -207,7 +312,7 @@
                                     ToolTip="切回登录账号的班级课表（顶栏班级下拉会重新出现）"
                                     Click="BtnShowClassCombo_Click"/>
                             <TextBlock x:Name="TxtCurrentMode" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" FontSize="13" Margin="6,0,0,0"/>
-                            <TextBlock Text="开学日期" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="14,0,6,0" FontSize="13"/>
+                            <TextBlock x:Name="LblSemester" Text="开学日期" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="14,0,6,0" FontSize="13"/>
                             <DatePicker x:Name="DpSemester" Width="118" FontSize="13" VerticalAlignment="Center" SelectedDateFormat="Short"
                                         Foreground="{DynamicResource InkBrush}"
                                         SelectedDateChanged="DpSemester_SelectedDateChanged"
@@ -234,8 +339,12 @@
 
             <!-- 底部状态栏（常驻） -->
             <!-- r229：状态栏不再是一条浅灰带（那又是一层色块），直接坐在桌面上 -->
-            <Border DockPanel.Dock="Bottom" Background="Transparent" Padding="16,8">
-                <TextBlock x:Name="TxtStatus" FontSize="14" Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap"/>
+            <Border x:Name="StatusBarHost" DockPanel.Dock="Bottom" Background="Transparent" Padding="16,8">
+                <!-- r250：贴桌面收窄态把底栏压到 24px，右侧留一个「编辑」入口（锁定时隐藏，防学生乱点）。
+                     ★ 这个按钮同时进穿透白名单，所以整窗穿透时它照样点得到。 -->
+                <DockPanel LastChildFill="True">
+                    <TextBlock x:Name="TxtStatus" FontSize="14" Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap"/>
+                </DockPanel>
             </Border>
 
             <!-- 主体：左侧五个一级导航 + 二级分段条 + 原 TabControl（隐藏页头，索引与 x:Name 全保留） -->
@@ -252,7 +361,7 @@
                      侧栏和内容区现在是一整块：导航浮在同一张桌面上，白纸压在上面。 -->
                 <Border x:Name="NavRail" Grid.Column="0" Background="Transparent" MinWidth="104">
                     <DockPanel>
-                        <StackPanel DockPanel.Dock="Bottom" Margin="12,8">
+                        <StackPanel x:Name="NavFooterHost" DockPanel.Dock="Bottom" Margin="12,8">
                             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
                                 <StackPanel>
                                     <!-- r231：两句提示允许换行，否则它们会把「自适应」的侧栏又撑回 176 -->
@@ -264,7 +373,7 @@
                             </Border>
                         </StackPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
-                            <StackPanel Margin="12,14,12,8">
+                            <StackPanel x:Name="NavItemsHost" Margin="12,14,12,8">
                                 <!-- r229：删掉「班级公布栏」这个组标题 —— 它和顶栏大标题重复，
                                      留着只是把导航往下压 30px，逼出一层「小组件」感。
                                      r231：每项前面加 18px 线框图标（描边跟随按钮 Foreground）。 -->
@@ -1807,9 +1916,9 @@
 
         <!-- 防误触锁定覆盖层 -->
         <Grid x:Name="LockOverlay" Visibility="Collapsed" Background="Transparent">
-            <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="24"
+            <Border x:Name="LockHintBox" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="24"
                     Background="#33000000" CornerRadius="8" Padding="14,9">
-                <TextBlock Text="展示模式已锁定　·　按 Ctrl+L 解锁" Foreground="White" FontSize="16"/>
+                <TextBlock x:Name="TxtLockHint" Text="展示模式已锁定　·　按 Ctrl+L 解锁" Foreground="White" FontSize="16"/>
             </Border>
         </Grid>
 
@@ -1822,6 +1931,69 @@
             <StackPanel>
                 <TextBlock Text="编辑中 · 30 秒无操作自动沉回" Foreground="White" FontSize="14"/>
                 <TextBlock Text="Esc 沉回 · Ctrl+Alt+D 退出" Foreground="White" FontSize="12" Margin="0,3,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- r250c：贴桌面态右下角的浮动入口 —— 必须画在 LockOverlay 之后（更靠上层）。
+             ★ 为什么不能放进底栏：锁定层本来就拦住整窗点击，放在它下面会一起被拦掉；
+               而且底栏只有 26 高，手指点不准。
+             ★ 为什么必须有它：贴桌面时窗口「不抢焦点 + 穿透 + 压最底层」，收不到 KeyDown，
+               Ctrl+L 这时是失效的（只有注册成全局热键的 Ctrl+Alt+E/D 能收到）。
+             ★ 只放图标：未锁定 = 铅笔（点一下浮起编辑）；锁定 = 开着的挂锁（点一下弹确认条）。
+               锁定态刻意"不直接解锁"：学生戳一下只是弹出确认条，不会把画面变成可编辑。 -->
+        <Button x:Name="BtnDeskPinAction" Visibility="Collapsed"
+                Style="{StaticResource DeskPinActionButton}"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,12,12"
+                Click="BtnDeskPinAction_Click"
+                ToolTip="进入编辑（同 Ctrl+Alt+E）"
+                ToolTipService.InitialShowDelay="1200">
+            <Path x:Name="IcoDeskPinAction" Width="22" Height="22" Stretch="Uniform"
+                  Stroke="{DynamicResource PrimaryBrush}" StrokeThickness="1.7" Fill="{x:Null}"
+                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  Data="M2.2 9.8 L2.2 8.2 L8 2.4 L9.6 4 L3.8 9.8 Z M7.2 3.2 L8.8 4.8"/>
+        </Button>
+
+        <!-- r250f：长按解锁的进度环 —— 套在浮动按钮外面转一圈。
+             ★ 必须画在按钮【之后】（Grid 子元素顺序即 Z 序）：按钮带一圈外发光，
+               环要是排在它前面，会被那层光晕糊掉一半，看着像脏了。
+             ★ 纯视觉层，IsHitTestVisible=False，绝不能吃点击（它比按钮大一圈）。
+             ★ 尺寸 72、Margin 0：按钮 48 在 Margin 12 处，圆心距右下角 36；
+               环半径 31.25 → 离窗口边缘留 3px，不至于像被切掉，光晕压不到环上。
+             ★ 每帧重算 Path.Data 而不是用 Storyboard：中途松手能原地回退。
+             ★ 不放进穿透白名单，它不该收点击，见 Interactive 数组。 -->
+        <Canvas x:Name="DeskPinHoldRingHost" Width="66" Height="66" Visibility="Collapsed"
+                IsHitTestVisible="False"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,3,3">
+            <!-- 底圈：淡色整圆，让人一眼看出「这里会转圈」 -->
+            <Ellipse x:Name="DeskPinHoldRingTrack" Width="66" Height="66"
+                     Stroke="{DynamicResource MutedBrush}" StrokeThickness="3.5" Opacity="0.28"/>
+            <Path x:Name="DeskPinHoldRing" Stroke="{DynamicResource PrimaryBrush}" StrokeThickness="3.5"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="{x:Null}"/>
+        </Canvas>
+
+        <!-- r250c：锁定态的确认条 —— 浮在按钮正上方，右边缘对齐。
+             ★ 为什么要有这一层：触屏上"长按"会和系统的右键手势打架（实测按住不解锁），
+               而单点直接解锁等于不设防。改成"点一下 → 明确问一句 → 再点才解锁"，
+               每次点击都是普通按钮，触屏上一定可用。
+             ★ 同样必须在 LockOverlay 之后，并整块进穿透白名单
+               （底板漏了的话，点它空白处会穿到桌面，看着像"确认条坏了"）。 -->
+        <Border x:Name="DeskPinConfirm" Visibility="Collapsed" Height="48"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,12,68"
+                Background="White" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="16,0">
+            <Border.Effect>
+                <DropShadowEffect ShadowDepth="2" BlurRadius="12" Opacity="0.16" Direction="270"
+                                  RenderingBias="Performance"/>
+            </Border.Effect>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="解锁并进入编辑？" FontSize="15" VerticalAlignment="Center"
+                           Foreground="{DynamicResource InkBrush}"/>
+                <Button x:Name="BtnDeskPinConfirmUnlock" Content="解锁" Tag="primary"
+                        Style="{StaticResource DeskPinConfirmButton}" Margin="14,0,0,0"
+                        VerticalAlignment="Center" Click="BtnDeskPinConfirmUnlock_Click"/>
+                <Button x:Name="BtnDeskPinConfirmCancel" Content="取消"
+                        Style="{StaticResource DeskPinConfirmButton}" Margin="8,0,0,0"
+                        VerticalAlignment="Center" Click="BtnDeskPinConfirmCancel_Click"/>
             </StackPanel>
         </Border>
         </Grid>

@@ -413,6 +413,13 @@ public partial class App : System.Windows.Application
                     // r190：教师工作台实景（只写 CB_DATA_DIR 数据副本，先看 PrepareWorkbenchShotData）
                     "deskpin" => DiagDeskPinShot(),
                     "deskpinedit" => DiagDeskPinShot(edit: true),
+                    // r250：收窄外壳的整窗样张（1366×768，不依赖实机分辨率，RTB 直接渲染）
+                    "deskpincompact" => DiagDeskPinCompactShot(),
+                    "deskpincompactlocked" => DiagDeskPinCompactShot(locked: true),
+                    // 锁定态点一下之后弹出的确认条
+                    "deskpincompactconfirm" => DiagDeskPinCompactShot(locked: true, confirm: true),
+                    "deskpinhold" => DiagDeskPinCompactShot(locked: true, hold: 0.62),
+                    "deskpinholdfull" => DiagDeskPinCompactShot(locked: true, hold: 0.97),
                     "workbench" => DiagWorkbenchView(),
                     "workbenchadmin" => DiagWorkbenchAdminView(),
                     "workbenchonlymine" => DiagWorkbenchOnlyMineView(),
@@ -3280,6 +3287,236 @@ public partial class App : System.Windows.Application
                     Store.SuppressWrites = oldSup;
                     w.Close();
                 }
+                return null;
+            });
+
+            // r250：贴桌面「收窄外壳」（顶栏 52→36 / 侧栏 104→56 图标 / 底栏→24 + 编辑按钮 / 二级条收起）
+            Check("r250 贴桌面收窄外壳：三态默认 / 各块尺寸 / 编辑态还原 / 锁定藏按钮 / 退出复原 / 列宽放宽", () =>
+            {
+                // ① 纯函数三态：没动过按机型默认（教室机开、教师机关），动过就听用户的
+                var stFresh = new ScheduleCore.Models.AppSettings();
+                if (!ClassBulletinApp.MainWindow.ShouldCollapseOnDeskPin(true, stFresh))
+                    throw new Exception("教室机没设置过时应默认收窄");
+                if (ClassBulletinApp.MainWindow.ShouldCollapseOnDeskPin(false, stFresh))
+                    throw new Exception("教师机没设置过时不该默认收窄");
+                var stOff = new ScheduleCore.Models.AppSettings
+                { DeskPinCollapseChromeSet = true, DeskPinCollapseChrome = false };
+                if (ClassBulletinApp.MainWindow.ShouldCollapseOnDeskPin(true, stOff))
+                    throw new Exception("用户明确关掉后仍按教室机默认收窄了");
+                var stOn = new ScheduleCore.Models.AppSettings
+                { DeskPinCollapseChromeSet = true, DeskPinCollapseChrome = true };
+                if (!ClassBulletinApp.MainWindow.ShouldCollapseOnDeskPin(false, stOn))
+                    throw new Exception("教师机手动勾上后没生效");
+
+                var w = new MainWindow { InitialTabIndex = 0 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+                var titleBar = w.FindName("TitleBar") as System.Windows.Controls.Border;
+                var navRail = w.FindName("NavRail") as System.Windows.Controls.Border;
+                var subNav = w.FindName("SubNavStrip") as System.Windows.FrameworkElement;
+                var statusHost = w.FindName("StatusBarHost") as System.Windows.Controls.Border;
+                // r250c：入口是一枚 48×48 圆形图标按钮（铅笔 / 锁）+ 锁定态浮出确认条
+                var actionBtn = w.FindName("BtnDeskPinAction") as System.Windows.Controls.Button;
+                var lockOverlay = w.FindName("LockOverlay") as System.Windows.FrameworkElement;
+                var btnClose = w.FindName("BtnClose") as System.Windows.FrameworkElement;
+                var dpSemester = w.FindName("DpSemester") as System.Windows.FrameworkElement;
+                var chkAutoStart = w.FindName("ChkAutoStartTitle") as System.Windows.FrameworkElement;
+                var btnMySchedule = w.FindName("BtnMySchedule") as System.Windows.FrameworkElement;
+                var cbClass = w.FindName("CbClass") as System.Windows.FrameworkElement;
+                var txtStatus = w.FindName("TxtStatus") as System.Windows.Controls.TextBlock;
+                var navToday = w.FindName("NavBtnToday") as System.Windows.Controls.Button;
+                if (titleBar == null || navRail == null || subNav == null || statusHost == null
+                    || actionBtn == null || btnClose == null
+                    || dpSemester == null || chkAutoStart == null
+                    || btnMySchedule == null || cbClass == null || txtStatus == null || navToday == null
+                    || lockOverlay == null)
+                    throw new Exception("收窄外壳要用的元素不全");
+                if (actionBtn.Visibility != System.Windows.Visibility.Collapsed)
+                    throw new Exception("浮动入口按钮默认应隐藏（只在贴桌面收窄态出现）");
+
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    var s = Store.LoadSettings();
+                    s.DeskPinCollapseChromeSet = true;
+                    s.DeskPinCollapseChrome = true;
+                    s.DeskPinLockOnEnter = false;   // 先不锁，验按钮该出现
+                    s.DeskPinPassthrough = false;
+                    Store.SaveSettings(s);
+
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    w.DiagRefreshChrome();
+                    if (!w.DiagChromeCollapsed) throw new Exception("开了收窄却没生效");
+
+                    // ② 四块尺寸逐条验
+                    if (Math.Abs(titleBar.MinHeight - 36) > 0.1)
+                        throw new Exception("顶栏没收窄到 36：" + titleBar.MinHeight);
+                    if (Math.Abs(navRail.MinWidth - 56) > 0.1)
+                        throw new Exception("侧栏没收窄到 56：" + navRail.MinWidth);
+                    if (Math.Abs(btnClose.Height - 36) > 0.1)
+                        throw new Exception("窗控件没跟着降到 36：" + btnClose.Height);
+                    if (subNav.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("二级条没收起（白占 62px）");
+                    if (Math.Abs(statusHost.Padding.Top - 3) > 0.1 || Math.Abs(txtStatus.FontSize - 12) > 0.1)
+                        throw new Exception("底栏没压到 26 的口径：" + statusHost.Padding + " / " + txtStatus.FontSize);
+
+                    // ③ 顶栏只留标题 + 班级/教师：其余藏起来，但班级下拉必须在
+                    if (dpSemester.Visibility != System.Windows.Visibility.Collapsed
+                        || chkAutoStart.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("开学日期 / 开机自启没收进，36px 顶栏放不下");
+                    if (cbClass.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("班级下拉不该被收掉");
+
+                    // ④ 侧栏只剩图标
+                    bool labelHidden = false;
+                    if (navToday.Content is System.Windows.Controls.Panel np)
+                        foreach (var c in np.Children)
+                            if (c is System.Windows.Controls.TextBlock tb0
+                                && tb0.Visibility == System.Windows.Visibility.Collapsed)
+                                labelHidden = true;
+                    if (!labelHidden) throw new Exception("侧栏导航文字没收起来，56px 装不下");
+
+                    // ⑤ r250c：入口是一枚 48×48 图标按钮 + 锁定态确认条
+                    if (actionBtn.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("收窄态没给右下角浮动入口");
+                    if ((actionBtn.Tag as string) == "locked")
+                        throw new Exception("未锁定时不该是锁定态外观");
+                    // 触屏底线：命中区 ≥ 44×44（Windows 触屏推荐值），否则手指点不准
+                    // ★ --ui-check 的窗口没 Show，UpdateLayout 不会安排渲染（ActualWidth 恒 0），
+                    //   所以 Actual 有值就用 Actual，没有就自己 Measure 一次量 DesiredSize。
+                    double bw = actionBtn.ActualWidth, bh = actionBtn.ActualHeight;
+                    if (bw <= 0 || bh <= 0)
+                    {
+                        actionBtn.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+                        bw = actionBtn.DesiredSize.Width;
+                        bh = actionBtn.DesiredSize.Height;
+                    }
+                    if (!(bw >= 44) || !(bh >= 44))
+                        throw new Exception("按钮太小，手指点不准：" + bw + "x" + bh);
+                    var m = actionBtn.Margin;
+                    if (m.Right < 8 || m.Bottom < 8)
+                        throw new Exception("按钮贴屏幕边缘太近（会被系统边缘手势吃掉）：" + m);
+                    if (w.DiagConfirmVisible)
+                        throw new Exception("确认条不该在未锁定时出现");
+
+                    // 必须画在锁定层之上，否则被锁定层一起拦掉，点都点不到
+                    if (actionBtn.Parent is System.Windows.Controls.Panel pnl
+                        && lockOverlay.Parent == pnl
+                        && pnl.Children.IndexOf(actionBtn) <= pnl.Children.IndexOf(lockOverlay))
+                        throw new Exception("浮动入口压在锁定层下面，点击会被拦掉");
+
+                    w.DiagToggleLock();
+                    if (actionBtn.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("锁定时也必须留着入口（贴桌面收不到 Ctrl+L）");
+                    if ((actionBtn.Tag as string) != "locked")
+                        throw new Exception("锁定后按钮没切到锁定态外观");
+                    if (actionBtn.IsHitTestVisible != true)
+                        throw new Exception("浮动入口不可点，等于没做");
+                    if (w.DiagConfirmVisible)
+                        throw new Exception("锁定后不该自动弹确认条，要老师点了才弹");
+
+                    // 穿透白名单：按钮 + 确认条底板 + 条上两个按钮，四个都要
+                    var needs = new System.Windows.FrameworkElement[]
+                    { actionBtn, w.FindName("DeskPinConfirm") as System.Windows.FrameworkElement,
+                      w.FindName("BtnDeskPinConfirmUnlock") as System.Windows.FrameworkElement,
+                      w.FindName("BtnDeskPinConfirmCancel") as System.Windows.FrameworkElement };
+                    foreach (var el in needs)
+                        if (el == null || svc.Interactive == null || System.Array.IndexOf(svc.Interactive, el) < 0)
+                            throw new Exception("穿透白名单缺元素：" + (el?.Name ?? "null") + "（穿透态点不到）");
+
+                    // r250f：默认是「长按进度环」，确认条默认关 —— 这里两种方式都要守：
+                    // ① 长按模式：默认不弹条（弹了才是 bug），环能转、转满才解锁
+                    if (!w.DiagHoldMode) throw new Exception("默认解锁方式应该是长按进度环");
+                    if (w.DiagConfirmVisible) throw new Exception("长按模式下不该出现确认条");
+                    w.DiagBeginHold();
+                    if (!w.DiagRingVisible) throw new Exception("按下后进度环没出来，老师看不到「要按住」");
+                    w.DiagEndHold();
+                    if (!w.DiagLocked) throw new Exception("环没转满就解锁了，等于没锁");
+                    // ② 切成确认条模式：那套交互也得能走
+                    w.DiagSetUnlockMode("confirm");
+                    w.DiagShowConfirm();
+                    if (!w.DiagConfirmVisible) throw new Exception("切成确认条模式后，点浮动按钮还是没弹条");
+                    w.DiagSetUnlockMode("hold");
+                    if (w.DiagConfirmVisible) throw new Exception("切回长按模式后确认条该收起");
+
+                    w.DiagToggleLock();
+                    if (w.DiagConfirmVisible)
+                        throw new Exception("解锁后确认条该收起");
+                    if ((actionBtn.Tag as string) == "locked")
+                        throw new Exception("解锁后按钮没回到「编辑」态");
+
+                    // ⑥ 浮起编辑 → 完整外壳回来；沉回 → 重新收窄
+                    if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
+                    if (Math.Abs(titleBar.MinHeight - 52) > 0.1)
+                        throw new Exception("编辑态顶栏没恢复 52：" + titleBar.MinHeight);
+                    if (Math.Abs(navRail.MinWidth - 104) > 0.1)
+                        throw new Exception("编辑态侧栏没恢复 104：" + navRail.MinWidth);
+                    if (subNav.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("编辑态二级条没回来，切不了子页");
+                    if (dpSemester.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("编辑态开学日期没回来");
+                    if (actionBtn.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("编辑态不该还留着浮动入口");
+                    if (!svc.LeaveEdit()) throw new Exception("沉回失败");
+                    if (Math.Abs(titleBar.MinHeight - 36) > 0.1)
+                        throw new Exception("沉回后外壳没收窄回去");
+
+                    // ⑦ 退出贴桌面 → 全部复原（含本来就 Collapsed 的「我的课表」不被弄出来）
+                    w.StopDeskPin(save: false);
+                    if (w.DiagChromeCollapsed) throw new Exception("退出后仍标记为收窄");
+                    if (Math.Abs(titleBar.MinHeight - 52) > 0.1)
+                        throw new Exception("退出后顶栏没复原：" + titleBar.MinHeight);
+                    if (Math.Abs(navRail.MinWidth - 104) > 0.1)
+                        throw new Exception("退出后侧栏没复原：" + navRail.MinWidth);
+                    if (subNav.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("退出后二级条没复原");
+                    if (dpSemester.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("退出后开学日期没复原");
+                    if (btnMySchedule.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("退出后「我的课表」被弄出来了（本来该是 Collapsed）");
+                    if (Math.Abs(txtStatus.FontSize - 14) > 0.1)
+                        throw new Exception("退出后底栏字号没复原：" + txtStatus.FontSize);
+                    if (Math.Abs(btnClose.Height - 52) > 0.1)
+                        throw new Exception("退出后窗控件高度没复原：" + btnClose.Height);
+                    if (actionBtn.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("退出后浮动入口应隐藏");
+                }
+                finally
+                {
+                    try { w.StopDeskPin(save: false); } catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    w.Close();
+                }
+
+                // ⑧ 列宽放宽：锁定成像素的列在收窄时按比例铺满，退出恢复像素，存档不被写坏
+                var wb = new WorkbenchView();
+                wb.Render(new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = WorkspaceModuleKeys.Normalize(null, null)
+                });
+                wb.DiagSetColumnBase(2, 320);
+                if (!wb.DiagColumnWidths.Split(',')[2].StartsWith("p", StringComparison.Ordinal))
+                    throw new Exception("先锁定第 3 列失败：" + wb.DiagColumnWidths);
+                if (wb.DiagSplitterEnabled(1) || wb.DiagSplitterEnabled(2))
+                    throw new Exception("锁定后牵涉该列的拖动条该置灰：" + wb.DiagColumnWidths);
+                wb.SetRelaxBases(true);
+                if (System.Array.Exists(wb.DiagColumnWidths.Split(','),
+                        x => x.StartsWith("p", StringComparison.Ordinal)))
+                    throw new Exception("收窄放宽后不该留像素列（否则右边一条空白）：" + wb.DiagColumnWidths);
+                if (wb.DiagBases.Split(',')[2] != "320")
+                    throw new Exception("放宽把存档里的锁定宽度写坏了：" + wb.DiagBases);
+                if (!wb.DiagSplitterEnabled(1))
+                    throw new Exception("放宽后锁定不生效，拖动条应恢复可用");
+                wb.SetRelaxBases(false);
+                if (wb.DiagColumnWidths.Split(',')[2] != "p320")
+                    throw new Exception("退出收窄后没恢复锁定宽度：" + wb.DiagColumnWidths);
+                if (wb.DiagSplitterEnabled(1))
+                    throw new Exception("恢复锁定后拖动条该重新置灰");
                 return null;
             });
 
@@ -11595,6 +11832,236 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // 诊断：--deskpin-clicktest 贴桌面「穿透 + 锁定」态下，右下角那枚浮动按钮和确认条能不能点。
+        // ★ 为什么必须单独做：ui-check 里只查「在不在白名单数组里 / IsHitTestVisible」，那都是自称。
+        //   真机点不动时，只有两件事能定责 ——
+        //   ① 系统问 WM_NCHITTEST 时窗口答的是什么（答 HTTRANSPARENT = 点击落到底层去了）；
+        //   ② 真鼠标按下去，WPF 有没有把 Click 派发出来。
+        // ★ r250c 起锁定态不直接解锁：点按钮只弹确认条，点条上的「解锁」才生效。
+        if (e.Args.Length >= 1 && string.Equals(e.Args[0], "--deskpin-clicktest", StringComparison.OrdinalIgnoreCase))
+        {
+            string dlog = e.Args.Length >= 2 ? e.Args[1]
+                : Path.Combine(Path.GetTempPath(), "ClassBulletinApp.deskpinclick.log");
+            var sb = new System.Text.StringBuilder();
+            int pass = 0, fail = 0;
+            void Flush() { try { File.WriteAllText(dlog, sb.ToString()); } catch { } }
+            void Check(string name, bool ok, string detail = "")
+            {
+                sb.AppendLine((ok ? "PASS " : "FAIL ") + name
+                              + (string.IsNullOrEmpty(detail) ? "" : "  " + detail));
+                if (ok) pass++; else fail++;
+                Flush();
+            }
+
+            sb.AppendLine("START " + DateTime.Now.ToString("HH:mm:ss"));
+            Flush();
+
+            MainWindow? w = null;
+            bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+            try
+            {
+                Store.EnablePersistence = true;
+                Store.SuppressWrites = false;
+                var s = Store.LoadSettings();
+                s.DeskPinCollapseChromeSet = true;
+                s.DeskPinCollapseChrome = true;
+                s.DeskPinPassthrough = true;     // ★ 真机展示态：整窗穿透，只留白名单可点
+                s.DeskPinLockOnEnter = false;
+                Store.SaveSettings(s);
+
+                w = new MainWindow { InitialTabIndex = 9 };
+                w.Show();
+                PumpMs(1200);
+                w.UpdateLayout();
+
+                var svc = w.DiagDeskPin!;
+                var btn = w.FindName("BtnDeskPinAction") as System.Windows.Controls.Button;
+                var bar = w.FindName("DeskPinConfirm") as System.Windows.FrameworkElement;
+                var okBtn = w.FindName("BtnDeskPinConfirmUnlock") as System.Windows.Controls.Button;
+                var cancelBtn = w.FindName("BtnDeskPinConfirmCancel") as System.Windows.Controls.Button;
+                Check("浮动按钮与确认条都在", btn != null && bar != null && okBtn != null && cancelBtn != null);
+                if (btn == null || bar == null || okBtn == null || cancelBtn == null)
+                    throw new Exception("元素不全");
+
+                if (!w.StartDeskPin()) Check("能进贴桌面", false, svc.DiagLastError);
+                PumpMs(700);
+                w.DiagToggleLock();
+                PumpMs(400);
+                w.UpdateLayout();
+
+                // ---- 形态与可点性 ----
+                Check("收窄态已生效", w.DiagChromeCollapsed);
+                Check("锁定态仍保留入口（贴桌面收不到 Ctrl+L，没它老师就被锁死）",
+                      btn.Visibility == System.Windows.Visibility.Visible, btn.Visibility.ToString());
+                Check("锁定态外观已切换", (btn.Tag as string) == "locked", "tag=" + (btn.Tag as string ?? "null"));
+                Check("命中区 ≥ 44×44（触屏底线）",
+                      btn.ActualWidth >= 44 && btn.ActualHeight >= 44,
+                      $"{btn.ActualWidth:0.#}x{btn.ActualHeight:0.#}");
+                var mg = btn.Margin;
+                Check("离屏幕边缘 ≥ 8（避开边缘手势区）", mg.Right >= 8 && mg.Bottom >= 8,
+                      $"margin={mg.Right},{mg.Bottom}");
+                Check("锁定时确认条默认不显示", !w.DiagConfirmVisible);
+                Check("四个元素都进了穿透白名单",
+                      svc.Interactive != null
+                      && System.Array.IndexOf(svc.Interactive, btn) >= 0
+                      && System.Array.IndexOf(svc.Interactive, bar) >= 0
+                      && System.Array.IndexOf(svc.Interactive, okBtn) >= 0
+                      && System.Array.IndexOf(svc.Interactive, cancelBtn) >= 0);
+
+                var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(w);
+                var rel = btn.TransformToVisual(w)
+                          .Transform(new System.Windows.Point(btn.ActualWidth / 2, btn.ActualHeight / 2));
+                var screen = w.PointToScreen(rel);
+                var origin = w.PointToScreen(new System.Windows.Point(0, 0));
+                sb.AppendLine($"INFO 窗口 {w.Width:0.#}x{w.Height:0.#} 客户区原点(屏幕)={origin.X:0.#},{origin.Y:0.#} dpi={dpi.DpiScaleX:0.##}");
+                sb.AppendLine($"INFO 按钮中心 rel=({rel.X:0.#},{rel.Y:0.#}) screen=({screen.X:0.#},{screen.Y:0.#}) 尺寸={btn.ActualWidth:0.#}x{btn.ActualHeight:0.#}");
+                Flush();
+
+                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                long Lp(double x, double y) => ((long)(int)Math.Round(y) << 16) | (uint)(int)Math.Round(x);
+                int NcHit(System.Windows.FrameworkElement el)
+                {
+                    var c = el.TransformToVisual(w)
+                             .Transform(new System.Windows.Point(el.ActualWidth / 2, el.ActualHeight / 2));
+                    var sc = w.PointToScreen(c);
+                    return SendMessage(hwnd, WM_NCHITTEST_, IntPtr.Zero, new IntPtr(Lp(sc.X, sc.Y))).ToInt32();
+                }
+
+                var hitEl = w.InputHitTest(rel) as System.Windows.DependencyObject;
+                Check("WPF 命中测试落在浮动按钮上",
+                      hitEl != null && (ReferenceEquals(hitEl, btn) || btn.IsAncestorOf(hitEl)),
+                      hitEl == null ? "null" : hitEl.GetType().Name);
+                Check("按钮那一格：窗口回答 HTCLIENT（归自己）", NcHit(btn) == 1, "nchittest=" + NcHit(btn));
+                var mid = w.PointToScreen(new System.Windows.Point(w.ActualWidth / 2, w.ActualHeight / 2));
+                Check("窗口中央：窗口回答 HTTRANSPARENT（照旧穿透）",
+                      SendMessage(hwnd, WM_NCHITTEST_, IntPtr.Zero, new IntPtr(Lp(mid.X, mid.Y))).ToInt32() == -1);
+                // ★ 光问自己「答了 HTTRANSPARENT」不算数，要问系统：这一点到底算谁的窗口。
+                //   以前整窗挂 WS_EX_TRANSPARENT，鼠标和触摸是两套判定，才会出现
+                //   「鼠标点得到、手指点不动」。现在改成只靠钩子，这里必须真的是别人。
+                int midPx = (int)Math.Round(mid.X), midPy = (int)Math.Round(mid.Y);
+                var underMid = WindowFromPoint(new DPOINT { X = midPx, Y = midPy });
+                Check("窗口中央真的穿透给别人（不是我们）", underMid != hwnd, DescribeHwnd(underMid));
+                Check("整窗 WS_EX_TRANSPARENT 已撤掉（撤了手指的按下才进得来）",
+                      (svc.DiagExStyle & 0x20) == 0, "ex=0x" + svc.DiagExStyle.ToString("X"));
+
+                // ---- 默认是「长按进度环」：环要能转、转满才解锁 ----
+                Check("默认解锁方式是长按进度环", w.DiagHoldMode, "hold=" + w.DiagHoldMode);
+                Check("未按下时进度环不显示", !w.DiagRingVisible);
+                w.DiagBeginHold();
+                PumpMs(450);
+                w.UpdateLayout();
+                Check("按下后进度环出现", w.DiagRingVisible);
+                Check("进度按时长在涨（约 0.4）", w.DiagRingFraction > 0.2 && w.DiagRingFraction < 0.8,
+                      w.DiagRingFraction.ToString("0.##"));
+                Check("没转满之前不解锁（学生按住一会儿也没用）", w.DiagLocked);
+                PumpMs(900);
+                Check("转满 1.1 秒自动解锁", !w.DiagLocked, "locked=" + w.DiagLocked);
+                Check("转满后直接浮起编辑", svc.IsEditing, "editing=" + svc.IsEditing);
+                Check("解锁后进度环收起", !w.DiagRingVisible);
+                if (svc.IsEditing) { svc.LeaveEdit(); PumpMs(800); }
+                w.UpdateLayout();
+                w.DiagToggleLock();
+                PumpMs(400);
+                // 轻点：环涨一点就退回，不解锁
+                w.DiagBeginHold();
+                PumpMs(300);
+                w.DiagEndHold();
+                PumpMs(400);
+                Check("轻点（没按满）不解锁", w.DiagLocked);
+                Check("轻点后进度环退回并收起", !w.DiagRingVisible);
+
+                // ---- 切成「确认条」方式，同一套交互也要能走 ----
+                w.DiagSetUnlockMode("confirm");
+                PumpMs(200);
+                Check("切成确认条后不再是长按模式", !w.DiagHoldMode);
+                w.DiagShowConfirm();
+                PumpMs(300);
+                w.UpdateLayout();
+                Check("点浮动按钮弹出确认条", w.DiagConfirmVisible);
+                Check("弹条不等于解锁（学生乱点一下打不开）", w.DiagLocked, "locked=" + w.DiagLocked);
+                Check("确认条弹出后仍在渲染（有尺寸）",
+                      bar.ActualHeight >= 44 && bar.ActualWidth >= 120,
+                      $"{bar.ActualWidth:0.#}x{bar.ActualHeight:0.#}");
+                Check("确认条那一格归自己", NcHit(bar) == 1, "nchittest=" + NcHit(bar));
+                Check("「解锁」那一格归自己", NcHit(okBtn) == 1, "nchittest=" + NcHit(okBtn));
+                Check("「取消」那一格归自己", NcHit(cancelBtn) == 1, "nchittest=" + NcHit(cancelBtn));
+                Check("「解锁」「取消」命中区 ≥ 44 高",
+                      okBtn.ActualHeight >= 44 && cancelBtn.ActualHeight >= 44
+                      && okBtn.ActualWidth >= 72 && cancelBtn.ActualWidth >= 72,
+                      $"解锁 {okBtn.ActualWidth:0.#}x{okBtn.ActualHeight:0.#} / 取消 {cancelBtn.ActualWidth:0.#}x{cancelBtn.ActualHeight:0.#}");
+
+                cancelBtn.RaiseEvent(new System.Windows.RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent, cancelBtn));
+                PumpMs(250);
+                Check("点「取消」收起确认条", !w.DiagConfirmVisible);
+                Check("点「取消」不改变锁定状态", w.DiagLocked);
+
+                // ---- 点「解锁」：解锁 + 直接浮起编辑 ----
+                w.DiagShowConfirm();
+                PumpMs(250);
+                okBtn.RaiseEvent(new System.Windows.RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent, okBtn));
+                PumpMs(600);
+                Check("点「解锁」后已解锁", !w.DiagLocked, "locked=" + w.DiagLocked);
+                Check("点「解锁」后直接浮起编辑（不用点第二下）", svc.IsEditing, "editing=" + svc.IsEditing);
+                Check("解锁后确认条收起", !w.DiagConfirmVisible);
+                Check("编辑态外壳已恢复、按钮该收起",
+                      btn.Visibility == System.Windows.Visibility.Collapsed, btn.Visibility.ToString());
+
+                // ---- 沉回后：未锁定 → 点一下就进编辑 ----
+                svc.LeaveEdit();
+                PumpMs(800);
+                w.UpdateLayout();
+                Check("沉回后外壳重新收窄", w.DiagChromeCollapsed);
+                Check("沉回后按钮回到铅笔态", (btn.Tag as string) != "locked");
+                Check("沉回后按钮重新显示", btn.Visibility == System.Windows.Visibility.Visible,
+                      btn.Visibility.ToString());
+                btn.RaiseEvent(new System.Windows.RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent, btn));
+                PumpMs(700);
+                Check("未锁定时点一下就进编辑", svc.IsEditing, "editing=" + svc.IsEditing);
+                svc.LeaveEdit();
+                PumpMs(400);
+                w.DiagSetUnlockMode("hold");   // 还原默认，后面截图/其它断言都按长按走
+                PumpMs(150);
+
+                // ---- 手指触摸：只能靠真人点一下（合成触摸注入在本机试不通）----
+                // 试过 InitializeTouchInjection + InjectTouchInput：DOWN 帧就报 err=87，
+                // 结构体尺寸(104/152) 与屏幕/触点数(2160x1440 / 10) 都核过，仍不合规，
+                // 不再继续在这上面耗时间。真正的守则是下面三条（都可以自动验）：
+                //   ① 触摸中继的窗口消息钩子挂上了（挂不上 = 触摸永远进不来）
+                //   ② 窗口已注册触摸（RegisterTouchWindow）
+                //   ③ 白名单四个元素的 WM_NCHITTEST = HTCLIENT（系统据此决定触摸算谁的）
+                // 手指到底通不通，看 %TEMP%\ClassBulletinApp.touch.log 有没有 WM_TOUCH 记录。
+                w.UpdateLayout();
+                var rel2 = btn.TransformToVisual(w)
+                              .Transform(new System.Windows.Point(btn.ActualWidth / 2, btn.ActualHeight / 2));
+                var screen2 = w.PointToScreen(rel2);
+                int cx = (int)Math.Round(screen2.X), cy = (int)Math.Round(screen2.Y);
+                Check("触摸中继的窗口消息钩子已经挂上（挂不上手指就永远进不来）",
+                      DeskPinTouchRelay.DiagHooked, "hooked=" + DeskPinTouchRelay.DiagHooked
+                      + (DeskPinTouchRelay.DiagLastError.Length > 0 ? " err=" + DeskPinTouchRelay.DiagLastError : ""));
+                Check("窗口已注册触摸输入", DeskPinTouchRelay.DiagRegistered);
+                sb.AppendLine($"INFO 按钮屏幕坐标=({cx},{cy}) 该点所属窗口={DescribeHwnd(WindowFromPoint(new DPOINT { X = cx, Y = cy }))}");
+                sb.AppendLine("INFO 手指点击：请手工点一下右下角按钮；触摸日志在 %TEMP%\\ClassBulletinApp.touch.log");
+                Flush();
+                svc.Exit();
+            }
+            catch (Exception ex) { Check("诊断自身异常", false, ex.GetType().Name + ": " + ex.Message); }
+            finally
+            {
+                try { w?.Close(); } catch { }
+                Store.EnablePersistence = oldP;
+                Store.SuppressWrites = oldSup;
+            }
+
+            sb.AppendLine($"RESULT {(fail == 0 ? "PASS" : "FAIL")}  {pass}/{pass + fail}");
+            Flush();
+            Shutdown(fail == 0 ? 0 : 1);
+            return;
+        }
+
+
         // 诊断：--doodle-check 涂鸦板的配置持久化 / 主题回落 / 尺寸夹取 / 笔迹 ISF 往返
         if (e.Args.Length >= 1 && string.Equals(e.Args[0], "--doodle-check", StringComparison.OrdinalIgnoreCase))
         {
@@ -13022,10 +13489,14 @@ public partial class App : System.Windows.Application
     /// </summary>
     /// <summary>诊断：提醒小窗（按当前存档的位置与大小显示，便于核对缩放效果）。</summary>
     // ===== 真实输入探针用（--doodle-dragtest）=====
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref DPOINT pt);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref DPOINT pt);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int dx, int dy, uint data, IntPtr extra);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private const uint WM_NCHITTEST_ = 0x0084;
+    private const uint WM_LBUTTONDOWN_ = 0x0201;
+    private const uint WM_LBUTTONUP_ = 0x0202;
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(DPOINT pt);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder buf, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder buf, int max);
@@ -14088,6 +14559,11 @@ public partial class App : System.Windows.Application
     {
         PrepareWorkbenchShotData();
         var w = new MainWindow { InitialTabIndex = 9 };
+        // ★ r250：截图机屏幕只有 1080 宽，而窗口 MinWidth=1180 —— 贴桌面铺满工作区时会被裁到屏幕外，
+        //   拍出来右边和底栏缺一块。诊断态把最小尺寸放开，让窗口按工作区原样铺满；
+        //   真实教室机/教师机宽度都 ≥1366，走不到这条分支。
+        w.MinWidth = 900;
+        w.MinHeight = 560;
         // ★ r249b：必须在 Show() 之后进贴桌面 —— 截图入口会在 Show 前把 Left/Top 设成 40,40，
         //   且 WPF 在 Show() 时重设扩展样式。提前 Enter 会被冲掉，拍到普通窗口。
         w.Loaded += (_, _) =>
@@ -14096,6 +14572,49 @@ public partial class App : System.Windows.Application
             {
                 w.StartDeskPin();
                 if (edit) w.DiagDeskPin?.EnterEdit();   // r249c：拍「编辑中」角标浮起的形态
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
+    }
+
+    /// <summary>
+    /// r250：贴桌面「收窄外壳」的整窗样张。
+    /// <para>★ 不真进贴桌面：Enter 会把窗口拉成工作区尺寸（截图机只有 1080 宽，右边会被裁掉），
+    /// 这里直接把窗口摆成 1366×768（教室机常见分辨率）再单独应用收窄态，
+    /// RenderTargetBitmap 按窗口自身尺寸渲染，不受屏幕大小限制。</para>
+    /// </summary>
+    private static Window DiagDeskPinCompactShot(bool locked = false, bool confirm = false, double hold = 0)
+    {
+        PrepareWorkbenchShotData();
+        // 默认按教室机常见的 1366×768 出图；要看细节可以用 CB_SHOT_SIZE=1920x1080 放大
+        double shotW = 1366, shotH = 768;
+        var sizeEnv = Environment.GetEnvironmentVariable("CB_SHOT_SIZE") ?? "";
+        if (sizeEnv.Length > 2)
+        {
+            var seg = sizeEnv.Split('x', 'X');
+            if (seg.Length == 2 && double.TryParse(seg[0], out double sw) && double.TryParse(seg[1], out double sh)
+                && sw > 400 && sh > 300)
+            {
+                shotW = sw;
+                shotH = sh;
+            }
+        }
+        var w = new MainWindow { InitialTabIndex = 9, Width = shotW, Height = shotH };
+        w.MinWidth = 900;
+        w.MinHeight = 560;
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.Width = shotW;
+                w.Height = shotH;
+                w.DiagForceCompact();
+                if (locked) w.DiagToggleLock();   // 拍「锁定时右下角解锁按钮」
+                w.UpdateLayout();
+                if (confirm) w.DiagShowConfirm();
+                if (hold > 0) w.DiagSetHoldRing(hold);   // 拍「长按进度环转到一半」
                 DiagOpaqueBacking(w);
             }
             catch { }

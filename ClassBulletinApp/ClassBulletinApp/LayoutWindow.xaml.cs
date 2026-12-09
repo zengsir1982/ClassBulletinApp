@@ -69,7 +69,14 @@ public partial class LayoutWindow : Window
             ? ((int)Math.Round(_s.DeskPinIconReserveDip)).ToString() : "0";
         ChkDeskPinPassthrough.IsChecked = _s.DeskPinPassthrough;
         ChkDeskPinLock.IsChecked = _s.DeskPinLockOnEnter;
+        // 解锁方式二选一：老配置没有这个键（空 / 脏值）一律按「长按进度环」
+        bool hold = !string.Equals(_s.DeskPinUnlockMode, "confirm", StringComparison.OrdinalIgnoreCase);
+        RbDeskPinUnlockHold.IsChecked = hold;
+        RbDeskPinUnlockConfirm.IsChecked = !hold;
         ChkDeskPinRestore.IsChecked = _s.DeskPinRestoreOnShowDesktop;
+        // r250：三态显示 —— 用户没动过就按机型默认（教室机开、其他机关），勾上就是勾上的样子
+        ChkDeskPinCollapse.IsChecked =
+            MainWindow.ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, _s);
         RbDeskAboveIcons.IsChecked = !string.Equals(_s.DeskPinLayer, "belowIcons", StringComparison.OrdinalIgnoreCase);
 
         var sl = _s.ScheduleLayout;
@@ -158,7 +165,11 @@ public partial class LayoutWindow : Window
         _s.DeskPinIconReserveDip = Math.Clamp(reserve, 0, 640);
         _s.DeskPinPassthrough = ChkDeskPinPassthrough.IsChecked == true;
         _s.DeskPinLockOnEnter = ChkDeskPinLock.IsChecked == true;
+        _s.DeskPinUnlockMode = RbDeskPinUnlockConfirm.IsChecked == true ? "confirm" : "hold";
         _s.DeskPinRestoreOnShowDesktop = ChkDeskPinRestore.IsChecked == true;
+        // r250：界面上勾了/取消了就算"用户动过"，此后不再按机型默认走
+        _s.DeskPinCollapseChrome = ChkDeskPinCollapse.IsChecked == true;
+        _s.DeskPinCollapseChromeSet = true;
         // 本版只有 aboveIcons；belowIcons 的 RadioButton 是禁用的，不能被存档里的脏值带过去
         _s.DeskPinLayer = "aboveIcons";
 

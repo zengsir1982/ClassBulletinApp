@@ -43,6 +43,18 @@ public partial class MainWindow : Window
     private bool _lockSuspendedByEdit;
     // r249：贴桌面（置底常驻）。★ 只在 OnSourceInitialized 之后 Enter —— 那时句柄才存在。
     private DeskPinService? _deskPin;
+    // r250：贴桌面「收窄外壳」（顶栏 52→36 / 侧栏 104→56 图标化 / 底栏→24 / 二级条收起）。
+    // ★ 必须逐条记住被藏控件的原始可见性再还原：有的控件本来就是 Collapsed
+    //   （如「我的课表」只在教师模式出现），一律写回 Visible 会把它们弄出来。
+    private bool _chromeCollapsed;
+    private double _chromePreTitleMinH = 52;
+    private double _chromePreNavMinW = 104;
+    private Thickness _chromePreStatusPad = new Thickness(16, 8, 16, 8);
+    private double _chromePreStatusFont = 14;
+    private TextWrapping _chromePreStatusWrap = TextWrapping.Wrap;
+    private readonly Dictionary<FrameworkElement, Visibility> _chromeHides = new();
+    private static readonly string[] NavButtonNames =
+        { "NavBtnToday", "NavBtnWeek", "NavBtnContent", "NavBtnMessage", "NavBtnSetting" };
     private bool _exiting;
 
     /// <summary>P1 新导航：诊断 / 托盘是否显式指定过起始页。没指定才默认落到「今日」。</summary>
@@ -112,10 +124,39 @@ public partial class MainWindow : Window
         FitToWorkArea();
 
         _deskPin = new DeskPinService(this);
+        // r250：穿透态下只放行细条上那两个按钮，其余区域照旧穿透到桌面。
+        // ★ 四个都要在：浮动按钮 + 确认条底板 + 条上两个按钮。
+        //   底板漏了的话，点确认条空白处会穿到桌面，看着像「确认条坏了」。
+        _deskPin.Interactive = new FrameworkElement[]
+            { BtnDeskPinAction, DeskPinConfirm, BtnDeskPinConfirmUnlock, BtnDeskPinConfirmCancel };
+
+        // 触摸中继：贴桌面穿透态下，手指点白名单按钮由窗口消息层直接派发 Click。
+        // ★ 为什么必须自己来：穿透窗口（WS_EX_TRANSPARENT + NOACTIVATE）上 WPF 的
+        //   「触摸→鼠标」转换不成立 —— 鼠标能点、手指点不动。详见 DeskPinTouchRelay 注释。
+        //   只在「穿透开 且 非编辑态」接管，否则会和 WPF 自己重复触发。
+        // 日志范围比接管范围宽：贴桌面态就把指针/触摸消息全记下来，
+        // 这样「只来了悬停没来按下」也能从日志里看出来，不会被误读成「什么都没发生」。
+        DeskPinTouchRelay.Attach(this, TouchRelayGate, () => _deskPin.Interactive,
+                                 () => _deskPin.IsActive);
+
+        // 长按解锁：手指走中继的按下/松手，鼠标走 WPF 的按下/松手 —— 两条都接上，
+        // 否则「手指能长按、鼠标不能」会变成新的不一致。
+        DeskPinTouchRelay.PressStarted += el =>
+        {
+            if (ReferenceEquals(el, BtnDeskPinAction)) BeginHoldRing();
+        };
+        DeskPinTouchRelay.PressEnded += el =>
+        {
+            if (ReferenceEquals(el, BtnDeskPinAction)) EndHoldRing();
+        };
+        BtnDeskPinAction.PreviewMouseLeftButtonDown += (_, _) => BeginHoldRing();
+        BtnDeskPinAction.PreviewMouseLeftButtonUp += (_, _) => EndHoldRing();
+        BtnDeskPinAction.MouseLeave += (_, _) => EndHoldRing();
         _deskPin.StateChanged += (_, active) =>
         {
             if (active) ApplyWindowRegion(0);     // 贴桌面时收掉圆角，别看成一张浮窗
             else ApplyShellStyle();               // 退出后按用户原设置画回来
+            RefreshDeskPinChrome();               // r250：进出贴桌面都要重算是否折叠外壳
         };
         // r249c：编辑态进出 → 挂起 / 恢复锁定。★ _locked 不动，只是临时放行鼠标和点击。
         _deskPin.EditStateChanged += (_, editing) =>
@@ -139,6 +180,8 @@ public partial class MainWindow : Window
                 }
                 EditBadge.Opacity = 0;
             }
+            // r250：编辑态必须把完整外壳还回来 —— 老师浮起来就是为了切页、改设置、改通知
+            RefreshDeskPinChrome();
         };
         // 编辑态里的任何操作都把「30 秒自动沉回」重新计时
         PreviewMouseDown += (_, _) => _deskPin?.NoteEditActivity();
@@ -852,6 +895,21 @@ public partial class MainWindow : Window
 
     // r249 贴桌面诊断钩子（同程序集可见，不进正式界面）
     internal DeskPinService? DiagDeskPin => _deskPin;
+
+    // r250 折叠外壳诊断钩子
+    internal bool DiagChromeCollapsed => _chromeCollapsed;
+    internal bool DiagLocked => _locked;
+    internal void DiagToggleLock() => ToggleLock();
+    internal void DiagRefreshChrome() => RefreshDeskPinChrome();
+
+    /// <summary>r250：截图用 —— 不进贴桌面，直接按收窄口径摆一次（见 App.DiagDeskPinCompactShot）。</summary>
+    internal void DiagForceCompact()
+    {
+        ApplyCompactChrome(true);
+        _chromeCollapsed = true;
+        UpdateDeskPinActionButton();
+        WorkbenchRoot?.SetRelaxBases(true);
+    }
     internal bool DiagTrayHasDeskPinExit
     {
         get
@@ -1223,6 +1281,403 @@ public partial class MainWindow : Window
         var s = Store.LoadSettings();
         if (s.DeskPinEnabled && _deskPin?.IsActive != true) StartDeskPin();
         else if (!s.DeskPinEnabled && _deskPin?.IsActive == true) StopDeskPin(save: false);
+        // r250：折叠外壳的勾选也是在这里生效（贴桌面开着时改勾选要立刻反映到界面上）
+        RefreshDeskPinChrome();
+    }
+
+    /// <summary>
+    /// r250：贴桌面是否该收起外壳（纯函数，诊断直接验）。
+    /// <para>★ 三态而不是一个 bool：<see cref="ScheduleCore.Models.AppSettings.DeskPinCollapseChromeSet"/>
+    /// 为 false 表示"用户没动过"，此时按机型默认 —— 教室机开、其他机关。
+    /// 教室机显示的是班级工作台（侧栏对它没用），教师机的侧栏是主要入口，两者不该同一个默认。</para>
+    /// </summary>
+    internal static bool ShouldCollapseOnDeskPin(bool isClassroomMachine, ScheduleCore.Models.AppSettings st)
+        => st.DeskPinCollapseChromeSet ? st.DeskPinCollapseChrome : isClassroomMachine;
+
+    /// <summary>
+    /// r250：按当前状态重算「收窄外壳」。三处调用：进出贴桌面、进出编辑态、设置窗保存。
+    /// <para>收窄态 = 贴桌面 且 不在编辑态 且 设置允许。编辑态一定恢复完整外壳，
+    /// 否则老师浮起来却点不到导航、改不了设置 —— 等于白浮。</para>
+    /// </summary>
+    internal void RefreshDeskPinChrome()
+    {
+        try
+        {
+            if (TitleBar == null || NavRail == null || SubNavStrip == null || StatusBarHost == null) return;
+
+            bool want = _deskPin?.IsActive == true
+                        && _deskPin.IsEditing == false
+                        && ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, Store.LoadSettings());
+
+            if (want != _chromeCollapsed)
+            {
+                ApplyCompactChrome(want);
+                _chromeCollapsed = want;
+                // ★ 列宽：Pixel 锁定的列只会"太窄时降级"，不会"变宽时铺满"，
+                //   侧栏窄掉 48px 若不放开就留一条空白。这里临时按比例，退出即恢复。
+                WorkbenchRoot?.SetRelaxBases(want);
+            }
+            UpdateDeskPinActionButton();
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// r250：收窄 / 还原外壳。
+    /// <para>收窄口径（用户 2026-12-09 拍板）：顶栏 52→36（只留标题 + 班级/教师 + 窗控）、
+    /// 侧栏 104→56（只剩图标）、底栏 16~36→24（右侧留编辑按钮）、二级条整条收起。</para>
+    /// <para>★ 顶栏里「我的课表 / 我的班级 / 开学日期 / 开机自启 / 当前模式」在收窄态一律藏起来 ——
+    /// 它们回到完整外壳（退出贴桌面或浮起编辑）就能用，不需要搬去设置页另做一份。</para>
+    /// <para>★ 每个被藏控件的原始可见性都记在 <see cref="_chromeHides"/> 里逐条还原：
+    /// 有的控件本来就是 Collapsed（如「我的课表」只在教师模式出现），一律写回 Visible 会把它们弄出来。</para>
+    /// </summary>
+    private void ApplyCompactChrome(bool on)
+    {
+        if (on)
+        {
+            _chromePreTitleMinH = TitleBar.MinHeight;
+            _chromePreNavMinW = NavRail.MinWidth;
+            _chromePreStatusPad = StatusBarHost.Padding;
+            _chromePreStatusFont = TxtStatus.FontSize;
+            _chromePreStatusWrap = TxtStatus.TextWrapping;
+
+            // 顶栏：收窄 + 只留必需的几件
+            TitleBar.MinHeight = 36;
+            BtnMinimize.Height = 36;
+            BtnMaximize.Height = 36;
+            BtnClose.Height = 36;
+            HideForCompact(BtnMySchedule);
+            HideForCompact(BtnShowClassCombo);
+            HideForCompact(TxtCurrentMode);
+            HideForCompact(LblSemester);
+            HideForCompact(DpSemester);
+            HideForCompact(ChkAutoStartTitle);
+
+            // 侧栏：图标化
+            NavRail.MinWidth = 56;
+            if (NavItemsHost != null) NavItemsHost.Margin = new Thickness(8, 10, 8, 8);
+            if (NavFooterHost != null) NavFooterHost.Visibility = Visibility.Collapsed;
+            SetNavLabels(false);
+
+            // 二级条：整条收起（工作台页它只有一句提示，却占 62px）
+            SubNavStrip.Visibility = Visibility.Collapsed;
+
+            // 底栏：压到 26（按钮 20 + 上下各 3 的呼吸，贴着边太局促）
+            // ★ 右边留 152：右下角那枚浮动按钮是 48 高、离边 12，会压住底栏右端，
+            //   状态文字不避开就会被它盖住半句。
+            StatusBarHost.Padding = new Thickness(10, 3, 152, 3);
+            TxtStatus.FontSize = 12;
+            TxtStatus.TextWrapping = TextWrapping.NoWrap;
+        }
+        else
+        {
+            TitleBar.MinHeight = _chromePreTitleMinH;
+            BtnMinimize.ClearValue(FrameworkElement.HeightProperty);
+            BtnMaximize.ClearValue(FrameworkElement.HeightProperty);
+            BtnClose.ClearValue(FrameworkElement.HeightProperty);
+            foreach (var kv in _chromeHides) kv.Key.Visibility = kv.Value;
+            _chromeHides.Clear();
+
+            NavRail.MinWidth = _chromePreNavMinW;
+            if (NavItemsHost != null) NavItemsHost.Margin = new Thickness(12, 14, 12, 8);
+            if (NavFooterHost != null) NavFooterHost.Visibility = Visibility.Visible;
+            SetNavLabels(true);
+
+            SubNavStrip.Visibility = Visibility.Visible;
+
+            StatusBarHost.Padding = _chromePreStatusPad;
+            TxtStatus.FontSize = _chromePreStatusFont;
+            TxtStatus.TextWrapping = _chromePreStatusWrap;
+        }
+    }
+
+    /// <summary>r250：藏起顶栏某件控件，同时把它原来的可见性记下来（还原时逐条还回去）。</summary>
+    private void HideForCompact(FrameworkElement? el)
+    {
+        if (el == null) return;
+        if (!_chromeHides.ContainsKey(el)) _chromeHides[el] = el.Visibility;
+        el.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>r250：一级导航的文字标签。只剩图标时把按钮内边距收掉并居中，否则图标会被文字宽度带偏。</summary>
+    private void SetNavLabels(bool visible)
+    {
+        foreach (var name in NavButtonNames)
+        {
+            if (FindName(name) is not System.Windows.Controls.Button b) continue;
+            if (b.Content is System.Windows.Controls.Panel panel)
+                foreach (var child in panel.Children)
+                    if (child is System.Windows.Controls.TextBlock tb)
+                        tb.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (visible)
+            {
+                b.ClearValue(System.Windows.Controls.Control.PaddingProperty);
+                b.ClearValue(System.Windows.Controls.Control.HorizontalContentAlignmentProperty);
+            }
+            else
+            {
+                b.Padding = new Thickness(0);
+                b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Center;
+            }
+        }
+    }
+
+    // ---------- r250c：贴桌面态右下角那枚浮动按钮 ----------
+
+    private DispatcherTimer? _confirmTimer;
+
+    private const string IconPencil = "M2.2 9.8 L2.2 8.2 L8 2.4 L9.6 4 L3.8 9.8 Z M7.2 3.2 L8.8 4.8";
+    /// <summary>开着的挂锁：右边那条锁梁停在锁体上方 —— "能解开"的语义，别用闭合的锁（那像状态灯）。</summary>
+    private const string IconLockOpen = "M3 6.4 H9.6 V10.6 H3 Z M4.6 6.4 V4.4 A1.9 1.9 0 0 1 8.4 4.4 V5.2";
+
+    /// <summary>
+    /// r250c：右下角浮动按钮 —— 未锁定 = 铅笔，锁定 = 开着的挂锁。
+    /// <para>★ 为什么锁定态不直接解锁：触屏上「长按」会把系统右键手势一起引出来
+    /// （实测按住根本不解锁），而单点直接解锁又等于不设防。所以改成
+    /// 「点一下 → 弹确认条 → 再点解锁」，每一步都是普通按钮点击，触屏上一定可用。</para>
+    /// <para>★ 只放图标（用户拍板）：48×48 刚好是触屏最小命中区，加文字就得拉长成胶囊。</para>
+    /// </summary>
+    private void UpdateDeskPinActionButton()
+    {
+        if (BtnDeskPinAction == null) return;
+        bool show = _chromeCollapsed;
+        BtnDeskPinAction.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+
+        bool locked = _locked;
+        BtnDeskPinAction.Tag = locked ? "locked" : null;
+        if (IcoDeskPinAction != null)
+        {
+            IcoDeskPinAction.Data = Geometry.Parse(locked ? IconLockOpen : IconPencil);
+            IcoDeskPinAction.Stroke = locked
+                ? System.Windows.Media.Brushes.White
+                : (System.Windows.Media.Brush)FindResource("PrimaryBrush");
+        }
+        BtnDeskPinAction.ToolTip = !locked
+            ? "进入编辑（同 Ctrl+Alt+E）"
+            : HoldMode ? "已锁定：按住约 1 秒解锁（进度环转满）"
+                       : "已锁定：点这里可解锁并进入编辑";
+
+        // 确认条只在「收窄 + 锁定」时有意义；其它状态一律收起
+        if (!show || !locked) HideDeskPinConfirm();
+
+        // 锁定提示条：收窄态让位给右下角按钮，文案也换口径
+        // —— 贴桌面时按 Ctrl+L 是没反应的，别让老师白按。
+        if (LockHintBox != null)
+            LockHintBox.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        if (TxtLockHint != null)
+            TxtLockHint.Text = show
+                ? "展示模式已锁定　·　点右下角按钮解锁"
+                : "展示模式已锁定　·　按 Ctrl+L 解锁";
+    }
+
+    /// <summary>
+    /// 点浮动按钮：未锁定就直接浮起编辑；锁定态按当前解锁方式处理。
+    /// <list type="bullet">
+    /// <item>长按模式：单击不动作（进度环已经在按下时启动，松手会自己回退），
+    ///       这里只负责把「长按完成后系统补发的这一次 Click」吞掉 —— 否则刚解锁就被它切回沉底。</item>
+    /// <item>确认条模式：弹确认条。</item>
+    /// </list>
+    /// </summary>
+    private void BtnDeskPinAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (_deskPin?.IsActive != true) return;
+        if (_holdJustCompleted) { _holdJustCompleted = false; return; }
+        if (!_locked)
+        {
+            if (_deskPin.IsEditing) _deskPin.LeaveEdit();
+            else _deskPin.EnterEdit();
+            return;
+        }
+        if (HoldMode) return;              // 长按模式：锁定时单击不做事
+        ShowDeskPinConfirm();
+    }
+
+    /// <summary>确认条里的「解锁」：解锁 + 直接浮起编辑（老师一次动作到位）。</summary>
+    private void BtnDeskPinConfirmUnlock_Click(object sender, RoutedEventArgs e)
+    {
+        HideDeskPinConfirm();
+        if (!_locked) return;
+        ToggleLock();                    // 解锁
+        _deskPin?.EnterEdit();           // 直接浮起，不用再点第二下
+    }
+
+    private void BtnDeskPinConfirmCancel_Click(object sender, RoutedEventArgs e) => HideDeskPinConfirm();
+
+    private void ShowDeskPinConfirm()
+    {
+        if (DeskPinConfirm == null) return;
+        // 长按模式下确认条整个停用（用户拍板二选一），别让人从别的入口把它叫出来
+        if (HoldMode) return;
+        DeskPinConfirm.Visibility = Visibility.Visible;
+        // 6 秒没人理就自己收起来，免得确认条一直挂在画面上（学生也看不懂它）
+        _confirmTimer?.Stop();
+        _confirmTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        _confirmTimer.Tick += (_, _) => HideDeskPinConfirm();
+        _confirmTimer.Start();
+    }
+
+    private void HideDeskPinConfirm()
+    {
+        _confirmTimer?.Stop();
+        _confirmTimer = null;
+        if (DeskPinConfirm != null) DeskPinConfirm.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>诊断 / 截图用：确认条是否正在显示。</summary>
+    internal bool DiagConfirmVisible => DeskPinConfirm?.Visibility == Visibility.Visible;
+
+    /// <summary>诊断用：直接弹出确认条（等价于点一下浮动按钮）。</summary>
+    internal void DiagShowConfirm() => ShowDeskPinConfirm();
+    internal void DiagHideConfirm() => HideDeskPinConfirm();
+
+    // ---------- r250f：长按解锁（按钮外圈转进度环）----------
+
+    /// <summary>按住多久算解锁成功。1.1 秒：比「误触一下」明显长，又不用老师憋着。</summary>
+    private static readonly TimeSpan HoldDuration = TimeSpan.FromMilliseconds(1100);
+
+    private DispatcherTimer? _holdTimer;
+    private System.Diagnostics.Stopwatch? _holdWatch;
+    private bool _holdJustCompleted;      // 长按完成后吞掉系统补发的 Click
+
+    /// <summary>诊断用覆盖值：不写盘也能在两种解锁方式之间切（探针要各验一遍）。</summary>
+    private bool? _diagUnlockMode;
+
+    /// <summary>当前是否「长按解锁」模式。空/脏值一律当长按（用户拍板的默认）。</summary>
+    private bool HoldMode => _diagUnlockMode
+        ?? !string.Equals(Store.LoadSettings().DeskPinUnlockMode, "confirm", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>按下时启动进度环。只在「锁定 + 收窄 + 没在编辑」时启动。</summary>
+    private void BeginHoldRing()
+    {
+        if (!HoldMode || !_locked || !_chromeCollapsed) return;
+        if (_deskPin?.IsActive != true) return;
+        if (DeskPinHoldRingHost == null) return;
+
+        DeskPinHoldRingHost.Visibility = Visibility.Visible;
+        SetHoldRingFraction(0);
+        _holdJustCompleted = false;
+
+        _holdWatch = System.Diagnostics.Stopwatch.StartNew();
+        _holdTimer ??= new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(30),
+        };
+        if (_holdTimer.Tag == null)
+        {
+            _holdTimer.Tag = true;
+            _holdTimer.Tick += OnHoldTick;
+        }
+        _holdTimer.Start();
+    }
+
+    private void OnHoldTick(object? sender, EventArgs e)
+    {
+        if (_holdWatch == null) { EndHoldRing(); return; }
+        double t = _holdWatch.Elapsed.TotalMilliseconds / HoldDuration.TotalMilliseconds;
+        if (t >= 1)
+        {
+            SetHoldRingFraction(1);
+            CompleteHold();
+            return;
+        }
+        SetHoldRingFraction(t);
+    }
+
+    /// <summary>进度环转满了：解锁 + 直接浮起编辑，一次动作到位。</summary>
+    private void CompleteHold()
+    {
+        EndHoldRing(hideRing: true);
+        if (!_locked) return;
+        _holdJustCompleted = true;        // 松手时系统还会补一次 Click，必须吞掉
+        ToggleLock();
+        _deskPin?.EnterEdit();
+    }
+
+    /// <summary>松手 / 滑出 / 状态变了：停表。没转满就把环退回去（当作「要按住」的提示）。</summary>
+    private void EndHoldRing(bool hideRing = false)
+    {
+        _holdTimer?.Stop();
+        _holdWatch = null;
+        if (DeskPinHoldRingHost == null) return;
+        if (hideRing || DeskPinHoldRingHost.Visibility != Visibility.Visible) { HideHoldRing(); return; }
+
+        // 轻点：让环快速退回去，老师一眼就懂「这个要按住」
+        double from = _holdFraction;
+        var anim = new System.Windows.Media.Animation.DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(180));
+        anim.Completed += (_, _) => HideHoldRing();
+        DeskPinHoldRingHost.BeginAnimation(OpacityProperty, anim);
+    }
+
+    private void HideHoldRing()
+    {
+        if (DeskPinHoldRingHost == null) return;
+        DeskPinHoldRingHost.BeginAnimation(OpacityProperty, null);
+        DeskPinHoldRingHost.Opacity = 1;
+        DeskPinHoldRingHost.Visibility = Visibility.Collapsed;
+        SetHoldRingFraction(0);
+    }
+
+    private double _holdFraction;
+
+    /// <summary>环的直径与线宽 —— 必须和 XAML 里 Canvas/Ellipse 的 Width/Height、
+    /// StrokeThickness 一致，否则圆弧会和底圈对不上（错半个像素都看得出来）。</summary>
+    private const double RingSize = 66;
+    private const double RingThickness = 3.5;
+
+    /// <summary>把进度画成圆弧：从 12 点方向顺时针走 <paramref name="t"/> 圈。</summary>
+    private void SetHoldRingFraction(double t)
+    {
+        _holdFraction = Math.Clamp(t, 0, 1);
+        if (DeskPinHoldRing == null) return;
+        DeskPinHoldRing.Data = t <= 0.0001 ? null : BuildRingArc(RingSize, RingThickness, _holdFraction);
+    }
+
+    /// <summary>
+    /// 画 64×64 画布里的圆弧。端点用三角算，不用 ArcSegment 的 large-arc 判断 ——
+    /// 满圈时起终点重合，ArcSegment 会画出空图形，所以到这里最多画到 359.9°。
+    /// </summary>
+    private static System.Windows.Media.Geometry BuildRingArc(double size, double thickness, double t)
+    {
+        double r = (size - thickness) / 2;
+        double c = size / 2;
+        double sweep = Math.Min(t, 0.9999) * 360.0;
+        double endRad = (-90 + sweep) * Math.PI / 180;
+        var start = new System.Windows.Point(c, c - r);
+        var end = new System.Windows.Point(c + r * Math.Cos(endRad), c + r * Math.Sin(endRad));
+
+        var fig = new System.Windows.Media.PathFigure { StartPoint = start, IsClosed = false };
+        fig.Segments.Add(new System.Windows.Media.ArcSegment(
+            end, new System.Windows.Size(r, r), 0,
+            sweep > 180,
+            System.Windows.Media.SweepDirection.Clockwise, true));
+        var geo = new System.Windows.Media.PathGeometry();
+        geo.Figures.Add(fig);
+        geo.Freeze();
+        return geo;
+    }
+
+    /// <summary>诊断：进度环是否在显示 / 当前比例。</summary>
+    internal bool DiagRingVisible => DeskPinHoldRingHost?.Visibility == Visibility.Visible;
+    internal double DiagRingFraction => _holdFraction;
+    internal bool DiagHoldMode => HoldMode;
+    internal void DiagBeginHold() => BeginHoldRing();
+
+    /// <summary>诊断 / 截图用：直接把进度环定格在某个比例（不动锁定状态）。</summary>
+    internal void DiagSetHoldRing(double fraction)
+    {
+        if (DeskPinHoldRingHost == null) return;
+        DeskPinHoldRingHost.Visibility = Visibility.Visible;
+        SetHoldRingFraction(fraction);
+    }
+    internal void DiagEndHold() => EndHoldRing();
+    internal void DiagSetUnlockMode(string mode)
+    {
+        // 不写盘：只影响本次诊断（settings.json 是老师的真实配置，诊断不该改它）
+        _diagUnlockMode = string.Equals(mode, "confirm", StringComparison.OrdinalIgnoreCase) ? false : true;
+        UpdateDeskPinActionButton();
+        // 切换方式要把另一套的残留清干净：环 ⟷ 条，不能两个都挂在屏幕上
+        if (HoldMode) HideDeskPinConfirm();
+        else HideHoldRing();
     }
 
     /// <summary>
@@ -1298,8 +1753,26 @@ public partial class MainWindow : Window
         catch { }
         return IntPtr.Zero;
     }
+    /// <summary>
+    /// 手指输入要不要由 <see cref="DeskPinTouchRelay"/> 接管：贴桌面 + 非编辑态 + 窗口确实挂着穿透钩子。
+    /// <para>★ 最后一条用钩子实际状态判（<see cref="FloatingHelper.IsClickThrough"/>），不读设置缓存：
+    /// 设置里临时改了穿透、还没重进贴桌面时，缓存位是旧的，接管/不接管都会错。</para>
+    /// </summary>
+    private bool TouchRelayGate()
+    {
+        if (_deskPin == null || !_deskPin.IsActive || _deskPin.IsEditing) return false;
+        try { return FloatingHelper.IsClickThrough(new WindowInteropHelper(this).Handle); }
+        catch { return false; }
+    }
+
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
+        // 触摸中继补挂：构造时 HwndSource 可能还没建好，这里再试一次（Attach 内部幂等）。
+        // 日志范围比接管范围宽：贴桌面态就把指针/触摸消息全记下来，
+        // 这样「只来了悬停没来按下」也能从日志里看出来，不会被误读成「什么都没发生」。
+        DeskPinTouchRelay.Attach(this, TouchRelayGate, () => _deskPin.Interactive,
+                                 () => _deskPin.IsActive);
+
         var settings = Store.LoadSettings();
         try
         {
@@ -7437,6 +7910,8 @@ public partial class MainWindow : Window
         bool suspended = _deskPin?.IsEditing == true && _lockSuspendedByEdit;
         LockOverlay.Visibility = (_locked && !suspended) ? Visibility.Visible : Visibility.Collapsed;
         Cursor = System.Windows.Input.Cursors.Arrow;
+        // r250：锁定态不给底栏「编辑」按钮（学生点不到编辑入口），解锁后才出现
+        UpdateDeskPinActionButton();
     }
 
     // ---------- 设置 ----------

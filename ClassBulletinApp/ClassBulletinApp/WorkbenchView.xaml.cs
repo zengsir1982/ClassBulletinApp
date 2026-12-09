@@ -827,6 +827,22 @@ public partial class WorkbenchView : UserControl
     /// </summary>
     private bool _squeezeBases;
 
+    /// <summary>
+    /// r250：贴桌面折叠外壳时临时把「锁定宽度」列也按比例铺满。
+    /// <para>★ 为什么需要：<see cref="_squeezeBases"/> 只处理"窗口太窄装不下锁定宽度"，
+    /// 没有对称的"窗口变宽"分支 —— 折叠侧栏多出 104px 时，Pixel 列不会吸收，右侧会留一条空白。
+    /// 这里同样只降级显示层、不动 <see cref="WorkbenchColumns.Bases"/>、不写盘，退出折叠即恢复。</para>
+    /// </summary>
+    private bool _relaxBases;
+
+    /// <summary>r250：折叠 / 还原外壳时由主窗调用，强制按比例铺满或恢复用户锁定的列宽。</summary>
+    internal void SetRelaxBases(bool on)
+    {
+        if (_relaxBases == on) return;
+        _relaxBases = on;
+        if (_columnCount > 0) ApplyColumns(_columns);
+    }
+
     private void InitCards()
     {
         _panels = new Panel[] { ColAPanel, ColBPanel, ColCPanel, ColDPanel };
@@ -1590,19 +1606,21 @@ public partial class WorkbenchView : UserControl
         _columns = new WorkbenchColumns { Ratios = r, Bases = bs };
 
         double sum = 0;
+        // 挤压降级（太窄）与折叠放宽（r250，变宽）都会让「锁定宽度」暂时失效，统一按比例分
+        bool forceRatio = _squeezeBases || _relaxBases;
         for (int i = 0; i < _columnCount; i++)
-            if (_colOn[i] && !(bs[i] > 0 && !_squeezeBases)) sum += r[i];
+            if (_colOn[i] && !(bs[i] > 0 && !forceRatio)) sum += r[i];
 
         for (int i = 0; i < _columnCount; i++)
         {
             var def = LayoutGrid.ColumnDefinitions[i * 2];
             if (!_colOn[i]) { def.Width = new GridLength(0); continue; }
-            if (bs[i] > 0 && !_squeezeBases)
+            if (bs[i] > 0 && !forceRatio)
             {
                 def.Width = new GridLength(bs[i], GridUnitType.Pixel);
                 continue;
             }
-            // 没锁 / 挤压降级：按比例分；sum 为 0 只可能是「全锁了又刚好降级」，此时等分兜底
+            // 没锁 / 挤压降级 / 折叠放宽：按比例分；sum 为 0 只可能是「全锁了又刚好降级」，此时等分兜底
             def.Width = new GridLength(sum > 0 ? r[i] / sum : 1, GridUnitType.Star);
         }
         UpdateSplitterLockState();
@@ -1693,7 +1711,8 @@ public partial class WorkbenchView : UserControl
             var sp = _splitters[i];
             if (sp == null) continue;
             bool live = i + 1 < _columnCount && _colOn[i] && _colOn[i + 1];
-            bool lockedTouch = live && !_squeezeBases
+            // r250：折叠放宽时锁定同样不生效，分隔条要跟着可用（否则看着能拖却拖不动）
+            bool lockedTouch = live && !(_squeezeBases || _relaxBases)
                 && (_columns.IsLocked(i) || _columns.IsLocked(i + 1));
             sp.IsEnabled = live && !lockedTouch;
             sp.Opacity = lockedTouch ? 0.35 : 1.0;

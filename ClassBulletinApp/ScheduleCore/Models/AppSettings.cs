@@ -225,11 +225,34 @@ public class AppSettings
     /// <summary>进入贴桌面时顺带开启防误触锁定。</summary>
     public bool DeskPinLockOnEnter { get; set; } = true;
 
+    /// <summary>
+    /// 锁定态下右下角入口的解锁方式（二选一，用户拍板：默认长按进度环，确认条默认关）。
+    /// <list type="bullet">
+    /// <item><c>"hold"</c>——按住约 1 秒，按钮外圈转一圈进度环，满了直接解锁并浮起编辑；轻点不动作，只让环涨一点再退回（当作「要按住」的提示）。</item>
+    /// <item><c>"confirm"</c>——点一下在按钮上方弹确认条「解锁并进入编辑？[解锁][取消]」，再点「解锁」。</item>
+    /// </list>
+    /// 空值/未知值一律按 <c>"hold"</c> 处理（老用户的 settings.json 里没有这个键）。
+    /// </summary>
+    public string DeskPinUnlockMode { get; set; } = "hold";
+
     /// <summary>Win+D / 显示桌面之后自动把窗口恢复到桌面底层。</summary>
     public bool DeskPinRestoreOnShowDesktop { get; set; } = true;
 
     /// <summary>贴桌面时鼠标穿透（点得到桌面图标）。</summary>
     public bool DeskPinPassthrough { get; set; } = true;
+
+    /// <summary>
+    /// 贴桌面时收起外壳（侧栏 / 顶栏 / 二级条 / 底栏），只留顶部一条 24px：班名 · 提示 · 编辑/退出。
+    /// <para>★ 与 <see cref="DeskPinCollapseChromeSet"/> 配对用：本字段单独为 false 时可能是"用户没动过"，
+    /// 也可能是"用户明确关掉"，所以另存一个"动过没有"的标记。</para>
+    /// </summary>
+    public bool DeskPinCollapseChrome { get; set; }
+
+    /// <summary>
+    /// 用户是否在设置里动过「贴桌面收起外壳」。false = 按机型默认：
+    /// <b>教室机开、其他机关</b>（教室机显示的是班级工作台，侧栏对它没用；教师机的侧栏是主入口）。
+    /// </summary>
+    public bool DeskPinCollapseChromeSet { get; set; }
 
     /// <summary>缺交作业名单便签固定摆放的左上角 X（为空表示未设置，首次弹出时自动定位）。</summary>
     public double? MsWinLeft { get; set; }

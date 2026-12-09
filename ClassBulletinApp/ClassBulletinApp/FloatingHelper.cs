@@ -30,6 +30,13 @@ public static class FloatingHelper
     private static readonly Dictionary<IntPtr, HwndSourceHook> Hooks = new();
 
     /// <summary>
+    /// 该窗口此刻是否挂着「穿透 + 局部命中」这套钩子。
+    /// <para>触摸中继靠它判断要不要接管：只要钩子在（整窗 WS_EX_TRANSPARENT），
+    /// WPF 自己的「触摸→鼠标」转换就不成立。比读 settings 可靠 —— 设置改了但不重进贴桌面时不会错位。</para>
+    /// </summary>
+    public static bool IsClickThrough(IntPtr hwnd) => hwnd != IntPtr.Zero && Hooks.ContainsKey(hwnd);
+
+    /// <summary>
     /// 开启/关闭鼠标穿透：开启后窗口不接收鼠标（点击落到底层窗口，纯展示）。
     /// interactive 中的元素保持可点击（如隐藏按钮、标题区、通知条），其余区域穿透。
     /// </summary>
@@ -46,12 +53,20 @@ public static class FloatingHelper
             Hooks.Remove(h);
         }
 
+        // ★ 只有「一个可交互元素都没有」（纯展示）时才动整窗 WS_EX_TRANSPARENT。
+        //   为什么：这个样式会让 Windows 的【指针/触摸命中】直接跳过整个窗口 ——
+        //   鼠标还能点，是因为消息走的是我们自己的 WM_NCHITTEST 钩子（白名单里答 HTCLIENT）；
+        //   手指的按下（WM_TOUCH / WM_POINTERDOWN）却被系统按「透明窗口」跳过，
+        //   只剩悬停能进来（表现为「鼠标移到图标上的那个提示」会弹，但点了没反应）。
+        //   给了 interactive 时改为纯钩子方案：白名单内 HTCLIENT、其余 HTTRANSPARENT，
+        //   鼠标和手指走同一套命中判定。
         IntPtr ex = GetWindowLongPtr(h, GWL_EXSTYLE);
-        if (on) ex = new IntPtr(ex.ToInt64() | WS_EX_TRANSPARENT);
+        bool needStyle = on && interactive.Length == 0;
+        if (needStyle) ex = new IntPtr(ex.ToInt64() | WS_EX_TRANSPARENT);
         else ex = new IntPtr(ex.ToInt64() & ~WS_EX_TRANSPARENT);
         SetWindowLongPtr(h, GWL_EXSTYLE, ex);
 
-        if (on && interactive.Length > 0)
+        if (on && interactive.Length > 0)   // 穿透靠钩子回答 HTTRANSPARENT，不再靠整窗样式
         {
             var src = HwndSource.FromHwnd(h);
             if (src == null) return;
@@ -62,13 +77,13 @@ public static class FloatingHelper
                     // lParam 低位=物理 X，高位=物理 Y（屏幕物理像素）
                     int px = (short)(lParam.ToInt64() & 0xFFFF);
                     int py = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
-                    System.Windows.Point devicePt = new System.Windows.Point(px, py);
-                    System.Windows.Point logicalPt;
-                    if (src.CompositionTarget != null)
-                        logicalPt = src.CompositionTarget.TransformFromDevice.Transform(devicePt);
-                    else
-                        logicalPt = devicePt;
-                    System.Windows.Point rel = w.PointFromScreen(logicalPt);
+                    // ★ 这里绝不能再做一次 TransformFromDevice：
+                    //   PointFromScreen 收的就是【屏幕物理像素】（与 PointToScreen 互逆，
+                    //   实测 PointToScreen((0,0)) 返回的就是 窗口Left×DPI 的物理值）。
+                    //   以前先转成 DIP 再喂给它，等于缩放除了两次 —— 100% 缩放下恰好等价，
+                    //   所以一直没暴露；125% / 150% 缩放下整个白名单全部错位，
+                    //   表现就是「贴桌面穿透时按钮看得见、点不动，点击直接穿到桌面上」。
+                    System.Windows.Point rel = w.PointFromScreen(new System.Windows.Point(px, py));
 
                     foreach (var el in interactive)
                     {

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -109,6 +109,21 @@ public sealed class DeskPinService : IDisposable
     /// <summary>当前是否临时浮起来可编辑（编辑态下不强制置底）。</summary>
     public bool IsEditing => _active && _editing;
 
+    /// <summary>
+    /// r250：穿透态下仍允许点击的元素（贴桌面细条上的「编辑 / 退出」两个按钮）。
+    /// <para>★ 整窗 WS_EX_TRANSPARENT 之后，WM_NCHITTEST 只有命名单里的元素能返回 HTCLIENT，
+    /// 其余照旧穿透。折叠外壳时这一条是老师唯一看得见的退出入口，必须能点。</para>
+    /// </summary>
+    public FrameworkElement[] Interactive { get; set; } = System.Array.Empty<FrameworkElement>();
+
+    /// <summary>
+    /// 当前窗口是否处于「整窗鼠标穿透」（<c>WS_EX_TRANSPARENT</c> + 白名单钩子）。
+    /// <para>★ 触摸中继（<see cref="DeskPinTouchRelay"/>）只在穿透态接管手指点击：
+    /// 不穿透时窗口是普通状态，WPF 自己的触摸→鼠标转换本来是好的，再接管会重复触发
+    /// （点一下「解锁」解两次锁）。缓存成属性是为了避免每次触摸都去 LoadSettings 读盘。</para>
+    /// </summary>
+    public bool PassthroughOn { get; private set; }
+
     /// <summary>供诊断读：全局热键是否注册成功（穿透窗收不到普通 KeyDown，必须靠它退出）。</summary>
     internal bool DiagHotkeysRegistered => _hotkeys;
 
@@ -188,7 +203,9 @@ public sealed class DeskPinService : IDisposable
 
             SetEx(_hwnd, new IntPtr(_oldEx | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
             // 复用现成的 WS_EX_TRANSPARENT + 局部命中钩子；关掉穿透时老师能直接点面板
-            FloatingHelper.SetClickThrough(_w, Store.LoadSettings().DeskPinPassthrough);
+            bool pass = Store.LoadSettings().DeskPinPassthrough;
+            PassthroughOn = pass;
+            FloatingHelper.SetClickThrough(_w, pass, Interactive);
 
             _editing = false;
             _active = true;
@@ -208,6 +225,7 @@ public sealed class DeskPinService : IDisposable
         {
             LeaveEdit(silent: true);
             UninstallHooks();
+            PassthroughOn = false;
             FloatingHelper.SetClickThrough(_w, false);
             if (_hwnd != IntPtr.Zero) SetEx(_hwnd, new IntPtr(_oldEx));
             _w.Left = _oldL; _w.Top = _oldT; _w.Width = _oldW; _w.Height = _oldH;
@@ -231,6 +249,7 @@ public sealed class DeskPinService : IDisposable
         {
             _editing = true;
             SetEx(_hwnd, new IntPtr((GetEx(_hwnd).ToInt64() & ~WS_EX_NOACTIVATE) | WS_EX_TOOLWINDOW));
+            PassthroughOn = false;
             FloatingHelper.SetClickThrough(_w, false);
             SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING);
             // ★ Activate 只是"锦上添花"让焦点回来；未 Show 的诊断窗 / 某些环境会抛异常，
@@ -256,7 +275,9 @@ public sealed class DeskPinService : IDisposable
             _idle = null;
             _editing = false;
             SetEx(_hwnd, new IntPtr(GetEx(_hwnd).ToInt64() | WS_EX_NOACTIVATE));
-            FloatingHelper.SetClickThrough(_w, Store.LoadSettings().DeskPinPassthrough);
+            bool passBack = Store.LoadSettings().DeskPinPassthrough;
+            PassthroughOn = passBack;
+            FloatingHelper.SetClickThrough(_w, passBack, Interactive);
             ForceBottom();
             if (!silent)
             {
