@@ -189,6 +189,8 @@
                         </StackPanel>
                         <CheckBox x:Name="ChkDeskPinPassthrough" Content="鼠标穿透：点得到底下的桌面图标" FontSize="14" Margin="22,0,0,10"/>
                         <CheckBox x:Name="ChkDeskPinLock" Content="进入贴桌面时顺带开启防误触锁定" FontSize="14" Margin="22,0,0,6"/>
+                        <CheckBox x:Name="ChkDeskPinRelock" Content="解锁编辑后 30 秒无操作沉回时，自动重新锁定" FontSize="14" Margin="22,0,0,6"
+                                  ToolTip="只管「先解锁再编辑」那一路；本来就是锁定挂起的编辑，沉回时一直会自动恢复。在编辑态按 Ctrl+L 显式解锁不会被覆盖。教室机默认开、办公室机默认关。"/>
                         <StackPanel Orientation="Horizontal" Margin="44,0,0,10">
                             <TextBlock Text="锁定时怎么解锁：" FontSize="13" Foreground="{DynamicResource BodyBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                             <RadioButton x:Name="RbDeskPinUnlockHold" GroupName="DeskPinUnlockMode" FontSize="13"
@@ -200,7 +202,7 @@
                         </StackPanel>
                         <CheckBox x:Name="ChkDeskPinRestore" Content="按 Win+D 显示桌面之后，1 秒内自动回到桌面底层" FontSize="14" Margin="22,0,0,10"/>
                         <CheckBox x:Name="ChkDeskPinCollapse" Content="贴桌面时收起侧栏、顶栏与底栏（展示面积更大）" FontSize="14" Margin="22,0,0,4"/>
-                        <TextBlock Text="只留顶部一条 24px：班名 · 提示 · 编辑/退出。浮起编辑时自动恢复完整外壳；锁定时不显示按钮。出厂默认：教室机开、其他机关。"
+                        <TextBlock Text="只留顶部一条 24px：班名 · 提示 · 编辑/退出。浮起编辑时自动恢复完整外壳；锁定时右下角按钮变成「开锁」图标，仍可点（手指也点得到），但要长按/确认才能解锁。出厂默认：教室机开、其他机关。"
                                    FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="44,0,0,14"/>
 
                         <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14,12">

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -97,6 +98,9 @@ public sealed class DeskPinService : IDisposable
     IntPtr _winEventHook;
     DispatcherTimer? _watch;
     DispatcherTimer? _idle;
+    Stopwatch? _idleSw;
+    TimeSpan _idleDiagOffset;   // 诊断用：把空闲时间推到临界点，验真实 tick 分支
+    bool _idleWarned;
     bool _active, _editing, _hotkeys, _disposed;
     // r249c：两个热键各自的成功标志 —— 原来用 `A && B` 连写，A 被占用时 B 根本不注册，
     // 且 _hotkeys=false 导致退出时一个都不注销（残留全局热键）。必须拆开。
@@ -156,6 +160,28 @@ public sealed class DeskPinService : IDisposable
     /// <summary>r249c：编辑态进出事件。MainWindow 用它把「锁定」临时挂起 / 恢复——
     /// 否则浮起后鼠标仍被藏、点击仍被 LockOverlay 拦，用户以为 Ctrl+Alt+E 没生效。</summary>
     public event EventHandler<bool>? EditStateChanged;
+
+    /// <summary>编辑态空闲到「还剩 5 秒沉回」时触发一次，参数是剩余秒数（供角标预告）。</summary>
+    public event EventHandler<int>? EditIdleWarning;
+
+    /// <summary>供诊断读：本次编辑态是否已经发过 5 秒预告。</summary>
+    internal bool DiagIdleWarned => _idleWarned;
+
+    /// <summary>诊断用：不等 25 秒，直接触发一次 5 秒预告（验角标文案）。</summary>
+    internal void DiagFireIdleWarning()
+    {
+        if (!_editing) return;
+        _idleWarned = true;
+        EditIdleWarning?.Invoke(this, 5);
+    }
+
+    /// <summary>诊断用：把空闲计时推到指定秒数，再走一次真实 tick 分支。</summary>
+    internal void DiagTickIdleAt(double seconds)
+    {
+        if (!_editing || _idleSw == null) return;
+        _idleDiagOffset = TimeSpan.FromSeconds(seconds) - _idleSw.Elapsed;
+        OnIdleTick(this, EventArgs.Empty);
+    }
 
     public DeskPinService(Window w) => _w = w ?? throw new ArgumentNullException(nameof(w));
 
@@ -255,8 +281,14 @@ public sealed class DeskPinService : IDisposable
             // ★ Activate 只是"锦上添花"让焦点回来；未 Show 的诊断窗 / 某些环境会抛异常，
             //   绝不能因此让整个编辑态回滚（否则老师点一下就弹回贴桌面）。
             try { _w.Activate(); } catch { }
-            _idle = new DispatcherTimer { Interval = EditIdle };
-            _idle.Tick += (_, _) => LeaveEdit(silent: false);
+            // 每秒一跳：既能 30 秒到点沉回，也能在剩 5 秒时发一次预告。
+            // ★ 原来只有一枚 30 秒 timer，无法提前提示；改成 Stopwatch 计时后
+            //   NoteEditActivity 只要 Restart，中途松手 / 按键都从头算。
+            _idleWarned = false;
+            _idleDiagOffset = TimeSpan.Zero;
+            _idleSw = Stopwatch.StartNew();
+            _idle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _idle.Tick += OnIdleTick;
             _idle.Start();
             StateChanged?.Invoke(this, true);
             EditStateChanged?.Invoke(this, true);
@@ -273,6 +305,9 @@ public sealed class DeskPinService : IDisposable
         {
             _idle?.Stop();
             _idle = null;
+            _idleSw?.Stop();
+            _idleSw = null;
+            _idleWarned = false;
             _editing = false;
             SetEx(_hwnd, new IntPtr(GetEx(_hwnd).ToInt64() | WS_EX_NOACTIVATE));
             bool passBack = Store.LoadSettings().DeskPinPassthrough;
@@ -289,12 +324,33 @@ public sealed class DeskPinService : IDisposable
         catch { return false; }
     }
 
-    /// <summary>编辑态里有任何鼠标 / 键盘动作就重新计时。</summary>
+    /// <summary>编辑态里有任何鼠标 / 键盘动作就重新计时（连预告一起撤销）。</summary>
     internal void NoteEditActivity()
     {
-        if (_idle == null) return;
-        _idle.Stop();
-        _idle.Start();
+        if (_idle == null || _idleSw == null) return;
+        _idleSw.Restart();
+        _idleDiagOffset = TimeSpan.Zero;
+        if (_idleWarned)
+        {
+            _idleWarned = false;
+            EditIdleWarning?.Invoke(this, 0);   // 0 = 撤销预告，角标恢复原文案
+        }
+    }
+
+    void OnIdleTick(object? sender, EventArgs e)
+    {
+        if (_idleSw == null) return;
+        var elapsed = _idleSw.Elapsed + _idleDiagOffset;
+        if (elapsed >= EditIdle)
+        {
+            LeaveEdit(silent: false);
+            return;
+        }
+        if (!_idleWarned && elapsed >= EditIdle - TimeSpan.FromSeconds(5))
+        {
+            _idleWarned = true;
+            EditIdleWarning?.Invoke(this, 5);
+        }
     }
 
     void ForceBottom()

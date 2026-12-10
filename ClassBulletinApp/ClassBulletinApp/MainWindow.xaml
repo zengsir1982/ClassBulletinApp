@@ -1927,10 +1927,16 @@
              角标 ActualWidth 会一直是 0（渲染不出来）。Opacity=0 仍参与布局，显示时才立刻可见。 -->
         <Border x:Name="EditBadge" Opacity="0" IsHitTestVisible="False"
                 HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,72,24,0"
-                Width="300" Background="#D9333B4A" CornerRadius="8" Padding="14,9">
+                Width="300" Background="#F2333B4A" CornerRadius="8" Padding="14,9">
             <StackPanel>
-                <TextBlock Text="编辑中 · 30 秒无操作自动沉回" Foreground="White" FontSize="14"/>
+                <TextBlock x:Name="TxtEditBadgeTitle" Text="编辑中 · 30 秒无操作自动沉回" Foreground="White" FontSize="14"/>
                 <TextBlock Text="Esc 沉回 · Ctrl+Alt+D 退出" Foreground="White" FontSize="12" Margin="0,3,0,0"/>
+                <!-- r252：触屏机上没有 Ctrl+L，编辑态给一枚「锁定并沉回」按钮，手指一点交回展示态。
+                     点它 = 上锁 + 沉回一次到位（编辑态里只锁不沉回没有意义，锁是被挂起的）。 -->
+                <Button x:Name="BtnEditLock" Content="锁定并沉回" Height="30" Margin="0,8,0,0"
+                        FontSize="13" Foreground="White" Background="{DynamicResource PrimaryBrush}"
+                        BorderThickness="0" Cursor="Hand"
+                        ToolTip="立刻上锁并沉回桌面底层（等价 Ctrl+L 后再 Esc）"/>
             </StackPanel>
         </Border>
 

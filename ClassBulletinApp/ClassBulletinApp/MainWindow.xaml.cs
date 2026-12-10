@@ -38,6 +38,8 @@ public partial class MainWindow : Window
 
     private bool _isFull;
     private bool _locked;
+    // r251：本次编辑态里用户是否显式按过 Ctrl+L 解锁。显式意图优先，沉回时不补锁。
+    private bool _relockSuppressedForThisEdit;
     // r249c：浮起编辑时「挂起」锁定的标记。_locked 本身不变，只是临时放行鼠标 / 点击，
     // 沉回编辑态时按这个标记恢复，避免"浮起来了却点不动、鼠标也不见"。
     private bool _lockSuspendedByEdit;
@@ -159,10 +161,33 @@ public partial class MainWindow : Window
             RefreshDeskPinChrome();               // r250：进出贴桌面都要重算是否折叠外壳
         };
         // r249c：编辑态进出 → 挂起 / 恢复锁定。★ _locked 不动，只是临时放行鼠标和点击。
+        // r252：编辑态角标里的「锁定并沉回」——触屏机上没有 Ctrl+L，手指要有明确的交回展示态的入口。
+        // ★ 角标平时 Opacity=0，必须同步关掉命中测试，否则透明按钮仍会挡住下面内容。
+        BtnEditLock.Click += (_, _) =>
+        {
+            if (!_locked) ToggleLock();
+            _deskPin?.LeaveEdit();
+            TxtStatus.Text = "已锁定并沉回桌面展示";
+        };
+
+        _deskPin.EditIdleWarning += (_, seconds) =>
+        {
+            var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
+            if (title == null) return;
+            bool willRelock = seconds > 0 && !_locked && !_relockSuppressedForThisEdit
+                && (_diagRelockOnIdle ?? ShouldRelockOnIdle(BoardSyncService.IsClassroomMachine, Store.LoadSettings()));
+            title.Text = seconds > 0
+                ? (willRelock ? "即将沉回并自动锁定 · 5 秒" : "即将沉回 · 5 秒")
+                : "编辑中 · 30 秒无操作自动沉回";
+        };
         _deskPin.EditStateChanged += (_, editing) =>
         {
             if (editing)
             {
+                // 新一次编辑：显式解锁标记清零，5 秒预告也从头算
+                _relockSuppressedForThisEdit = false;
+                var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
+                if (title != null) title.Text = "编辑中 · 30 秒无操作自动沉回";
                 if (_locked)
                 {
                     _lockSuspendedByEdit = true;
@@ -170,6 +195,7 @@ public partial class MainWindow : Window
                     Cursor = System.Windows.Input.Cursors.Arrow;
                 }
                 EditBadge.Opacity = 1;
+                EditBadge.IsHitTestVisible = true;
             }
             else
             {
@@ -178,7 +204,16 @@ public partial class MainWindow : Window
                     _lockSuspendedByEdit = false;
                     if (_locked) LockOverlay.Visibility = Visibility.Visible;
                 }
+                // r251：只补「解锁态编辑」这一路。锁定挂起那一路上面已经恢复了，
+                //   不再重复 ToggleLock（否则会误解锁）。
+                if (!_locked && !_relockSuppressedForThisEdit
+                    && (_diagRelockOnIdle ?? ShouldRelockOnIdle(BoardSyncService.IsClassroomMachine, Store.LoadSettings())))
+                {
+                    ToggleLock();   // 内部会刷新 LockOverlay 与右下角白名单按钮
+                    TxtStatus.Text = "编辑空闲已沉回桌面，并自动锁定";
+                }
                 EditBadge.Opacity = 0;
+                EditBadge.IsHitTestVisible = false;
             }
             // r250：编辑态必须把完整外壳还回来 —— 老师浮起来就是为了切页、改设置、改通知
             RefreshDeskPinChrome();
@@ -899,6 +934,18 @@ public partial class MainWindow : Window
     // r250 折叠外壳诊断钩子
     internal bool DiagChromeCollapsed => _chromeCollapsed;
     internal bool DiagLocked => _locked;
+    /// <summary>r251：诊断覆盖「沉回补锁」开关，避免依赖诊断数据是不是教室机。</summary>
+    private bool? _diagRelockOnIdle;
+    internal void DiagSetRelockOnIdle(bool? v) => _diagRelockOnIdle = v;
+    internal bool DiagRelockSuppressed => _relockSuppressedForThisEdit;
+    /// <summary>截图用：不进贴桌面，直接摆出编辑态角标（含「锁定并沉回」按钮）。</summary>
+    internal void DiagShowEditBadge()
+    {
+        EditBadge.Opacity = 1;
+        EditBadge.IsHitTestVisible = true;
+        var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
+        if (title != null) title.Text = "编辑中 · 30 秒无操作自动沉回";
+    }
     internal void DiagToggleLock() => ToggleLock();
     internal void DiagRefreshChrome() => RefreshDeskPinChrome();
 
@@ -1293,6 +1340,13 @@ public partial class MainWindow : Window
     /// </summary>
     internal static bool ShouldCollapseOnDeskPin(bool isClassroomMachine, ScheduleCore.Models.AppSettings st)
         => st.DeskPinCollapseChromeSet ? st.DeskPinCollapseChrome : isClassroomMachine;
+
+    /// <summary>
+    /// r251：解锁态编辑沉回时是否自动补锁。三态：用户没动过就按机型默认（教室机开、办公室机关）。
+    /// <para>抽成纯函数供诊断同一口径；与 <see cref="ShouldCollapseOnDeskPin"/> 同一套约定。</para>
+    /// </summary>
+    internal static bool ShouldRelockOnIdle(bool isClassroomMachine, ScheduleCore.Models.AppSettings st)
+        => st.DeskPinRelockOnIdleSet ? st.DeskPinRelockOnIdle : isClassroomMachine;
 
     /// <summary>
     /// r250：按当前状态重算「收窄外壳」。三处调用：进出贴桌面、进出编辑态、设置窗保存。
@@ -2002,22 +2056,22 @@ public partial class MainWindow : Window
         }
         catch { }
 
-        // 升级后一次性说明：等窗口真正显示出来再弹，否则 Owner 还没就位
-        Loaded += (_, _) =>
+        // r249b/r251：开机自启必须等窗口 Show() 之后 —— WPF 在 Show() 时会重设扩展样式，
+        //   放在 OnSourceInitialized 里会被冲掉，变成"设置开着、屏幕上是普通窗口"。
+        //   ★ 这里本来套了一层 Loaded += (...) 再执行：但本方法本身就是 Loaded 事件处理器，
+        //     事件已经派发完了才注册新处理器，永远不会被调用 —— 表现就是"勾了自启却从来不贴桌面"。
+        //     直接在 Window_Loaded 里做即可（此时窗口已经 Show 过，时机是对的）。
+        try
         {
-            // r249b：开机自启必须等窗口 Show() 之后 —— WPF 在 Show() 时会重设扩展样式，
-            //   放在 OnSourceInitialized 里会被冲掉，变成"设置开着、屏幕上是普通窗口"。
-            try
-            {
-                if (Store.LoadSettings().DeskPinAutoStart && _deskPin?.IsActive != true)
-                    StartDeskPin();
-            }
-            catch { }
-            ShowUpgradeNoticeOnce();
-            // r249：教室机第一次开机问一次「要不要贴桌面」；诊断 / 截图模式跳过（模态框会挂死自动化）。
-            AskDeskPinOnClassroomOnce();
-            // 软件自身更新已改为纯手动：只有「关于 → 检查更新」才联网，不再启动后自动弹窗。
-        };
+            if (Store.LoadSettings().DeskPinAutoStart && _deskPin?.IsActive != true)
+                StartDeskPin();
+        }
+        catch { }
+        // 升级后一次性说明：窗口已显示，Owner 已就位
+        ShowUpgradeNoticeOnce();
+        // r249：教室机第一次开机问一次「要不要贴桌面」；诊断 / 截图模式跳过（模态框会挂死自动化）。
+        AskDeskPinOnClassroomOnce();
+        // 软件自身更新已改为纯手动：只有「关于 → 检查更新」才联网，不再启动后自动弹窗。
 
         // 空闲预热：把"第一次调课为什么要等几秒"摊到启动后的空闲时间上。
         // 首次拖动要现读全校课表 / 覆盖表 + 现 JIT 建表与刷新路径，冷启动那一下能明显卡住；
@@ -7905,7 +7959,14 @@ public partial class MainWindow : Window
         _locked = !_locked;
         // r249c：锁定时不再藏鼠标 —— 防误触靠 LockOverlay 拦点击就够了，藏鼠标只会让人以为程序卡死。
         // 编辑态里按 Ctrl+L 手动解锁：清掉挂起标记，沉回编辑态时不再把锁定恢复回来。
-        if (!_locked) _lockSuspendedByEdit = false;
+        if (!_locked)
+        {
+            _lockSuspendedByEdit = false;
+            // ★ 显式解锁是用户意图，30 秒空闲沉回时不能再替他锁回去。
+            //   注意：右下角「解锁并编辑」是先 ToggleLock 再 EnterEdit，那时还不在编辑态，
+            //   所以不会误置这个标记 —— 那一路正是要补锁的第二种情况。
+            if (_deskPin?.IsEditing == true) _relockSuppressedForThisEdit = true;
+        }
         // 编辑态浮起中（锁定被挂起）不要因为切换把覆盖层又显示出来
         bool suspended = _deskPin?.IsEditing == true && _lockSuspendedByEdit;
         LockOverlay.Visibility = (_locked && !suspended) ? Visibility.Visible : Visibility.Collapsed;

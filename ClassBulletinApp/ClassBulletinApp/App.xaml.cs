@@ -420,6 +420,7 @@ public partial class App : System.Windows.Application
                     "deskpincompactconfirm" => DiagDeskPinCompactShot(locked: true, confirm: true),
                     "deskpinhold" => DiagDeskPinCompactShot(locked: true, hold: 0.62),
                     "deskpinholdfull" => DiagDeskPinCompactShot(locked: true, hold: 0.97),
+                    "deskpineditlock" => DiagDeskPinEditShot(),
                     "workbench" => DiagWorkbenchView(),
                     "workbenchadmin" => DiagWorkbenchAdminView(),
                     "workbenchonlymine" => DiagWorkbenchOnlyMineView(),
@@ -3282,6 +3283,92 @@ public partial class App : System.Windows.Application
                 }
                 finally
                 {
+                    try { w.StopDeskPin(save: false); } catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    w.Close();
+                }
+                return null;
+            });
+
+            // r251：解锁态编辑 30 秒沉回补锁（教室机默认开 / 办公室默认关）
+            Check("r251 编辑空闲沉回补锁：三态默认 / 解锁态补锁 / Ctrl+L 显式不补 / 5 秒预告 / 白名单按钮", () =>
+            {
+                var stFresh = new ScheduleCore.Models.AppSettings();
+                if (!ClassBulletinApp.MainWindow.ShouldRelockOnIdle(true, stFresh))
+                    throw new Exception("教室机没设置过时应默认沉回补锁");
+                if (ClassBulletinApp.MainWindow.ShouldRelockOnIdle(false, stFresh))
+                    throw new Exception("办公室机没设置过时不该默认补锁");
+                var stOff = new ScheduleCore.Models.AppSettings
+                { DeskPinRelockOnIdleSet = true, DeskPinRelockOnIdle = false };
+                if (ClassBulletinApp.MainWindow.ShouldRelockOnIdle(true, stOff))
+                    throw new Exception("用户明确关掉后仍补锁");
+
+                var w = new MainWindow { InitialTabIndex = 0 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+                var title = w.FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
+                var btn = w.FindName("BtnDeskPinAction") as System.Windows.FrameworkElement;
+                var badge = w.FindName("EditBadge") as System.Windows.FrameworkElement;
+                var lockBtn = w.FindName("BtnEditLock") as System.Windows.Controls.Button;
+                if (title == null) throw new Exception("编辑角标缺标题 TextBlock（5 秒预告无处显示）");
+                if (btn == null) throw new Exception("缺右下角圆形入口按钮");
+                if (badge == null) throw new Exception("缺编辑态角标");
+                if (lockBtn == null) throw new Exception("编辑态缺「锁定并沉回」按钮（触屏机上没 Ctrl+L）");
+                if (badge.IsHitTestVisible) throw new Exception("非编辑态角标不该接收点击，会挡住下面内容");
+
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    // 浮动入口按钮只在「收窄外壳」时显示；诊断机不是教室机，显式打开
+                    var s = Store.LoadSettings();
+                    s.DeskPinCollapseChromeSet = true;
+                    s.DeskPinCollapseChrome = true;
+                    Store.SaveSettings(s);
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    w.DiagSetRelockOnIdle(true);
+                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (w.DiagLocked) w.DiagToggleLock();   // 强制成「解锁态」
+                    if (w.DiagLocked) throw new Exception("没能切到解锁态");
+                    if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
+                    if (!badge.IsHitTestVisible) throw new Exception("编辑态角标没放开命中测试，锁定按钮点不到");
+
+                    // 5 秒预告：把空闲推过 25 秒（30-5），走真实 tick 分支（不是直接触发事件桩）
+                    svc.DiagTickIdleAt(25.5);
+                    if (!svc.DiagIdleWarned) throw new Exception("走真实 timer tick 时 5 秒预告没发出");
+                    if (!title.Text.Contains("自动锁定"))
+                        throw new Exception("5 秒预告没说清会锁定：" + title.Text);
+
+                    svc.DiagTickIdleAt(30);   // 走真实 tick：空闲满 30 秒应自动沉回
+                    if (svc.IsEditing) throw new Exception("空闲满 30 秒没自动沉回");
+                    if (!w.DiagLocked) throw new Exception("解锁态编辑沉回后没补锁");
+                    // 锁定态白名单按钮必须仍可见可点（学生戳一下只是弹解锁确认，不会变可编辑）
+                    if (btn.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("锁定态右下角按钮被藏了");
+                    if (System.Array.IndexOf(svc.Interactive, btn) < 0)
+                        throw new Exception("右下角按钮不在穿透白名单里");
+
+                    // Ctrl+L 显式解锁优先：锁定挂起的编辑里手动解锁，沉回不能补锁
+                    if (!svc.EnterEdit()) throw new Exception("二次浮起失败");
+                    if (w.DiagLocked) w.DiagToggleLock();   // 编辑态里显式解锁
+                    if (w.DiagLocked) throw new Exception("显式解锁没生效");
+                    if (!w.DiagRelockSuppressed) throw new Exception("编辑态显式解锁没记进抑制标记");
+                    if (!svc.LeaveEdit()) throw new Exception("二次沉回失败");
+                    if (w.DiagLocked) throw new Exception("Ctrl+L 显式解锁被沉回补锁覆盖了");
+
+                    // 手动「锁定并沉回」：触屏替代 Ctrl+L + Esc，必须一次到位
+                    if (!svc.EnterEdit()) throw new Exception("三次浮起失败");
+                    lockBtn.RaiseEvent(new System.Windows.RoutedEventArgs(
+                        System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    if (!w.DiagLocked) throw new Exception("点「锁定并沉回」没锁上");
+                    if (svc.IsEditing) throw new Exception("点「锁定并沉回」没沉回展示态");
+                    w.StopDeskPin(save: false);
+                }
+                finally
+                {
+                    w.DiagSetRelockOnIdle(null);
                     try { w.StopDeskPin(save: false); } catch { }
                     Store.EnablePersistence = oldP;
                     Store.SuppressWrites = oldSup;
@@ -14615,6 +14702,24 @@ public partial class App : System.Windows.Application
                 w.UpdateLayout();
                 if (confirm) w.DiagShowConfirm();
                 if (hold > 0) w.DiagSetHoldRing(hold);   // 拍「长按进度环转到一半」
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
+    }
+
+    /// <summary>r253：拍编辑态角标（右上角「编辑中」+「锁定并沉回」按钮），不进真实贴桌面。</summary>
+    private static Window DiagDeskPinEditShot()
+    {
+        PrepareWorkbenchShotData();
+        var w = new MainWindow { InitialTabIndex = 9, Width = 1366, Height = 768 };
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.DiagShowEditBadge();
+                w.UpdateLayout();
                 DiagOpaqueBacking(w);
             }
             catch { }
