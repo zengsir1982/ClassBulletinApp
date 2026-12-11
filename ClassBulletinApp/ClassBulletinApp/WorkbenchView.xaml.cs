@@ -115,6 +115,16 @@ public sealed class WorkbenchModel
     /// <summary>通知公告各行（标题 + 内容摘要）；颜色直接挂在行上，不再另配一张「行文字 → 颜色」的表。</summary>
     public List<WorkspaceCards.ClassBoardLine> NoticeRows { get; set; } = new();
 
+    /// <summary>
+    /// 自定义便签卡：一行一张本机便签（标题 + 内容摘要，桌面收起的行尾标「已收起」）。
+    /// <para>★ 只读本机 settings.json 里的 <c>CustomNotes</c>，不走同步、不碰共享目录：
+    /// 自定义便签本来就是"自己记的"，同步出去反而会把别人的便签贴到教室大屏上。</para>
+    /// </summary>
+    public List<WorkspaceCards.ClassBoardLine> CustomNoteRows { get; set; } = new();
+
+    /// <summary>自定义便签卡的右上角计数（「本机 3 张 · 收起 1」）。</summary>
+    public string CustomNotesMeta { get; set; } = "";
+
     /// <summary>今日值日：一行一个班，只列今天有值日的班。</summary>
     public List<WorkspaceCards.ClassBoardLine> DutyRows { get; set; } = new();
     public string DutyMeta { get; set; } = "";
@@ -150,6 +160,13 @@ public sealed class WorkbenchModel
     /// <summary>教室机班级工作台模式：改卡名与动作口径，并在底部显示常用软件快捷栏。</summary>
     public bool ClassroomMode { get; set; }
 
+    /// <summary>
+    /// 卡片里的长内容是否换行（来自本机设置的 <c>WorkspaceAutoWrap</c>）。
+    /// <para>★ 只作用于教师机那三套行模板；教室机大屏走 <c>ClassroomRowTemplate</c>，
+    /// 本来就换行，不看这项 —— 后排学生看省略号等于没写。</para>
+    /// </summary>
+    public bool AutoWrap { get; set; }
+
     /// <summary>教室机底部快捷方式（与悬浮课表共用 QuickLaunchers 配置）。</summary>
     public List<QuickLaunchItem> QuickLaunch { get; set; } = new();
 }
@@ -164,6 +181,33 @@ public partial class WorkbenchView : UserControl
     public bool ClassroomMode { get; private set; }
 
     /// <summary>
+    /// 行文字是否换行（r255「长内容自动换行」开关）。三个教师机行模板都用它决定
+    /// <c>TextWrapping</c>；默认 <c>NoWrap</c> = 以前的样子（一行摘要 + 悬停看全文）。
+    /// <para>★ 之所以做成依赖属性而不是换模板：换模板要复制三份 DataTemplate，
+    /// 还要跟着「跟随便签」那条换模板的路一起改，容易漏。</para>
+    /// </summary>
+    public static readonly DependencyProperty RowTextWrappingProperty = DependencyProperty.Register(
+        nameof(RowTextWrapping), typeof(TextWrapping), typeof(WorkbenchView),
+        new PropertyMetadata(TextWrapping.NoWrap));
+
+    /// <summary>行文字是否省略号收尾；换行时必须是 <c>None</c>，否则最后一行还会被切掉。</summary>
+    public static readonly DependencyProperty RowTextTrimmingProperty = DependencyProperty.Register(
+        nameof(RowTextTrimming), typeof(TextTrimming), typeof(WorkbenchView),
+        new PropertyMetadata(TextTrimming.CharacterEllipsis));
+
+    public TextWrapping RowTextWrapping
+    {
+        get => (TextWrapping)GetValue(RowTextWrappingProperty);
+        set => SetValue(RowTextWrappingProperty, value);
+    }
+
+    public TextTrimming RowTextTrimming
+    {
+        get => (TextTrimming)GetValue(RowTextTrimmingProperty);
+        set => SetValue(RowTextTrimmingProperty, value);
+    }
+
+    /// <summary>
     /// ★ 工作台真正有卡片的模块键。设置里出现的每一个可选模块都必须在这里有一张卡，
     /// 否则老师勾了开关却什么也不显示（v1.0.31 的「值日与倒计时」就是这个毛病）。
     /// 诊断 r197 会把 <see cref="WorkspaceModuleKeys.Optional"/> 与它逐项对齐。
@@ -172,8 +216,9 @@ public partial class WorkbenchView : UserControl
     public static readonly string[] Supported =
     {
         WorkspaceModuleKeys.Schedule, WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Classes,
-        WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Duty,
-        WorkspaceModuleKeys.Notice, WorkspaceModuleKeys.Ledger,
+        WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Duty, WorkspaceModuleKeys.Notice,
+        WorkspaceModuleKeys.CustomNotes,
+        WorkspaceModuleKeys.Ledger,
         WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources, WorkspaceModuleKeys.Admin,
         WorkspaceModuleKeys.ClassroomHomework, WorkspaceModuleKeys.ClassroomMissing
     };
@@ -211,21 +256,23 @@ public partial class WorkbenchView : UserControl
         var r = WorkspaceModuleKeys.Resources;
         var cd = WorkspaceModuleKeys.Countdown;
         var sc = WorkspaceModuleKeys.Schedule;
+        // 自定义便签默认贴着「通知公告」：都是"贴在板上的字"，老师找它们时也是往同一处看
+        var cn = WorkspaceModuleKeys.CustomNotes;
 
         string[][] grid = classroom
             ? cols switch
             {
-                1 => new[] { new[] { h, m, d, sc, cd, n, l } },
-                2 => new[] { new[] { h, m, d }, new[] { sc, cd, n, l } },
-                4 => new[] { new[] { h, m }, new[] { d, n }, new[] { sc, cd }, new[] { l } },
-                _ => new[] { new[] { n, l }, new[] { h, m, d }, new[] { cd, sc } }
+                1 => new[] { new[] { h, m, d, sc, cd, n, cn, l } },
+                2 => new[] { new[] { h, m, d }, new[] { sc, cd, n, cn, l } },
+                4 => new[] { new[] { h, m }, new[] { d, n }, new[] { sc, cd, cn }, new[] { l } },
+                _ => new[] { new[] { n, cn, l }, new[] { h, m, d }, new[] { cd, sc } }
             }
             : cols switch
             {
-                1 => new[] { new[] { t, n, l, a, c, d, ag, r, cd, sc } },
-                2 => new[] { new[] { t, n, l, a }, new[] { c, d, ag, r, cd, sc } },
-                4 => new[] { new[] { t, n }, new[] { l, a }, new[] { c, d, ag, r }, new[] { cd, sc } },
-                _ => new[] { new[] { t, n, l, a }, new[] { h, m, c, d, ag, r }, new[] { cd, sc } }
+                1 => new[] { new[] { t, n, cn, l, a, c, d, ag, r, cd, sc } },
+                2 => new[] { new[] { t, n, cn, l, a }, new[] { c, d, ag, r, cd, sc } },
+                4 => new[] { new[] { t, n }, new[] { cn, l, a }, new[] { c, d, ag, r }, new[] { cd, sc } },
+                _ => new[] { new[] { t, n, cn, l, a }, new[] { h, m, c, d, ag, r }, new[] { cd, sc } }
             };
         return string.Join("|", grid.Select(col => string.Join(",", col)));
     }
@@ -313,6 +360,9 @@ public partial class WorkbenchView : UserControl
         SetRows(NoticeItems, TxtNoticeEmpty, m.NoticeRows);
         TxtNoticeMeta.Text = m.NoticeMeta;
 
+        SetRows(CustomNoteItems, TxtCustomNoteEmpty, m.CustomNoteRows);
+        TxtCustomNoteMeta.Text = m.CustomNotesMeta;
+
         TxtLedgerValue.Text = m.LedgerText;
 
         AgendaItems.ItemsSource = m.Agenda;
@@ -338,12 +388,23 @@ public partial class WorkbenchView : UserControl
     }
 
     /// <summary>
+    /// 长内容是否换行：开 → 行文字铺开、不省略；关 → 一行摘要 + 省略号（悬停仍能看全文）。
+    /// <para>★ 两个属性一起改：只关省略号不换行，最后一行会被裁成半行且没有「…」提示。</para>
+    /// </summary>
+    private void ApplyRowWrap(bool wrap)
+    {
+        RowTextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        RowTextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+    }
+
+    /// <summary>
     /// 教室机与教师机共用一套卡片和拖动布局，只把「谁的工作台」这层文案 / 动作换掉。
     /// ★ 两套文案都要显式写：同一个控件在切账号时会从教室模式切回教师模式。
     /// </summary>
     private void ApplyClassroomChrome(WorkbenchModel m)
     {
         ClassroomMode = m.ClassroomMode;
+        ApplyRowWrap(m.AutoWrap);
         ApplyWorkbenchDisplay(m.ClassroomMode, m.CardTextStyle);
         ApplyCardStyles(m.CardStyles, m.CardTextStyle);
         // 教室机行允许换行，后排看到完整内容；教师机仍是一行摘要 + 悬停
@@ -353,6 +414,8 @@ public partial class WorkbenchView : UserControl
         // 通知公告也走「带 Text / Tip 的行」：一行里写着「置顶 · 标题：内容摘要 · 日期」，
         // 不再只有标题（只有标题时便签的正文色永远没机会出现）
         NoticeItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
+        // 自定义便签与通知同口径：大屏允许换行（后排看全），教师机一行摘要 + 悬停看全文
+        CustomNoteItems.ItemTemplate = m.ClassroomMode ? (DataTemplate)Resources["ClassroomRowTemplate"] : (DataTemplate)Resources["ClassBoardRowTemplate"];
         // 大屏上「本班今日课程」+ 数量 + 切换按钮挤不进一行：数量已经写在卡片底部，这里让位
         TxtLessonMeta.Visibility = m.ClassroomMode ? Visibility.Collapsed : Visibility.Visible;
         if (m.ClassroomMode)
@@ -568,6 +631,7 @@ public partial class WorkbenchView : UserControl
         //   ① 有分段（Head/Sep/Tail）→ 科目/岗位/标题用标题色，内容/人员用正文色；
         //   ② 没分段 → 整行一个颜色（正文色，空则标题色）。
         ApplyOne(WorkspaceModuleKeys.Notice, NoticeItems, rowTpl);
+        ApplyOne(WorkspaceModuleKeys.CustomNotes, CustomNoteItems, rowTpl);
         ApplyOne(WorkspaceModuleKeys.ClassroomHomework, HomeworkItems, rowTpl);
         ApplyOne(WorkspaceModuleKeys.ClassroomMissing, MissingItems, rowTpl);
         ApplyOne(WorkspaceModuleKeys.Duty, DutyItems, rowTpl);
@@ -763,6 +827,7 @@ public partial class WorkbenchView : UserControl
             [WorkspaceModuleKeys.Countdown] = CardCountdown,
             [WorkspaceModuleKeys.Duty] = CardDuty,
             [WorkspaceModuleKeys.Notice] = CardNotice,
+            [WorkspaceModuleKeys.CustomNotes] = CardCustomNotes,
             [WorkspaceModuleKeys.Ledger] = CardLedger,
             [WorkspaceModuleKeys.Agenda] = CardAgenda,
             [WorkspaceModuleKeys.Resources] = CardResources,
@@ -776,6 +841,8 @@ public partial class WorkbenchView : UserControl
             if (on && kv.Key == WorkspaceModuleKeys.Countdown) on = _hasCountdown;
             // 管理员卡：开关开着但没算出行（非管理员账号）也不显示
             if (on && kv.Key == WorkspaceModuleKeys.Admin) on = AdminItems.Items.Count > 0;
+            // 自定义便签卡同理：一张便签都没建过就别占一列（开关是给「以后会建」的老师留的）
+            if (on && kv.Key == WorkspaceModuleKeys.CustomNotes) on = CustomNoteItems.Items.Count > 0;
             kv.Value.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -856,6 +923,7 @@ public partial class WorkbenchView : UserControl
 
         Add(WorkspaceModuleKeys.Todo, CardTodo);
         Add(WorkspaceModuleKeys.Notice, CardNotice);
+        Add(WorkspaceModuleKeys.CustomNotes, CardCustomNotes);
         Add(WorkspaceModuleKeys.Ledger, CardLedger);
         Add(WorkspaceModuleKeys.Admin, CardAdmin);
         Add(WorkspaceModuleKeys.Classes, CardClasses);
@@ -1198,6 +1266,12 @@ public partial class WorkbenchView : UserControl
     internal object? DiagNoticeFirstItem => NoticeItems.ItemsSource?.Cast<object>().FirstOrDefault();
     internal bool DiagNoticeUsesStyledTemplate => ReferenceEquals(NoticeItems.ItemTemplate, Resources["WorkbenchNoteRowTemplate"]);
 
+    /// <summary>行文字是否换行（诊断用：验「长内容自动换行」真的传到了视图）。</summary>
+    internal bool DiagRowWrap => RowTextWrapping == TextWrapping.Wrap;
+
+    /// <summary>行文字是否还用省略号收尾（换行时必须为 false）。</summary>
+    internal bool DiagRowTrimmed => RowTextTrimming != TextTrimming.None;
+
     /// <summary>某张卡是否在自己的 Resources 里覆盖了某个画刷键（诊断用：验「卡头标题有没有被改色」）。</summary>
     internal bool DiagCardHasBrushOverride(string key, string resourceKey)
         => _cards.TryGetValue(key, out var card) && card.Resources.Contains(resourceKey);
@@ -1211,6 +1285,7 @@ public partial class WorkbenchView : UserControl
             WorkspaceModuleKeys.ClassroomMissing => MissingItems,
             WorkspaceModuleKeys.Duty => DutyItems,
             WorkspaceModuleKeys.Notice => NoticeItems,
+            WorkspaceModuleKeys.CustomNotes => CustomNoteItems,
             _ => null
         };
         return host?.ItemsSource?.Cast<object>().FirstOrDefault();
@@ -1226,6 +1301,9 @@ public partial class WorkbenchView : UserControl
     internal bool DiagQuickBarVisible => QuickBar.Visibility == Visibility.Visible;
     internal string DiagClassesTitle => TxtCardClassesTitle.Text;
     internal bool DiagHomeworkVisible => CardHomework.Visibility == Visibility.Visible;
+    /// <summary>任意一张卡当前是不是露着的（诊断用：验「开关开了但没内容 → 不占位」）。</summary>
+    internal bool DiagCardVisible(string key)
+        => _cards.TryGetValue(key, out var card) && card.Visibility == Visibility.Visible;
     internal bool DiagMissingVisible => CardMissing.Visibility == Visibility.Visible;
     internal bool DiagHomeworkEditVisible => BtnHomeworkEdit.Visibility == Visibility.Visible;
     internal bool DiagMissingEditVisible => BtnMissingEdit.Visibility == Visibility.Visible;

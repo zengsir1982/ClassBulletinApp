@@ -127,9 +127,16 @@ internal static class DutyPresentation
         return sb.ToString().Trim('、');
     }
 
-    /// <summary>今日主表要显示的星期：固定「每天」+ 今天。</summary>
-    public static IReadOnlyList<string> TodayDays(DateTime date)
-        => new[] { "每天", BackdropRenderer.WeekDayText(date.DayOfWeek) };
+    /// <summary>
+    /// 今日主表要显示的星期：固定「每天」+ 今天。
+    /// <para>r254：5 天模式下周末没有值日，周六 / 周日只留「每天」，不要把周末那两行又摆出来。</para>
+    /// </summary>
+    public static IReadOnlyList<string> TodayDays(DateTime date, int weekDays = 7)
+    {
+        string week = BackdropRenderer.WeekDayText(date.DayOfWeek);
+        if (weekDays == 5 && (week == "周六" || week == "周日")) return new[] { "每天" };
+        return new[] { "每天", week };
+    }
 
     /// <summary>展示模式按钮 / 下拉上的中文标签。</summary>
     public static string ModeLabel(string mode) => mode switch

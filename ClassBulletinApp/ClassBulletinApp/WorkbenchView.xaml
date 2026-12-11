@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:sys="clr-namespace:System;assembly=mscorlib"
+             xmlns:local="clr-namespace:ClassBulletinApp"
              Background="Transparent">
     <UserControl.Resources>
         <!-- 教室机大屏字号：默认值与教师机完全一致；教室模式下按所选正文字号同比例放大。
@@ -46,10 +47,14 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="FontSize" Value="{DynamicResource WbLinkSize}"/>
         </Style>
-        <!-- 一行摘要：通知 / 值日 / 资料 / 管理员工具 共用，省得每个卡各写一份模板 -->
+        <!-- 一行摘要：通知 / 值日 / 资料 / 管理员工具 共用，省得每个卡各写一份模板。
+             ★ 换不换行由「长内容自动换行」开关决定：RowTextWrapping / RowTextTrimming
+               是 WorkbenchView 上的依赖属性，模板里向上找即可，不用为两种模式各备一套模板。 -->
         <DataTemplate x:Key="WorkbenchRowTemplate">
             <TextBlock Text="{Binding}" FontSize="{DynamicResource WbRowSize}" Foreground="{DynamicResource BodyBrush}"
-                       Margin="{DynamicResource WbRowMargin}" TextTrimming="CharacterEllipsis"/>
+                       Margin="{DynamicResource WbRowMargin}"
+                       TextWrapping="{Binding RowTextWrapping, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
+                       TextTrimming="{Binding RowTextTrimming, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"/>
         </DataTemplate>
         <!-- 「跟随便签」专用行：一行里最多两段，各自跟便签的标题色 / 正文色。
              ① Head + Sep + Tail = 分段（科目：内容 / 岗位 · 人员 / 标题：摘要 · 日期）
@@ -57,7 +62,9 @@
              ★ 空 Run 不占宽度，所以两种走法共用这一个模板，不用准备两套数据。 -->
         <DataTemplate x:Key="WorkbenchNoteRowTemplate">
             <TextBlock FontSize="{DynamicResource WbRowSize}" FontWeight="{Binding Weight}"
-                       Margin="{DynamicResource WbRowMargin}" TextTrimming="CharacterEllipsis"
+                       Margin="{DynamicResource WbRowMargin}"
+                       TextWrapping="{Binding RowTextWrapping, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
+                       TextTrimming="{Binding RowTextTrimming, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
                        ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350">
                 <Run Text="{Binding Head, Mode=OneWay}" Foreground="{Binding HeadForeground, Mode=OneWay}"/>
                 <Run Text="{Binding Sep, Mode=OneWay}" Foreground="{Binding HeadForeground, Mode=OneWay}"/>
@@ -65,18 +72,23 @@
                 <Run Text="{Binding Text, Mode=OneWay}" Foreground="{Binding Foreground, Mode=OneWay}"/>
             </TextBlock>
         </DataTemplate>
-        <!-- 班级行：摘要一行，详情靠悬停（作业哪几科、缺交是谁，一行放不下） -->
+        <!-- 班级行：默认摘要一行，详情靠悬停（作业哪几科、缺交是谁，一行放不下）；
+             打开「长内容自动换行」后整行铺开，信息不再被省略号吃掉 -->
         <DataTemplate x:Key="ClassBoardRowTemplate">
             <TextBlock Text="{Binding Text}" FontSize="{DynamicResource WbRowSize}" Foreground="{DynamicResource BodyBrush}"
-                       TextTrimming="CharacterEllipsis"
+                       TextWrapping="{Binding RowTextWrapping, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
+                       TextTrimming="{Binding RowTextTrimming, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
                        ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350"/>
         </DataTemplate>
-        <!-- 教室机大屏行：允许换行，后排看到的是完整内容而不是省略号；颜色/粗细跟随卡片正文设置 -->
+        <!-- 教室机大屏行：默认允许换行，后排看到的是完整内容而不是省略号；颜色/粗细跟随卡片正文设置。
+             ★ r256：换行也交给同一个开关（ClassroomAutoWrap，默认开）—— 想在屏上多放几张卡的可以关掉 -->
         <DataTemplate x:Key="ClassroomRowTemplate">
             <TextBlock Text="{Binding Text}" FontSize="{DynamicResource WbRowSize}"
                        Foreground="{DynamicResource WbContentBrush}"
                        FontWeight="{DynamicResource WbContentWeight}"
-                       TextWrapping="Wrap" Margin="{DynamicResource WbRowMargin}"
+                       TextWrapping="{Binding RowTextWrapping, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
+                       TextTrimming="{Binding RowTextTrimming, RelativeSource={RelativeSource AncestorType={x:Type local:WorkbenchView}}}"
+                       Margin="{DynamicResource WbRowMargin}"
                        ToolTip="{Binding TipOrNull}" ToolTipService.InitialShowDelay="350"/>
         </DataTemplate>
         <!-- 可点选的行（任教班）：选中态用主色浅底，不用系统蓝；行距压紧，6 个班也放得下 -->
@@ -190,6 +202,27 @@
                         <ItemsControl x:Name="NoticeItems" Margin="0,8,0,0"
                                       ItemTemplate="{StaticResource WorkbenchRowTemplate}"/>
                         <TextBlock x:Name="TxtNoticeEmpty" Text="近期没有通知。"
+                                   FontSize="{DynamicResource WbMetaSize}" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 自定义便签卡（r254）：老师自己记的便签摊在工作台上，一行一张。
+                     和「通知公告」分开：通知是发给别人的、会同步出去；自定义便签只在本机、自己看。
+                     一张便签都没有时整张卡不出场（ApplyModules 里判空），免得空占一列。 -->
+                <Border x:Name="CardCustomNotes" Style="{StaticResource AppCard}" Padding="{DynamicResource WbCardPadding}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <!-- 点进去就是自定义便签编辑窗：新建 / 改文字 / 换主题 / 显示隐藏都在里面 -->
+                            <Button Content="编辑便签 ›" Tag="customnoteedit" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"
+                                    ToolTip="打开自定义便签编辑窗（新建 / 改文字 / 换主题，也能把便签收起或叫回桌面）"/>
+                            <TextBlock Text="自定义便签" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock x:Name="TxtCustomNoteMeta" Text="" Style="{StaticResource WorkbenchMeta}"
+                                       Margin="8,0,0,0"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="CustomNoteItems" Margin="0,8,0,0"
+                                      ItemTemplate="{StaticResource WorkbenchRowTemplate}"/>
+                        <TextBlock x:Name="TxtCustomNoteEmpty" Text="还没有自定义便签。"
                                    FontSize="{DynamicResource WbMetaSize}" Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>

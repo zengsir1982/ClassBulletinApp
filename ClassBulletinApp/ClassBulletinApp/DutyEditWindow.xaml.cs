@@ -56,8 +56,50 @@ public partial class DutyEditWindow : Window
     internal int RoleCount => RoleNames.Count();
     internal bool LastRowIsAdd => _roleRows.Count > 0 && ReferenceEquals(_roleRows[_roleRows.Count - 1], _addRow);
 
+    /// <summary>r254 诊断：周表此刻摆了几行（5 天 = 6 行，7 天 = 8 行）。</summary>
+    internal int WeekRowCount => _rows.Count;
+
+    /// <summary>r254 诊断：矩阵下方那句「周末安排还在」的提示，此刻是否露着 / 说了什么。</summary>
+    internal bool WeekDaysHintVisible => TxtWeekDaysHint != null && TxtWeekDaysHint.Visibility == Visibility.Visible;
+    internal string WeekDaysHintText => TxtWeekDaysHint?.Text ?? "";
+
+    /// <summary>r254 诊断：读一格的内容（当天那行不在视图里时返回空串，正好用来验「确实藏起来了」）。</summary>
+    internal string WeekCellText(string day, string role)
+        => _rows.FirstOrDefault(r => string.Equals(r.Day, day, StringComparison.Ordinal))
+                ?.Cells.FirstOrDefault(c => string.Equals(c.Role, role, StringComparison.Ordinal))
+                ?.Names ?? "";
+
+    /// <summary>r254 诊断：往草稿里塞一条安排（只在内存里，不落盘），用来造「周末还有数据」的场景。</summary>
+    internal void DiagSeedDuty(string day, string role, string names)
+    {
+        // 岗位列表里没有这一列就先补上（跟真人「先加岗位、再填格子」一个顺序），否则矩阵里没这列
+        if (!_roleRows.Any(r => !r.IsAddRow && string.Equals(r.Name, role, StringComparison.Ordinal)))
+            AddRoleCore(role);
+        _draft.Items.Add(new DutyItem { Day = day, Duty = role, Names = names });
+        _merged.Clear();
+        _merged.AddRange(DutyPresentation.Merge(_draft));
+        RebuildMatrix();
+        UpdateWeekDaysHint();
+    }
+
+    /// <summary>r254 诊断：像真人一样拨「5 天 / 7 天」下拉（走真实的 SelectionChanged）。</summary>
+    internal void DiagSelectWeekDays(int days)
+    {
+        foreach (var item in CbWeekDays.Items)
+        {
+            if (item is global::System.Windows.Controls.ComboBoxItem ci && (ci.Tag as string) == days.ToString())
+            {
+                CbWeekDays.SelectedItem = ci;
+                return;
+            }
+        }
+    }
+
     private string _theme = "green";
     private bool _loading;
+
+    /// <summary>r254：给「5 天 / 7 天」下拉灌初值时压住 SelectionChanged，别触发重建矩阵。</summary>
+    private bool _loadingWeekDays;
 
     /// <summary>r69 沿用：全窗一条字体工具条，按焦点切换作用对象。</summary>
     private FocusStyleBinder? _binder;
@@ -108,9 +150,14 @@ public partial class DutyEditWindow : Window
         public SolidColorBrush Background { get; init; } = Brushes.White;
     }
 
+    /// <summary>主题下拉右边那枚「显示 / 隐藏便签」按钮的桥，窗口关掉时自己摘事件。</summary>
+    private NoteVisibilityButtonBinder? _visibleBinder;
+
     public DutyEditWindow()
     {
         InitializeComponent();
+
+        _visibleBinder = new NoteVisibilityButtonBinder(BtnToggleVisible, NoteKind.Duty);
 
         _draft = Clone(Store.LoadDuty());
         _originalItems = (_draft.Items ?? new List<DutyItem>()).ToList();
@@ -172,6 +219,17 @@ public partial class DutyEditWindow : Window
             if (m == mode) CbViewMode.SelectedItem = item;
         }
 
+        // r254：周表显示几天（5 = 工作日，7 = 含周末）。老数据 0 一律按 7 显示。
+        _loadingWeekDays = true;
+        int weekDays = _draft.EffectiveWeekDays;
+        foreach (global::System.Windows.Controls.ComboBoxItem ci in CbWeekDays.Items)
+        {
+            if ((ci.Tag as string) == weekDays.ToString()) { CbWeekDays.SelectedItem = ci; break; }
+        }
+        if (CbWeekDays.SelectedItem == null && CbWeekDays.Items.Count > 1)
+            CbWeekDays.SelectedIndex = 1;
+        _loadingWeekDays = false;
+
         LbRoles.ItemsSource = _roleRows;
         RebuildMatrix();
 
@@ -217,6 +275,7 @@ public partial class DutyEditWindow : Window
         OnlyToday = b.OnlyToday,
         Roles = (b.Roles ?? new List<DutyRole>()).Select(x => x.Clone()).ToList(),
         ViewMode = b.ViewMode ?? "",
+        WeekDays = b.WeekDays,
         UpdatedAt = b.UpdatedAt,
         Items = (b.Items ?? new List<DutyItem>())
             .Select(x => new DutyItem
@@ -520,6 +579,70 @@ public partial class DutyEditWindow : Window
         return map;
     }
 
+    /// <summary>周表行：一天一行，含「每天」。</summary>
+    private void CbWeekDays_SelectionChanged(object sender, global::System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_loadingWeekDays || _loading) return;
+        int days = (CbWeekDays.SelectedItem as global::System.Windows.Controls.ComboBoxItem)?.Tag as string == "5" ? 5 : 7;
+        if (_draft.EffectiveWeekDays == days) return;
+        _draft.WeekDays = days;
+        StashHiddenTypedCells();   // 必须在 RebuildMatrix 之前：那几行马上就要被丢掉了
+        RebuildMatrix();
+        UpdateWeekDaysHint();
+    }
+
+    /// <summary>
+    /// 把「马上就要看不见的那几天」里已经敲进去的人名收进 <c>_merged</c>。
+    /// <para>★ 不收这一步会丢东西：切到 5 天后矩阵只重建 6 行，周末两行连同里面的文字一起消失；
+    /// 再切回 7 天时那些格子只能从 <c>_merged</c> 取原文，刚敲的字就白敲了。</para>
+    /// <para>收进 _merged 还有个好处 —— 保存时按 (星期, 岗位) 找得到它，不会被当成「旧条目」打墓碑。</para>
+    /// </summary>
+    private void StashHiddenTypedCells()
+    {
+        var visible = new HashSet<string>(DutyItem.DaysFor(_draft.EffectiveWeekDays), StringComparer.Ordinal);
+        foreach (var kv in CollectCurrentCells())
+        {
+            int cut = kv.Key.IndexOf(KeySep, StringComparison.Ordinal);
+            if (cut < 0) continue;
+            string day = kv.Key[..cut];
+            string role = kv.Key[(cut + KeySep.Length)..];
+            if (visible.Contains(day)) continue;
+
+            var entry = _merged.FirstOrDefault(x => x.Day == day && x.Role == role);
+            if (entry == null) _merged.Add(new DutyMatrixEntry { Day = day, Role = role, Names = kv.Value });
+            else entry.Names = kv.Value;
+        }
+    }
+
+    /// <summary>当前界面上选的周表天数。</summary>
+    private int SelectedWeekDays
+        => (CbWeekDays.SelectedItem as global::System.Windows.Controls.ComboBoxItem)?.Tag as string == "5" ? 5 : 7;
+
+    /// <summary>
+    /// 5 天视图下如果周六 / 周日还有安排，明确说一句「没删，切过去就能改」。
+    /// <para>★ 不说这一句，老师切到 5 天看见周末那两行没了，第一反应是"我排的值日丢了"。</para>
+    /// <para>条数从 _merged 数（不是从界面行数）：周末那两行此刻本来就不在界面上，
+    /// 而且刚敲进去还没保存的也会被 StashHiddenTypedCells 收进来，数它才准。</para>
+    /// </summary>
+    private void UpdateWeekDaysHint()
+    {
+        if (TxtWeekDaysHint == null) return;
+        if (SelectedWeekDays != 5)
+        {
+            TxtWeekDaysHint.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        int total = _merged.Count(x =>
+            (string.Equals(x.Day, "周六", StringComparison.Ordinal) || string.Equals(x.Day, "周日", StringComparison.Ordinal))
+            && !string.IsNullOrWhiteSpace(x.Names));
+
+        TxtWeekDaysHint.Text = total > 0
+            ? "本班还有 " + total + " 条周末（周六 / 周日）安排，5 天视图里不显示。切到「7 天（含周末）」就能看和改 —— 数据一直留着，没有删。"
+            : "当前是 5 天视图：只排「每天 + 周一至周五」。周末要排的话切到「7 天（含周末）」。";
+        TxtWeekDaysHint.Visibility = Visibility.Visible;
+    }
+
     private void RebuildMatrix()
     {
         var current = _rows.Count > 0 ? CollectCurrentCells() : new Dictionary<string, string>(StringComparer.Ordinal);
@@ -550,7 +673,8 @@ public partial class DutyEditWindow : Window
             });
         }
 
-        foreach (string day in DutyItem.DayNames)
+        // r254：按「5 天 / 7 天」摆行；让这一处与便签、壁纸共用同一个列表，避免三处口径不一致
+        foreach (string day in DutyItem.DaysFor(_draft.EffectiveWeekDays))
         {
             var row = new MatrixRow { Day = day };
             foreach (string role in names)
@@ -685,9 +809,15 @@ public partial class DutyEditWindow : Window
             }
 
             // 没被任何单元格采用的旧条目（删岗位 / 清空 / 改星期）一律打墓碑，不物理删
+            // ★ r254：5 天视图下矩阵里根本没有周六 / 周日那几行，这些条目当然不在 used 里 ——
+            //   不能顺手当「被删掉」打墓碑，否则老师切到 5 天保存一次，周末安排就真没了，
+            //   跟界面上那句「数据一直留着」直接打架。只处理「本来该显示却没被采用」的那些天。
+            var visibleDays = new HashSet<string>(DutyItem.DaysFor(SelectedWeekDays), StringComparer.Ordinal);
             foreach (var old in _originalItems)
             {
                 if (used.Contains(old)) continue;
+                string oldDay = string.IsNullOrWhiteSpace(old.Day) ? "周一" : old.Day.Trim();
+                if (!visibleDays.Contains(oldDay)) continue;
                 old.Deleted = true;
                 old.Names = "";
                 if (!_tombstones.Contains(old)) _tombstones.Add(old);
@@ -721,6 +851,8 @@ public partial class DutyEditWindow : Window
                 OnlyToday = viewMode != DutyViewModes.Week,
                 Roles = roles,
                 ViewMode = viewMode,
+                // r254：周表 5 天 / 7 天只影响「显示几天」，数据一条不删
+                WeekDays = SelectedWeekDays,
                 Items = live.Concat(_tombstones).Distinct().ToList(),
                 UpdatedAt = DateTime.Now
             };

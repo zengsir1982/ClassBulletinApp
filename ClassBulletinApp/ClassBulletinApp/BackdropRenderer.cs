@@ -1036,8 +1036,10 @@ public static class BackdropRenderer
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48 * scale) });
             foreach (var _ in roles)
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(78 * scale, ScaleFont(bodySize) * 4.4)) });
+            // r254：壁纸上的周矩阵也按 5 / 7 天摆（与便签、编辑矩阵共用同一个列表）
+            var dutyDays = DutyItem.DaysFor(board.EffectiveWeekDays);
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            foreach (var _ in DutyItem.DayNames) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            foreach (var _ in dutyDays) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var corner = Cell("星期", daySize, dayColorNormal, dayWeight, false, true);
             Grid.SetRow(corner, 0); Grid.SetColumn(corner, 0); grid.Children.Add(corner);
@@ -1047,9 +1049,9 @@ public static class BackdropRenderer
                 Grid.SetRow(h, 0); Grid.SetColumn(h, c + 1); grid.Children.Add(h);
             }
 
-            for (int r = 0; r < DutyItem.DayNames.Length; r++)
+            for (int r = 0; r < dutyDays.Length; r++)
             {
-                string day = DutyItem.DayNames[r];
+                string day = dutyDays[r];
                 bool today = board.HighlightToday && !string.Equals(day, "每天", StringComparison.Ordinal)
                              && string.Equals(day, todayName, StringComparison.Ordinal);
                 var dayCell = Cell(day, daySize, today ? dayColorToday : dayColorNormal, dayWeight, today, false);
@@ -1073,7 +1075,7 @@ public static class BackdropRenderer
         FrameworkElement Today()
         {
             var wrap = new StackPanel();
-            var days = DutyPresentation.TodayDays(DateTime.Today);
+            var days = DutyPresentation.TodayDays(DateTime.Today, board.EffectiveWeekDays);
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1115,7 +1117,7 @@ public static class BackdropRenderer
             foreach (string role in roles)
             {
                 var lines = new List<string>();
-                foreach (string day in DutyItem.DayNames)
+                foreach (string day in DutyItem.DaysFor(board.EffectiveWeekDays))
                 {
                     string names = DutyPresentation.CellText(merged, day, role);
                     if (!string.IsNullOrWhiteSpace(names)) lines.Add(day + "　" + names);

@@ -43,9 +43,14 @@ public partial class MissingEditWindow : Window
         public HomeworkTheme Theme { get; init; } = new();
     }
 
+    /// <summary>主题下拉右边那枚「显示 / 隐藏便签」按钮的桥，窗口关掉时自己摘事件。</summary>
+    private NoteVisibilityButtonBinder? _visibleBinder;
+
     public MissingEditWindow(MissingBoard board)
     {
         InitializeComponent();
+
+        _visibleBinder = new NoteVisibilityButtonBinder(BtnToggleVisible, NoteKind.Missing);
 
         _source = board ?? new MissingBoard();
         _theme = string.IsNullOrWhiteSpace(_source.Theme) ? "pink" : _source.Theme;

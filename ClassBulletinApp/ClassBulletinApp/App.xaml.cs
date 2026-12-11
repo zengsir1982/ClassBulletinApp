@@ -422,6 +422,8 @@ public partial class App : System.Windows.Application
                     "deskpinholdfull" => DiagDeskPinCompactShot(locked: true, hold: 0.97),
                     "deskpineditlock" => DiagDeskPinEditShot(),
                     "workbench" => DiagWorkbenchView(),
+                    // r255：「长内容自动换行」打开后的同一屏（与 workbench 对比看被省略号吃掉的内容）
+                    "workbenchwrap" => DiagWorkbenchView(autoWrap: true),
                     "workbenchadmin" => DiagWorkbenchAdminView(),
                     "workbenchonlymine" => DiagWorkbenchOnlyMineView(),
                     // r206：拖动过的摆放（今日我的课挪到第一列、通知公告挪到第三列）
@@ -447,23 +449,34 @@ public partial class App : System.Windows.Application
                     "maindisplay" => new MainWindow { InitialTabIndex = 2 },
                     // r169：显示设置页滚到底 —— 界面主题（配色方案下拉）与玻璃底色在首屏之外
                     "maindisplayend" => new MainWindow { InitialTabIndex = 2, DisplayScrollEnd = true },
+                    // r254：外观组四页（一级导航第 6 组）
+                    // r254：外观组五页（10 界面主题 / 11 课表 / 12 通知 / 13 背景 / 14 贴桌面）
+                    "appearance" => new MainWindow { InitialTabIndex = 10 },
+                    "appearanceapp" => new MainWindow { InitialTabIndex = 11 },
+                    "appearancenotice" => new MainWindow { InitialTabIndex = 12 },
+                    "appearancebackdrop" => new MainWindow { InitialTabIndex = 13 },
+                    "appearancedeskpin" => new MainWindow { InitialTabIndex = 14 },
                     "mainnotice" => new MainWindow { InitialTabIndex = 4 },
                     "mainhw" => new MainWindow { InitialTabIndex = 5 },
                     "mainnotes" => new MainWindow { InitialTabIndex = 5, NotesScrollEnd = true },
                     "maininfo" => new MainWindow { InitialTabIndex = 6 },
                     "maininfoopen" => new MainWindow { InitialTabIndex = 6, InfoSettingsExpanded = true },
-                    "boardsend" => new BoardSendWindow(new[] { "八年级(1)班" }, null),
-                    "boardsendduty" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityDuty),
+                    // r255：发布窗是玻璃外壳，不铺衬底时 RenderTargetBitmap 会把透明区域拍成黑块
+                    //       （文本框周围一圈黑、复选框文字看不见）。帮助配图要用，统一走 DiagBoardSendShot。
+                    "boardsend" => DiagBoardSendShot(null),
+                    "boardsendduty" => DiagBoardSendShot(BoardSyncConsts.EntityDuty),
                     // r207：工作台「安排值日」进来的样子 —— 星期预选今天，不用自己把周一改成周三
-                    "dutyfromcard" => new BoardSendWindow(new[] { "八年级(1)班" },
-                        BoardSyncConsts.EntityDuty, TodayDutyNameForShot()),
+                    "dutyfromcard" => DiagBoardSendShot(BoardSyncConsts.EntityDuty, TodayDutyNameForShot()),
                     // r161：缺交名单形态（帮助配图用；duty 那张是值日，别混用）
-                    "boardsendmissing" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityMissing),
+                    "boardsendmissing" => DiagBoardSendShot(BoardSyncConsts.EntityMissing),
                     "boardsendweek" => DiagBoardSendWeekly(),
-                    "boardsendnotice" => new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice),
+                    "boardsendnotice" => DiagBoardSendShot(BoardSyncConsts.EntityNotice),
                     // r211：勾上「大屏提醒」并选「上课也提醒」，供二次确认文案对照
                     "boardsendremind" => DiagBoardSendRemind(),
                     "classroomworkbench" => DiagClassroomWorkbenchView(),
+                    // r256：教室机大屏也吃「长内容自动换行」——折行（默认，后排看得全）vs 省高度的一行摘要
+                    "classroomworkbenchwrap" => DiagClassroomWorkbenchView(autoWrap: true),
+                    "classroomworkbenchnowrap" => DiagClassroomWorkbenchView(autoWrap: false),
                     // r222/r223：电教管理员教室机的大屏标题 + 只看当前两节课
                     "classroomadmintitle" => DiagClassroomAdminTitleView(),
                     // r246：教室机四张卡都「跟随便签」—— 科目 / 岗位 / 通知内容各自跟自己的颜色
@@ -2017,6 +2030,9 @@ public partial class App : System.Windows.Application
                 catch (Exception ex)
                 {
                     sb.AppendLine("FAIL " + name + " :: " + ex.GetType().Name + ": " + ex.Message);
+                    // 光有类型和消息定位不到哪一行：把最内层栈帧带进日志（只在失败时写）
+                    try { sb.AppendLine("     " + (ex.InnerException ?? ex).StackTrace?.Replace("\n", "\n     ").TrimEnd()); }
+                    catch { }
                 }
             }
 
@@ -2052,7 +2068,7 @@ public partial class App : System.Windows.Application
                     throw new Exception("信息管理页同步设置区控件缺失（语音 / 台账保留天数 / 自动增加）");
                 return w;
             });
-            Check("MainWindow 新导航（侧栏 5 组）", () =>
+            Check("MainWindow 新导航（侧栏 6 组）", () =>
             {
                 var w = new MainWindow();
                 if (w.FindName("NavBtnToday") == null || w.FindName("NavBtnWeek") == null
@@ -2060,23 +2076,199 @@ public partial class App : System.Windows.Application
                     || w.FindName("NavBtnSetting") == null || w.FindName("SubNavHost") == null
                     || w.FindName("TabToday") == null || w.FindName("TxtTodaySubtitle") == null)
                     throw new Exception("新导航控件缺失");
+                // r254：外观组成了一级导航（侧栏 5 组 → 6 组），五页追加在末尾 10~14
+                if (w.FindName("NavBtnAppearance") == null || w.FindName("SubNavAppearance") == null)
+                    throw new Exception("外观导航控件缺失");
                 // 铁律：原有 0~8 索引一个都不许动，「今日」只能追加在末尾
-                string[] expect = { "周课程表", "数据管理", "显示设置", "提醒设置", "通知公告",
-                                    "便签管理", "信息管理", "用户中心", "关于" };
-                if (w.MainTabs.Items.Count != 10)
+                string[] expect = { "周课程表", "数据管理", "展示与交互", "提醒设置", "通知公告",
+                                    "便签管理", "信息管理", "用户中心", "关于", "工作台",
+                                    "界面主题", "课表悬浮窗", "通知悬浮窗", "桌面背景", "贴桌面" };
+                if (w.MainTabs.Items.Count != 15)
                     throw new Exception("TabControl 项数被改动：" + w.MainTabs.Items.Count + " 项");
                 for (int i = 0; i < expect.Length; i++)
                     if (w.MainTabs.Items[i] is not System.Windows.Controls.TabItem ti
                         || !string.Equals(ti.Header as string, expect[i], StringComparison.Ordinal))
                         throw new Exception("原有 Tab 顺序被改动，下标 " + i);
                 if (!ReferenceEquals(w.MainTabs.Items[9], w.FindName("TabToday")))
-                    throw new Exception("今日页不在末尾 index 9");
+                    throw new Exception("今日页不在 index 9");
                 return w;
             });
             Check("MainWindow 今日首页（index 9）", () =>
             {
                 var w = new MainWindow { InitialTabIndex = 9 };
                 if (w.MainTabs.SelectedIndex != 9) throw new Exception("今日页索引不是 9");
+                return w;
+            });
+            // r255：外观挪到「设置」上面，设置压到侧栏最下 —— 组号、页标题、二级条三处要一起对，
+            // 只改一处就会出现「点外观、标题写设置」这种串台。
+            Check("r255 侧栏组序（外观在上、设置最下）", () =>
+            {
+                var w = new MainWindow();
+                // 0 课程表 / 1~3 内容与设置旧页 / 4,5 内容 / 6 消息 / 7,8 设置 / 9 工作台 / 10~14 外观
+                int[] expect = { 1, 5, 5, 5, 2, 2, 3, 5, 5, 0, 4, 4, 4, 4, 4 };
+                for (int i = 0; i < expect.Length; i++)
+                    if (ClassBulletinApp.MainWindow.DiagNavGroupOf(i) != expect[i])
+                        throw new Exception("页 " + i + " 的组号不对："
+                            + ClassBulletinApp.MainWindow.DiagNavGroupOf(i) + " ≠ " + expect[i]);
+                // 二级条：外观与设置各一条，默认只露一条（露的是当前组那条）
+                if (w.FindName("SubNavAppearance") is not System.Windows.FrameworkElement sa
+                    || w.FindName("SubNavSetting") is not System.Windows.FrameworkElement ss)
+                    throw new Exception("外观 / 设置二级条缺失");
+                if (sa.Visibility == ss.Visibility)
+                    throw new Exception("外观与设置的二级条不该同时显示或同时收起");
+                return w;
+            });
+            Check("r255 侧栏组序 · 页标题跟组", () =>
+            {
+                // 每组挑一个页建一次窗：标题必须说对组名，说错了就是 GroupOfTab 与 ApplyNavGroup 分叉了
+                (int tab, string title)[] cases =
+                {
+                    (9, "工作台"), (0, "课程表"), (4, "内容"), (6, "消息"),
+                    (10, "外观"), (2, "设置")
+                };
+                foreach (var (tab, title) in cases)
+                {
+                    var w = new MainWindow { InitialTabIndex = tab };
+                    if (!string.Equals(w.DiagPageTitle, title, StringComparison.Ordinal))
+                        throw new Exception("页 " + tab + " 的标题应为「" + title + "」，实际「" + w.DiagPageTitle + "」");
+                    w.Close();
+                }
+                return null;
+            });
+            Check("r255 侧栏收窄时「外观」只剩图标", () =>
+            {
+                var w = new MainWindow();
+                // 侧栏图标化的名单里漏掉一个按钮，那个按钮的文字就会在只剩图标时格外显眼
+                foreach (var name in new[] { "NavBtnToday", "NavBtnWeek", "NavBtnContent", "NavBtnMessage", "NavBtnAppearance", "NavBtnSetting" })
+                {
+                    if (!w.DiagNavLabelVisible(name)) throw new Exception("展开态下 " + name + " 没有文字标签");
+                    if (ClassBulletinApp.MainWindow.DiagNavLabelVisibleAfterCompact(w, name))
+                        throw new Exception("收窄后 " + name + " 的文字还在（名单里漏了这一项）");
+                }
+                return w;
+            });
+            Check("r255 悬浮开关搬到外观页且随状态变色", () =>
+            {
+                var w = new MainWindow();
+                (string name, string ownerTab)[] pairs =
+                {
+                    ("BtnToggleSch", "课表悬浮窗"), ("BtnToggleNot", "通知悬浮窗")
+                };
+                foreach (var (name, ownerTab) in pairs)
+                {
+                    if (w.FindName(name) is not System.Windows.Controls.Button b)
+                        throw new Exception(name + " 缺失");
+                    string text = b.Content as string ?? "";
+                    bool on = text.EndsWith("已开启", StringComparison.Ordinal);
+                    string look = w.DiagSwitchLook(name);
+                    if (look != (on ? "primary" : "soft"))
+                        throw new Exception(name + " 外观与状态不符：" + text + " / " + look);
+                    // 搬页之后必须真的落在对应的外观页里，不能只是「还在窗口某处」
+                    if (!string.Equals(ClassBulletinApp.MainWindow.DiagOwningTabHeader(b), ownerTab, StringComparison.Ordinal))
+                        throw new Exception(name + " 不在「" + ownerTab + "」页里");
+                }
+                return w;
+            });
+            Check("r256 侧栏点击落到对的组（外观/设置别反）", () =>
+            {
+                // ★ 用户实测报的 bug：点「设置」打开的是外观、点「外观」打开的是设置。
+                //   原因就是 NavGroup_Click 里那份 Tag→组号 映射没跟着对调。
+                //   这条断言要求「真的点按钮」，不能只验页索引对应的组号。
+                var w = new MainWindow { InitialTabIndex = 9 };
+                (string Btn, string Title, int Tab)[] cases =
+                {
+                    ("NavBtnAppearance", "外观", 10),
+                    ("NavBtnSetting", "设置", 2),
+                    ("NavBtnContent", "内容", 5),
+                    ("NavBtnMessage", "消息", 6),
+                    ("NavBtnWeek", "课程表", 0),
+                    ("NavBtnToday", "工作台", 9),
+                };
+                foreach (var (btn, title, tab) in cases)
+                {
+                    var r = w.DiagClickNav(btn);
+                    if (!string.Equals(r.Title, title, StringComparison.Ordinal))
+                        throw new Exception("点 " + btn + " 后页标题是「" + r.Title + "」，应为「" + title + "」");
+                    if (r.Tab != tab)
+                        throw new Exception("点 " + btn + " 后落到第 " + r.Tab + " 页，应为 " + tab);
+                }
+                return w;
+            });
+            Check("r256 外观›通知悬浮窗：开关旁「编辑通知公告」直达入口", () =>
+            {
+                // ★ 只验「按钮在 XAML 里」不够：真点一次 Button.ClickEvent，确认路由接到了通知编辑窗。
+                //   诊断模式里 OpenNotificationEditor 不弹模态框、只计数（否则 headless 会卡死）。
+                var w = new MainWindow { InitialTabIndex = 12 };
+                if (!w.DiagFloatNoticeEditShown) throw new Exception("通知悬浮开关旁看不到「编辑通知公告」按钮");
+                if (!w.DiagFloatNoticeEditOnSwitchRow) throw new Exception("编辑按钮没和通知悬浮开关放在同一行");
+                // ★ App 类里裸写 MainWindow 会命中 Application.MainWindow 属性（Window 类型），必须全限定类名
+                int before = ClassBulletinApp.MainWindow.DiagNoticeEditorOpenCount;
+                w.DiagClickFloatNoticeEdit();
+                if (ClassBulletinApp.MainWindow.DiagNoticeEditorOpenCount != before + 1)
+                    throw new Exception("点了「编辑通知公告」没有打开通知编辑窗");
+                return w;
+            });
+            Check("r256 工作台设置窗：换行项两种身份都能调", () =>
+            {
+                // ★ 实测反馈两次：
+                //   ① 教室机模式下把这张卡整个隐藏 → 用户以为"功能没做"；
+                //   ② 改成"显示但置灰" → 用户明确要求"教室机也需要换行"。
+                //   最终规则：两种身份都显示、都能改；教室机默认**勾上**（= 原来整行折行的老观感），
+                //   教师机默认不勾（一行摘要 + 悬停），各自只影响本机。
+                bool oldClassroom = Store.LoadSettings().BoardSyncIsClassroom;
+                bool oldTeacherWrap = Store.LoadSettings().WorkspaceAutoWrap;
+                bool oldClassWrap = Store.LoadSettings().ClassroomAutoWrap;
+                WorkbenchSettingsWindow? teacher = null, classroom = null;
+                try
+                {
+                    var st = Store.LoadSettings();
+                    st.BoardSyncIsClassroom = false;
+                    st.WorkspaceAutoWrap = false;          // 断言默认值，先把用户可能改过的值挪开
+                    Store.SaveSettings(st);
+                    teacher = new WorkbenchSettingsWindow();
+                    if (!teacher.DiagWrapCardShown) throw new Exception("教师机上看不到「长内容自动换行」卡");
+                    if (!teacher.DiagWrapEnabled) throw new Exception("教师机上换行勾选框不可改");
+                    if (teacher.DiagWrapChecked) throw new Exception("教师机默认不该勾上换行");
+
+                    st = Store.LoadSettings();
+                    st.BoardSyncIsClassroom = true;
+                    st.ClassroomAutoWrap = true;
+                    Store.SaveSettings(st);
+                    classroom = new WorkbenchSettingsWindow();
+                    if (!classroom.DiagWrapCardShown) throw new Exception("教室机把换行卡藏起来了（应显示）");
+                    if (!classroom.DiagWrapEnabled) throw new Exception("教室机上换行勾选框不可改（用户要求教室机也能换行）");
+                    if (!classroom.DiagWrapChecked) throw new Exception("教室机默认应勾上换行（保持整行折行老观感）");
+                    if (!classroom.DiagWrapHint.Contains("后排")) throw new Exception("教室机没有把「大屏后排看得全」讲清楚");
+                    return classroom;
+                }
+                finally
+                {
+                    var st2 = Store.LoadSettings();
+                    st2.BoardSyncIsClassroom = oldClassroom;
+                    st2.WorkspaceAutoWrap = oldTeacherWrap;
+                    st2.ClassroomAutoWrap = oldClassWrap;
+                    Store.SaveSettings(st2);
+                    try { teacher?.Close(); } catch { }
+                }
+            });
+            Check("r255 工作台长内容换行开关", () =>
+            {
+                var w = new MainWindow();
+                var wb = w.WorkbenchRoot;
+                if (wb == null) throw new Exception("工作台视图缺失");
+                wb.Render(new WorkbenchModel { AutoWrap = true });
+                if (!wb.DiagRowWrap || wb.DiagRowTrimmed)
+                    throw new Exception("打开换行后行模板仍在用省略号");
+                wb.Render(new WorkbenchModel { AutoWrap = false });
+                if (wb.DiagRowWrap || !wb.DiagRowTrimmed)
+                    throw new Exception("关掉换行后行模板没有回到「一行摘要 + 省略号」");
+                // r256：教室机大屏同样吃这个开关（ClassroomAutoWrap），不能只是教师机的三套模板认
+                wb.Render(new WorkbenchModel { ClassroomMode = true, AutoWrap = true });
+                if (!wb.DiagRowWrap || wb.DiagRowTrimmed)
+                    throw new Exception("教室机勾上换行后仍在用省略号");
+                wb.Render(new WorkbenchModel { ClassroomMode = true, AutoWrap = false });
+                if (wb.DiagRowWrap || !wb.DiagRowTrimmed)
+                    throw new Exception("教室机取消换行后没有回到「一行摘要 + 省略号」");
                 return w;
             });
             // r167：二级导航改成分段条 —— 底板一块 + 当前页一块白。
@@ -3158,6 +3350,20 @@ public partial class App : System.Windows.Application
                     if (!svc.DiagHotkeysRegistered)
                         throw new Exception("全局热键没注册：鼠标穿透之后 Ctrl+Alt+D 退不出来");
 
+                    // r254：任务栏按钮必须摘掉。★ 只加 WS_EX_TOOLWINDOW 不够 ——
+                    //   按钮在 Show 那一刻就建好了，补样式位不会让它消失，老师照样能一键关掉工作台。
+                    //   这里验的是「shell 的 ITaskbarList 拿得到、DeleteTab / AddTab 一路没报错」，
+                    //   真正的视觉确认（任务栏上确实没这枚按钮）只能真人看。
+                    if (!DeskPinService.DiagTaskbarAvailable)
+                        throw new Exception("拿不到 shell 的 ITaskbarList，任务栏按钮摘不掉：" + DeskPinService.DiagTaskbarError);
+                    if (DeskPinService.DiagTaskbarError.Length > 0)
+                        throw new Exception("摘 / 还任务栏按钮时出错：" + DeskPinService.DiagTaskbarError);
+
+                    // r254：Alt+F4 守卫必须只活在贴桌面期间。
+                    //   ★ 这里验的是「钩子挂上 / 卸掉」，Alt+F4 是否真的被吃掉只能真人按（合成按键进不了低级钩子）。
+                    if (!svc.DiagAltF4GuardInstalled)
+                        throw new Exception("贴桌面态没挂 Alt+F4 守卫：按一下会连关悬浮窗、最后弹关机面板");
+
                     if (!svc.EnterEdit()) throw new Exception("编辑态进不去");
                     if ((svc.DiagExStyle & 0x08000000L) != 0)
                         throw new Exception("编辑态还留着 NOACTIVATE：输入框点不动");
@@ -3172,6 +3378,8 @@ public partial class App : System.Windows.Application
                     w.StopDeskPin(save: false);
                     if (svc.IsActive) throw new Exception("退出贴桌面后服务仍标记为活动");
                     if (svc.DiagHotkeysRegistered) throw new Exception("退出后全局热键没注销");
+                    if (svc.DiagAltF4GuardInstalled)
+                        throw new Exception("退出贴桌面后 Alt+F4 守卫还挂着：普通窗口按 Alt+F4 会没反应");
                     if (svc.DiagExStyle != before)
                         throw new Exception($"退出后扩展样式没还原：before=0x{before:X} after=0x{svc.DiagExStyle:X} oldEx=0x{svc.DiagOldEx:X}（普通窗口可能点不动 / 不进任务栏）");
                 }
@@ -3190,6 +3398,87 @@ public partial class App : System.Windows.Application
                     Store.SuppressWrites = oldSup;
                     w.Close();
                 }
+                return null;
+            });
+
+            // r254：贴桌面态点 × / Alt+F4 走到 OnClosing 时，开关必须跟着关 —— 但不能动「开机自动贴」。
+            //   反例（改之前）：只 save:false，托盘菜单读 IsActive 显示「关」、设置文件却写着「开」。—— 这是说谎。
+            //   另一个反例（改过头）：把 DeskPinAutoStart 一起关掉，等于一次关窗抹掉教室机常驻配置。
+            Check("r254 关闭贴桌面窗口：关这一次、开机仍自动贴", () =>
+            {
+                var old = Store.LoadSettings();
+                bool oldEnabled = old.DeskPinEnabled, oldAuto = old.DeskPinAutoStart;
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                MainWindow? w = null;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    w = new MainWindow { InitialTabIndex = 0 };
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+
+                    // 造出「教室机常驻」的初始状态：两个开关都开着
+                    var s0 = Store.LoadSettings();
+                    s0.DeskPinEnabled = true;
+                    s0.DeskPinAutoStart = true;
+                    Store.SaveSettings(s0);
+
+                    if (!w.StartDeskPin()) throw new Exception("贴桌面进入失败：" + w.DiagDeskPin?.DiagLastError);
+                    if (w.DiagDeskPin?.IsActive != true) throw new Exception("进入后服务没标记为活动");
+
+                    w.Close();   // 走 OnClosing：贴桌面态 → 先退贴桌面，再收进托盘
+
+                    var s1 = Store.LoadSettings();
+                    if (s1.DeskPinEnabled)
+                        throw new Exception("关掉窗口后 DeskPinEnabled 还是 true：托盘显示「关」、设置文件写「开」");
+                    // ★ 反过来：DeskPinAutoStart 必须**留着** —— 关一次窗口只该影响这一次，
+                    //   不能把「这台机器每次开机都贴」的配置一起抹掉。
+                    if (!s1.DeskPinAutoStart)
+                        throw new Exception("关掉窗口把 DeskPinAutoStart 也抹掉了：下次开机不会贴，老师会以为坏了");
+                    if (w.DiagDeskPin?.IsActive == true)
+                        throw new Exception("关掉窗口后贴桌面服务仍是活动状态");
+                    return null;
+                }
+                finally
+                {
+                    try { w?.StopDeskPin(save: false); } catch { }
+                    try { w?.Close(); } catch { }
+                    try
+                    {
+                        var s2 = Store.LoadSettings();
+                        s2.DeskPinEnabled = oldEnabled;
+                        s2.DeskPinAutoStart = oldAuto;
+                        Store.EnablePersistence = true;
+                        Store.SaveSettings(s2);
+                    }
+                    catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                }
+            });
+
+            // r254：台账窗口底部那行「上一轮体检」—— 这是「先跑一周看 FTP 压力」唯一的现场观测入口。
+            //   没有它，推送及时性决策记录里那句「先实测再定」永远启动不了。
+            Check("r254 台账窗口上一轮体检（观测入口 + 摘要口径）", () =>
+            {
+                var st = new BoardPullStats
+                {
+                    Classes = 2, ListCalls = 2, ListMs = 180, NameCount = 12,
+                    MsgRead = 0, RcRead = 0, SkipKnown = 12, SkipClass = 1, Legacy = 0, TotalMs = 210
+                };
+                string brief = st.Brief;
+                foreach (string must in new[] { "班级 2", "列目录 2 次", "下载 0 个", "已入账 12", "整桶跳过 1", "整轮 210ms" })
+                    if (!brief.Contains(must, StringComparison.Ordinal))
+                        throw new Exception("体检摘要素材缺「" + must + "」：" + brief);
+
+                var bs = new BoardSyncWindow();
+                if (bs.DiagPullStatsVisibility != Visibility.Visible)
+                    throw new Exception("台账窗口的「上一轮体检」行没显示");
+                if (string.IsNullOrWhiteSpace(bs.DiagPullStatsText))
+                    throw new Exception("「上一轮体检」行是空的");
+                if (!bs.DiagPullStatsText.Contains("上一轮体检", StringComparison.Ordinal))
+                    throw new Exception("「上一轮体检」行文案不对：" + bs.DiagPullStatsText);
+                try { bs.Close(); } catch { }
                 return null;
             });
 
@@ -3377,6 +3666,41 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r256：用户实测 —— 浮起编辑时直接退出贴桌面，「锁定并沉回」按钮留在桌面不消失
+            Check("r256 编辑态退出贴桌面：角标与「锁定并沉回」一起收起", () =>
+            {
+                var w = new MainWindow();
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    var s = Store.LoadSettings();
+                    s.DeskPinPassthrough = false;
+                    s.DeskPinLockOnEnter = false;
+                    Store.SaveSettings(s);
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
+                    if (!w.DiagEditBadgeVisible) throw new Exception("编辑态角标没显示");
+                    // ★ 不等自然沉回，直接在编辑态里退出贴桌面 —— 这正是用户报的那条路径
+                    w.StopDeskPin(save: false);
+                    if (svc.IsActive) throw new Exception("没真正退出贴桌面");
+                    if (w.DiagEditBadgeVisible)
+                        throw new Exception("退出后「锁定并沉回」还留在桌面，点了只锁不沉回");
+                    return w;
+                }
+                finally
+                {
+                    try { w.StopDeskPin(save: false); } catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    w.Close();
+                }
+            });
+
             // r250：贴桌面「收窄外壳」（顶栏 52→36 / 侧栏 104→56 图标 / 底栏→24 + 编辑按钮 / 二级条收起）
             Check("r250 贴桌面收窄外壳：三态默认 / 各块尺寸 / 编辑态还原 / 锁定藏按钮 / 退出复原 / 列宽放宽", () =>
             {
@@ -3450,12 +3774,15 @@ public partial class App : System.Windows.Application
                     if (Math.Abs(statusHost.Padding.Top - 3) > 0.1 || Math.Abs(txtStatus.FontSize - 12) > 0.1)
                         throw new Exception("底栏没压到 26 的口径：" + statusHost.Padding + " / " + txtStatus.FontSize);
 
-                    // ③ 顶栏只留标题 + 班级/教师：其余藏起来，但班级下拉必须在
+                    // ③ r256：顶栏只剩标题一条 —— 窗控组 + 教师/班级那组整组收起，
+                    //   通知条透明时后面不能露出任何按钮；页标题本身必须还在。
                     if (dpSemester.Visibility != System.Windows.Visibility.Collapsed
                         || chkAutoStart.Visibility != System.Windows.Visibility.Collapsed)
                         throw new Exception("开学日期 / 开机自启没收进，36px 顶栏放不下");
-                    if (cbClass.Visibility != System.Windows.Visibility.Visible)
-                        throw new Exception("班级下拉不该被收掉");
+                    if (!w.DiagTitleBarCaptionHidden || !w.DiagTitleBarContextHidden)
+                        throw new Exception("顶栏除标题外还有控件露着（窗控 / 教师班级组没收起）");
+                    if (!w.DiagTitleBarTitleKept)
+                        throw new Exception("顶栏标题被一起收掉了，干净的顶也得知道自己在哪一页");
 
                     // ④ 侧栏只剩图标
                     bool labelHidden = false;
@@ -3545,11 +3872,15 @@ public partial class App : System.Windows.Application
                         throw new Exception("编辑态二级条没回来，切不了子页");
                     if (dpSemester.Visibility != System.Windows.Visibility.Visible)
                         throw new Exception("编辑态开学日期没回来");
+                    if (w.DiagTitleBarCaptionHidden || w.DiagTitleBarContextHidden)
+                        throw new Exception("编辑态顶栏两组控件没恢复，老师浮起来点不到窗控和班级");
                     if (actionBtn.Visibility != System.Windows.Visibility.Collapsed)
                         throw new Exception("编辑态不该还留着浮动入口");
                     if (!svc.LeaveEdit()) throw new Exception("沉回失败");
                     if (Math.Abs(titleBar.MinHeight - 36) > 0.1)
                         throw new Exception("沉回后外壳没收窄回去");
+                    if (!w.DiagTitleBarCaptionHidden || !w.DiagTitleBarContextHidden)
+                        throw new Exception("沉回后顶栏又露出控件（透明通知条会透出按钮）");
 
                     // ⑦ 退出贴桌面 → 全部复原（含本来就 Collapsed 的「我的课表」不被弄出来）
                     w.StopDeskPin(save: false);
@@ -3562,6 +3893,8 @@ public partial class App : System.Windows.Application
                         throw new Exception("退出后二级条没复原");
                     if (dpSemester.Visibility != System.Windows.Visibility.Visible)
                         throw new Exception("退出后开学日期没复原");
+                    if (w.DiagTitleBarCaptionHidden || w.DiagTitleBarContextHidden)
+                        throw new Exception("退出贴桌面后顶栏控件没复原");
                     if (btnMySchedule.Visibility != System.Windows.Visibility.Collapsed)
                         throw new Exception("退出后「我的课表」被弄出来了（本来该是 Collapsed）");
                     if (Math.Abs(txtStatus.FontSize - 14) > 0.1)
@@ -6380,6 +6713,47 @@ public partial class App : System.Windows.Application
             });
 
             // ---------------- r72：通知编辑窗格式条 + 通知文字格式 ----------------
+            // r255：存过就算干净 —— 以前「更新选中」保存后 _dirty 不清零，关窗必弹「还没保存」，
+            // 老师以为没存上，反而不吭声地耗在这儿。这里把三条路径都走一遍真实按钮。
+            Check("r255 通知编辑窗存过就不再提示未保存", () =>
+            {
+                // ★ 这一步要走真实「保存」按钮，必须先放开落盘（--ui-check 默认只读）：
+                //   否则 Persist() 拿到写失败会弹模态框，headless 跑就卡死。
+                bool oldSuppress = Store.SuppressWrites;
+                bool oldPersist = Store.EnablePersistence;
+                Store.SuppressWrites = false;
+                Store.EnablePersistence = true;
+                NotificationEditWindow? w = null;
+                try
+                {
+                    w = new NotificationEditWindow();
+                    if (w.DiagDirty) throw new Exception("刚打开就认为有未保存改动");
+
+                    // ① 打字 → 脏
+                    w.DiagTitleBox.Text = "r255 干净判据";
+                    w.DiagContentBox.Text = "打一行字就算改动";
+                    if (!w.DiagDirty) throw new Exception("改了输入框却不算未保存");
+                    // ② 添加通知 → 存过 → 干净
+                    w.DiagClickAdd();
+                    if (w.DiagDirty) throw new Exception("「添加通知」存过后仍算未保存");
+                    if (!Store.LoadNotificationsAll().Any(x => x.Title == "r255 干净判据"))
+                        throw new Exception("「添加通知」没有落盘");
+                    // ③ 选中一条 + 改内容 → 脏 → 更新选中 → 干净（这条就是用户报的那个坑）
+                    w.DiagSelectRow(0);
+                    w.DiagTitleBox.Text = "r255 干净判据（改）";
+                    if (!w.DiagDirty) throw new Exception("选中后改了内容却不算未保存");
+                    w.DiagClickUpdate();
+                    if (w.DiagDirty) throw new Exception("「更新选中」存过后仍提示未保存（用户报的原症状）");
+                    if (!Store.LoadNotificationsAll().Any(x => x.Title == "r255 干净判据（改）"))
+                        throw new Exception("「更新选中」没有真的写回标题");
+                }
+                finally
+                {
+                    Store.SuppressWrites = oldSuppress;
+                    Store.EnablePersistence = oldPersist;
+                }
+                return w;
+            });
             Check("r72 通知编辑窗单条格式条与焦点跟随", () =>
             {
                 var w = new NotificationEditWindow();
@@ -10046,8 +10420,8 @@ public partial class App : System.Windows.Application
                 try
                 {
                     var win = new WorkbenchCardStyleWindow(true);
-                    // 教室机清单 = 两张专属卡 + 六个两边都有的卡
-                    if (win.DiagCardItemCount != 8)
+                    // 教室机清单 = 两张专属卡 + 七个两边都有的卡（r254 加了「自定义便签」）
+                    if (win.DiagCardItemCount != 9)
                         throw new Exception("教室机卡片清单数量不对：" + win.DiagCardItemCount);
 
                     win.DiagSelect(WorkspaceModuleKeys.ClassroomHomework);
@@ -10084,7 +10458,7 @@ public partial class App : System.Windows.Application
 
                     // 教师机窗口：清单里没有教室机专属卡，最大字号也更小（48 号够文档阅读）
                     var tw = new WorkbenchCardStyleWindow(false);
-                    if (tw.DiagCardItemCount != 10)
+                    if (tw.DiagCardItemCount != 11)
                         throw new Exception("教师机卡片清单数量不对：" + tw.DiagCardItemCount);
                 }
                 finally
@@ -11481,6 +11855,235 @@ public partial class App : System.Windows.Application
                 var off = new ScheduleCore.Models.LightModeProfile { Enabled = false };
                 if (!ReferenceEquals(ScheduleCore.Services.LightModeService.ApplyProfile(baseline, off), baseline))
                     throw new Exception("退出轻量模式应原样返回基础对象");
+                return null;
+            });
+
+            // r254：便签编辑窗的「显示 / 隐藏便签」按钮。
+            // 这枚按钮本身不干活，它通过 NoteVisibilityHub 把请求交给主窗的 Show/Hide 方法。
+            // 诊断里没有真的主窗在控着那些悬浮便签窗，所以这里把桥的两端临时换成替身：
+            // 只验「六个窗都能找到这个按钮 / 初始文案说得对 / 点一下状态翻转 / 文案跟着变」，
+            // 不去真的把桌面便签浮出来 —— 诊断跑在真实桌面上，弹一堆便签会干扰后面的检查。
+            Check("r254 便签编辑窗 显示/隐藏按钮", () =>
+            {
+                var oldQuery = NoteVisibilityHub.Query;
+                var oldToggle = NoteVisibilityHub.Toggle;
+                bool vis = true;
+                NoteVisibilityHub.Query = (k, id) => vis;
+                NoteVisibilityHub.Toggle = (k, id) => { vis = !vis; return vis; };
+                try
+                {
+                    void One(string label, Func<System.Windows.Window> make)
+                    {
+                        var w = make();
+                        if (w.FindName("BtnToggleVisible") is not System.Windows.Controls.Button btn)
+                            throw new Exception(label + " 找不到 BtnToggleVisible");
+                        if (!string.Equals(btn.Content as string, "隐藏便签", StringComparison.Ordinal))
+                            throw new Exception(label + " 初始文案不对：" + btn.Content);
+
+                        void Click() => btn.RaiseEvent(
+                            new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+
+                        Click();
+                        if (vis) throw new Exception(label + " 点一下没切到隐藏");
+                        if (!string.Equals(btn.Content as string, "显示便签", StringComparison.Ordinal))
+                            throw new Exception(label + " 切成隐藏后文案没跟着变：" + btn.Content);
+
+                        Click();
+                        if (!vis) throw new Exception(label + " 再点一下没切回显示");
+                        if (!string.Equals(btn.Content as string, "隐藏便签", StringComparison.Ordinal))
+                            throw new Exception(label + " 切回显示后文案没跟着变：" + btn.Content);
+
+                        try { w.Close(); } catch { }
+                    }
+
+                    One("作业公示", () => new HomeworkEditWindow(Store.LoadHomework()
+                        ?? new ScheduleCore.Models.HomeworkBoard()));
+                    One("缺交名单", () => new MissingEditWindow(Store.LoadMissingBoard()));
+                    One("倒计时", () => new CountdownEditWindow());
+                    One("值日安排", () => new DutyEditWindow());
+                    One("通知公告", () => new NotificationEditWindow());
+                    One("自定义便签", () => new CustomNoteEditWindow(DiagCustomNoteId()));
+                }
+                finally
+                {
+                    NoteVisibilityHub.Query = oldQuery;
+                    NoteVisibilityHub.Toggle = oldToggle;
+                }
+                return null;
+            });
+
+            // r254：工作台「自定义便签」卡。三件事必须同时成立 ——
+            //   ① 有便签 → 卡露出来，行里带标题 + 内容摘要；
+            //   ② 便签在桌面被收起 → 照样上榜，行尾标「已收起」（不等于删掉，别让老师以为丢了）；
+            //   ③ 一张便签都没有 → 整张卡不占位（开关留着，以后建了便签自己出来）。
+            Check("r254 工作台自定义便签卡", () =>
+            {
+                var wb = new WorkbenchView();
+                var mods = WorkspaceModuleKeys.Normalize(null, null);
+                var note = new CustomNote
+                {
+                    Title = "家长会",
+                    Content = "下周三下午四点，教室",
+                    Visible = true,
+                    UpdatedAt = DateTime.Now
+                };
+
+                wb.Render(new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = mods,
+                    CustomNoteRows = WorkspaceCards.CustomNoteRows(new[] { note }, 4),
+                    CustomNotesMeta = "本机 1 张"
+                });
+                if (!wb.DiagCardVisible(WorkspaceModuleKeys.CustomNotes))
+                    throw new Exception("有便签时自定义便签卡没露出来");
+                var shown = wb.DiagNoteFirstItem(WorkspaceModuleKeys.CustomNotes) as WorkspaceCards.ClassBoardLine;
+                if (shown == null
+                    || !shown.Head.Contains("家长会", StringComparison.Ordinal)
+                    || !shown.Tail.Contains("下周三", StringComparison.Ordinal))
+                    throw new Exception("自定义便签行没带上标题 / 内容摘要：" + shown?.Text);
+
+                note.Visible = false;
+                wb.Render(new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = mods,
+                    CustomNoteRows = WorkspaceCards.CustomNoteRows(new[] { note }, 4),
+                    CustomNotesMeta = "本机 1 张 · 收起 1"
+                });
+                var hidden = wb.DiagNoteFirstItem(WorkspaceModuleKeys.CustomNotes) as WorkspaceCards.ClassBoardLine;
+                if (hidden == null || !hidden.Head.Contains("已收起", StringComparison.Ordinal))
+                    throw new Exception("收起的便签没标「已收起」：" + hidden?.Head);
+
+                wb.Render(new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = mods,
+                    CustomNoteRows = new List<WorkspaceCards.ClassBoardLine>()
+                });
+                if (wb.DiagCardVisible(WorkspaceModuleKeys.CustomNotes))
+                    throw new Exception("一张便签都没有，自定义便签卡还占着位");
+                return null;
+            });
+
+            // r254：外观组（一级导航第 6 组）五页。
+            // 三件事必须同时成立：① 五页控件都在（含从「显示设置」搬来的界面主题）；
+            // ② 索引 10~14 都归「外观」组（二级条跟着换、且只有一个亮块）；
+            // ③ 改一个滑杆就落到设置里（这就是「即时生效」——不再有保存按钮）。
+            Check("r254 外观五页（控件齐全 / 导航归属 / 改完即生效）", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 10 };
+                string[] must =
+                {
+                    // 界面主题（索引 10，r254 从「显示设置」搬来）
+                    "CbTheme", "BtnThemeReset", "HostDeskColor", "HostCardColor", "CbClockMode",
+                    "ChkShellLayered", "RbShellStandard", "RbShellGlass", "RbShellGlow",
+                    "SlShellGlow", "SlShellRadius", "ChkGlassOn", "ChkGlassFloat", "SlGlass",
+                    "ChkGlassAll", "SlGlassChrome", "CbGlassMode",
+                    // 课表悬浮窗 / 通知悬浮窗 / 桌面背景 / 贴桌面
+                    "LpSchOpacity", "LpSchOverlay", "LpSchPeek", "LpSchEdge",
+                    "LpNotSpeed", "LpNotOpacity", "LpNotOverlay", "LpNotPeek", "LpNotEdge",
+                    "LpWpSchedule", "LpWpOrigin", "LpCbWpSchTheme", "LpWpNotePanel",
+                    "LpChkDeskPinEnable", "LpChkDeskPinCollapse", "LpTxtDeskPinReserve"
+                };
+                foreach (var n in must)
+                    if (w.FindName(n) == null) throw new Exception("外观页缺少控件：" + n);
+
+                var sub = w.FindName("SubNavAppearance") as System.Windows.Controls.StackPanel;
+                if (sub == null) throw new Exception("外观二级条缺失");
+                for (int idx = 10; idx <= 14; idx++)
+                {
+                    w.MainTabs.SelectedIndex = idx;
+                    if (sub.Visibility != Visibility.Visible)
+                        throw new Exception("停在第 " + idx + " 页时外观二级条没出现");
+                    // 二级条高亮必须跟着走（Tag 就是索引）
+                    bool lit = sub.Children.OfType<System.Windows.Controls.Button>()
+                        .Any(b => (b.Tag as string) == idx.ToString()
+                                  && b.Background is System.Windows.Media.SolidColorBrush sb && sb.Color.A > 200);
+                    if (!lit) throw new Exception("停在第 " + idx + " 页时二级条没点亮对应项");
+                }
+
+                w.MainTabs.SelectedIndex = 11;   // 11 = 课表悬浮窗（滑杆在这页）
+                double before = Store.LoadSettings().ScheduleLayout.Opacity;
+                double got = w.DiagLpCommit(0.61);
+                if (System.Math.Abs(got - 0.61) > 0.001)
+                    throw new Exception("滑杆值没落到设置里：" + got);
+                return w;
+            });
+
+            // r254：值日安排「5 天 / 7 天」。三件必须同时成立 ——
+            //   ① 天数表就是唯一口径：5 天 = 每天 + 周一~周五（6 行），7 天 = 8 行，老数据 0 按 7；
+            //   ② 切到 5 天，周末那两行从矩阵里消失，但数据一条都不动（切回 7 天原样回来）；
+            //   ③ 保存路径不能把「没显示出来的那两天」当成被删掉去打墓碑（这正是切 5 天最大的坑）。
+            Check("r254 值日 5 天 / 7 天", () =>
+            {
+                // 壁纸值日卡是代码搭的（还没进可视化树），只能顺着 Child / Children / Content 找那个矩阵
+                static System.Windows.Controls.Grid? FindGrid(DependencyObject? o)
+                {
+                    if (o == null) return null;
+                    if (o is System.Windows.Controls.Grid g && g.RowDefinitions.Count > 1) return g;
+                    if (o is System.Windows.Controls.Border bd) return FindGrid(bd.Child);
+                    if (o is System.Windows.Controls.ScrollViewer sv) return FindGrid(sv.Content as DependencyObject);
+                    if (o is System.Windows.Controls.ContentControl cc) return FindGrid(cc.Content as DependencyObject);
+                    if (o is System.Windows.Controls.Panel p)
+                        foreach (var c in p.Children)
+                        {
+                            var hit = FindGrid(c as DependencyObject);
+                            if (hit != null) return hit;
+                        }
+                    return null;
+                }
+
+                var d5 = DutyItem.DaysFor(5);
+                var d7 = DutyItem.DaysFor(7);
+                if (d5.Length != 6 || d7.Length != 8)
+                    throw new Exception("天数表不对：5 天=" + d5.Length + " 行，7 天=" + d7.Length + " 行");
+                if (d5[d5.Length - 1] != "周五") throw new Exception("5 天视图最后一行不是周五：" + d5[d5.Length - 1]);
+                if (d5.Any(x => x == "周六" || x == "周日")) throw new Exception("5 天视图里还有周末");
+                if (DutyItem.DaysFor(0).Length != 8) throw new Exception("未设置（0）没回退到 7 天");
+
+                var legacy = new DutyBoard();
+                if (legacy.EffectiveWeekDays != 7)
+                    throw new Exception("老数据（WeekDays=0）应按 7 天显示，实际 " + legacy.EffectiveWeekDays);
+
+                // 壁纸 / 便签那一侧：周矩阵的行数也得跟着 5 / 7 走
+                var b5 = new DutyBoard { WeekDays = 5, ViewMode = DutyViewModes.Week };
+                b5.Items.Add(new DutyItem { Day = "周一", Duty = "扫地", Names = "张三" });
+                var card5 = BackdropRenderer.BuildDutyCard(b5, 1.0, v => v);
+                var grid5 = FindGrid(card5);
+                if (grid5 == null) throw new Exception("壁纸值日卡里找不到矩阵");
+                if (grid5.RowDefinitions.Count != 1 + 6)
+                    throw new Exception("5 天壁纸矩阵应有 7 行（表头 + 6），实际 " + grid5.RowDefinitions.Count);
+
+                b5.WeekDays = 7;
+                var grid7 = FindGrid(BackdropRenderer.BuildDutyCard(b5, 1.0, v => v));
+                if (grid7 == null || grid7.RowDefinitions.Count != 1 + 8)
+                    throw new Exception("7 天壁纸矩阵应有 9 行（表头 + 8），实际 " + (grid7?.RowDefinitions.Count));
+
+                // 编辑窗：塞一条周末安排 → 切 5 天 → 只剩 6 行且周末那行没了，但提示说"还在"
+                var ed = new DutyEditWindow();
+                if (ed.FindName("CbWeekDays") is not System.Windows.Controls.ComboBox cbWeek)
+                    throw new Exception("值日编辑窗找不到「5 天 / 7 天」下拉");
+                if (cbWeek.Items.Count != 2) throw new Exception("「5 天 / 7 天」下拉应有 2 项");
+
+                ed.DiagSeedDuty("周六", "扫地", "周末同学");
+                ed.DiagSelectWeekDays(7);
+                if (ed.WeekRowCount != 8) throw new Exception("7 天视图应有 8 行，实际 " + ed.WeekRowCount);
+                if (ed.WeekCellText("周六", "扫地") != "周末同学")
+                    throw new Exception("7 天视图里读不到周六那条：" + ed.WeekCellText("周六", "扫地"));
+
+                ed.DiagSelectWeekDays(5);
+                if (ed.WeekRowCount != 6) throw new Exception("5 天视图应有 6 行，实际 " + ed.WeekRowCount);
+                if (ed.WeekCellText("周六", "扫地").Length != 0)
+                    throw new Exception("5 天视图里周六那行还露着");
+                if (!ed.WeekDaysHintVisible || !ed.WeekDaysHintText.Contains("没有删", StringComparison.Ordinal))
+                    throw new Exception("5 天视图没提示周末安排还留着：" + ed.WeekDaysHintText);
+
+                ed.DiagSelectWeekDays(7);
+                if (ed.WeekRowCount != 8) throw new Exception("切回 7 天没恢复 8 行，实际 " + ed.WeekRowCount);
+                if (ed.WeekCellText("周六", "扫地") != "周末同学")
+                    throw new Exception("切回 7 天后周六那条丢了：" + ed.WeekCellText("周六", "扫地"));
+                try { ed.Close(); } catch { }
                 return null;
             });
 
@@ -14080,7 +14683,7 @@ public partial class App : System.Windows.Application
     /// ★ 必须有 CB_DATA_DIR 才造景，绝不污染真实 AppData；只写本机 JSON，不碰共享目录。
     /// </summary>
     private static void PrepareWorkbenchShotData(bool admin = false, bool onlyMine = false,
-        string? cardOrder = null)
+        string? cardOrder = null, bool autoWrap = false)
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR"))) return;
         try
@@ -14105,6 +14708,8 @@ public partial class App : System.Windows.Application
             }
             // 只看我教的科目：截图 / 帮助配图要能看出「作业 1 科 · 无我的缺交」这一态
             s.WorkspaceOnlyOwnSubjects = onlyMine;
+            // 长内容换行：截图对比要用（一行摘要 vs 折行铺开）
+            s.WorkspaceAutoWrap = autoWrap;
             if (cardOrder != null) s.WorkspaceCardOrder = cardOrder;
             Store.SaveSettings(s);
 
@@ -14216,6 +14821,34 @@ public partial class App : System.Windows.Application
                         Id = "shot_n2", Title = "教学楼消防演练安排", CreatedAt = DateTime.Now.AddDays(-1)
                     });
                     Store.SaveNotifications(notices);
+                }
+
+                // 自定义便签（r254）：工作台那张新卡要有东西可看，顺带演示「已收起」的行尾标记
+                var st0 = Store.LoadSettings();
+                if (!(st0.CustomNotes?.Count > 0))
+                {
+                    st0.CustomNotes = new System.Collections.Generic.List<CustomNote>
+                    {
+                        new CustomNote
+                        {
+                            Id = "shot_cn1", Title = "本周班级重点工作",
+                            Content = "周一收齐家长回执；周三社团活动换到实验楼三楼",
+                            Visible = true, UpdatedAt = DateTime.Now.AddMinutes(-20)
+                        },
+                        new CustomNote
+                        {
+                            Id = "shot_cn2", Title = "备课提醒",
+                            Content = "练习册 P24–P26 的例题先自己过一遍",
+                            Visible = true, UpdatedAt = DateTime.Now.AddHours(-5)
+                        },
+                        new CustomNote
+                        {
+                            Id = "shot_cn3", Title = "临时备忘",
+                            Content = "找教务处要月考卷电子版",
+                            Visible = false, UpdatedAt = DateTime.Now.AddDays(-2)
+                        }
+                    };
+                    Store.SaveSettings(st0);
                 }
             }
             catch { }
@@ -14396,6 +15029,16 @@ public partial class App : System.Windows.Application
     }
 
     /// <summary>发布窗截图：勾上「大屏提醒」，时机下拉停在「上课也提醒」，供二次确认文案对照。</summary>
+    /// <summary>发布窗截图：一律铺不透明衬底，否则玻璃底会把大片区域拍成黑块。</summary>
+    private static Window DiagBoardSendShot(string? entity, string? dutyDay = null)
+    {
+        var w = dutyDay == null
+            ? new BoardSendWindow(new[] { "八年级(1)班" }, entity)
+            : new BoardSendWindow(new[] { "八年级(1)班" }, entity, dutyDay);
+        DiagOpaqueBacking(w);
+        return w;
+    }
+
     private static Window DiagBoardSendRemind()
     {
         var w = new BoardSendWindow(new[] { "八年级(1)班" }, BoardSyncConsts.EntityNotice);
@@ -14404,11 +15047,13 @@ public partial class App : System.Windows.Application
     }
 
     /// <summary>教室机班级工作台：造本机本班数据并打开工作台页。</summary>
-    private static Window DiagClassroomWorkbenchView()
+    /// <param name="autoWrap">null = 用这台机器的现有设置；true/false = 截图时强制折行 / 不折行做对照。</param>
+    private static Window DiagClassroomWorkbenchView(bool? autoWrap = null)
     {
         PrepareWorkbenchShotData();
         var st = Store.LoadSettings();
         st.BoardSyncIsClassroom = true;
+        if (autoWrap.HasValue) st.ClassroomAutoWrap = autoWrap.Value;
         Store.SaveSettings(st);
         return new MainWindow { InitialTabIndex = 9, Height = 1050, Width = 1400 };
     }
@@ -14727,9 +15372,9 @@ public partial class App : System.Windows.Application
         return w;
     }
 
-    private static Window DiagWorkbenchView()
+    private static Window DiagWorkbenchView(bool autoWrap = false)
     {
-        PrepareWorkbenchShotData();
+        PrepareWorkbenchShotData(autoWrap: autoWrap);
         // 帮助配图要整屏看得下所有卡片：给一个更高的窗口，别把中间列最后一张卡切成半截。
         // r206 顶部多了一行「可拖动」提示，高度再抬 30 —— 否则「资料管理」最后一行会被裁一半。
         return new MainWindow { InitialTabIndex = 9, Height = 1050, Width = 1400 };
@@ -14923,7 +15568,10 @@ public partial class App : System.Windows.Application
     private static Window DiagWorkbenchSettingsWindow(bool admin = false)
     {
         PrepareWorkbenchShotData(admin);
-        return new WorkbenchSettingsWindow();
+        var w = new WorkbenchSettingsWindow();
+        // 玻璃壳弹窗：RTB 直接拍会把透明区域拍成黑块，铺一层不透明衬底
+        DiagOpaqueBacking(w);
+        return w;
     }
 
     /// <summary>r225 截图：教室机 + 电教管理员看到的设置页（卡片列数应默认 2 列）。</summary>
@@ -14944,7 +15592,9 @@ public partial class App : System.Windows.Application
             HeadClassNames = new List<string> { cls },
             ClassNames = new List<string> { cls }
         }, Store.LoadUsers());
-        return new WorkbenchSettingsWindow { Height = 720, Width = 640 };
+        var w = new WorkbenchSettingsWindow { Height = 720, Width = 640 };
+        DiagOpaqueBacking(w);
+        return w;
     }
 
     /// <summary>

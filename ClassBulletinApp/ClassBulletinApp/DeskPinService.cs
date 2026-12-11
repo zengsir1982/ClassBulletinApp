@@ -78,6 +78,147 @@ public sealed class DeskPinService : IDisposable
     [DllImport("user32.dll")]
     static extern bool UnhookWinEvent(IntPtr hook);
 
+    // ---------- Alt+F4 守卫（r254） ----------
+    // ★ 为什么必须用低级键盘钩子：Alt+F4 被系统翻译成 WM_SYSCOMMAND / SC_CLOSE，
+    //   只发**当前前台窗口**，而贴桌面的主窗是 WS_EX_NOACTIVATE —— 它永远当不了前台窗口，
+    //   所以窗口级拦截（WM_SYSCOMMAND / OnClosing）在这条路上根本收不到消息。
+    //   实际后果是：Alt+F4 依次关掉悬浮课表、悬浮通知条，等本程序窗口全没了就落到桌面，
+    //   Explorer 把桌面上的 SC_CLOSE 当「关闭 Windows」，直接弹关机面板 —— 教室机上误按两下就关机。
+    //   只有按键级钩子能在这个链条之前把键吃掉。只在贴桌面（含编辑态）期间安装。
+    const int WH_KEYBOARD_LL = 13;
+    const int WM_KEYDOWN = 0x0100;
+    const int WM_SYSKEYDOWN = 0x0104;
+    const uint VK_F4 = 0x73;
+    const uint LLKHF_ALTDOWN = 0x20;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct KBDLLHOOKSTRUCT
+    {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")]
+    static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")]
+    static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+    // ---------- 任务栏按钮（r254） ----------
+    // ★ 只加 WS_EX_TOOLWINDOW 是不够的：这个样式位只在「shell 决定要不要建任务栏按钮」的那一刻起作用。
+    //   窗口已经 Show 过、任务栏按钮已经建好了，再补样式位，那个按钮会一直留在任务栏上 ——
+    //   老师一按就能把工作台关掉，贴桌面就白贴了。
+    //   正确做法是走 shell 自己的 ITaskbarList：DeleteTab 摘按钮、AddTab 还回去，
+    //   全程不重建 HWND，TOOLWINDOW / NOACTIVATE / 穿透钩子 / 全局热键一个都不会丢。
+    //   （WPF 的 ShowInTaskbar 会重建窗口，上面这些全得重来，所以不用它。）
+    [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList
+    {
+        void HrInit();
+        void AddTab(IntPtr hwnd);
+        void DeleteTab(IntPtr hwnd);
+        void ActivateTab(IntPtr hwnd);
+        void SetActiveAlt(IntPtr hwnd);
+    }
+
+    static ITaskbarList? _taskbar;
+    static string _taskbarError = "";
+
+    /// <summary>供诊断读：调 shell 的 ITaskbarList 摘 / 还按钮时出错没有（空串 = 一路顺）。</summary>
+    internal static string DiagTaskbarError => _taskbarError;
+
+    /// <summary>供诊断读：shell 的 ITaskbarList 拿没拿到。</summary>
+    internal static bool DiagTaskbarAvailable => Taskbar() != null;
+
+    static ITaskbarList? Taskbar()
+    {
+        if (_taskbar != null) return _taskbar;
+        try
+        {
+            var t = Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"));
+            if (t == null) { _taskbarError = "拿不到 CLSID 56FDF344 的类型"; return null; }
+            var list = (ITaskbarList?)Activator.CreateInstance(t);
+            list?.HrInit();
+            _taskbar = list;
+            if (list == null) _taskbarError = "Activator 建不出 ITaskbarList";
+        }
+        catch (Exception ex) { _taskbarError = ex.GetType().Name + ": " + ex.Message; _taskbar = null; }
+        return _taskbar;
+    }
+
+    // ---------- Alt+F4 守卫 ----------
+
+    LowLevelKeyboardProc? _kbdProc;
+    IntPtr _kbdHook;
+
+    /// <summary>供诊断读：Alt+F4 守卫的钩子是否挂着（贴桌面态应为 true，退出后 false）。</summary>
+    internal bool DiagAltF4GuardInstalled => _kbdHook != IntPtr.Zero;
+
+    void InstallAltF4Guard()
+    {
+        if (_kbdHook != IntPtr.Zero) return;
+        _kbdProc = AltF4Hook;   // ★ 必须留住委托：被 GC 掉以后再回调就是进程崩溃
+        try { _kbdHook = SetWindowsHookEx(WH_KEYBOARD_LL, _kbdProc, GetModuleHandle(null), 0); }
+        catch { _kbdHook = IntPtr.Zero; }
+    }
+
+    void UninstallAltF4Guard()
+    {
+        if (_kbdHook == IntPtr.Zero) return;
+        try { UnhookWindowsHookEx(_kbdHook); } catch { }
+        _kbdHook = IntPtr.Zero;
+        _kbdProc = null;
+    }
+
+    IntPtr AltF4Hook(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        // nCode < 0 一律放行（钩子链的约定）
+        if (nCode >= 0 && _active)
+        {
+            int msg = wParam.ToInt32();
+            if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+            {
+                try
+                {
+                    var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+                    // 用 flags 里的 ALTDOWN 位判 Alt，比 GetAsyncKeyState 少一次时序依赖
+                    if (kb.vkCode == VK_F4 && (kb.flags & LLKHF_ALTDOWN) != 0)
+                        return new IntPtr(1);   // 吃掉：贴桌面态按 Alt+F4 什么都不发生
+                }
+                catch { }
+            }
+        }
+        return CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+    }
+
+    /// <summary>从任务栏摘掉这个窗口的按钮。贴桌面 / 编辑态全程都摘，老师就没法从任务栏关掉工作台。</summary>
+    void RemoveTaskbarTab()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var list = Taskbar();
+        if (list == null) return;
+        try { list.DeleteTab(_hwnd); }
+        catch (Exception ex) { _taskbarError = "DeleteTab: " + ex.GetType().Name + ": " + ex.Message; }
+    }
+
+    /// <summary>退出贴桌面时把任务栏按钮还回去（否则程序就"消失"了，只能去托盘找）。</summary>
+    void RestoreTaskbarTab()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var list = Taskbar();
+        if (list == null) return;
+        try { list.AddTab(_hwnd); }
+        catch (Exception ex) { _taskbarError = "AddTab: " + ex.GetType().Name + ": " + ex.Message; }
+    }
+
     static IntPtr GetEx(IntPtr h) => IntPtr.Size == 8
         ? GetWindowLongPtr64(h, GWL_EXSTYLE)
         : new IntPtr(GetWindowLong32(h, GWL_EXSTYLE));
@@ -235,6 +376,7 @@ public sealed class DeskPinService : IDisposable
 
             _editing = false;
             _active = true;
+            RemoveTaskbarTab();   // r254：先把任务栏那枚按钮摘掉，再干后面的活
             InstallHooks();
             ForceBottom();
             StateChanged?.Invoke(this, true);
@@ -254,6 +396,7 @@ public sealed class DeskPinService : IDisposable
             PassthroughOn = false;
             FloatingHelper.SetClickThrough(_w, false);
             if (_hwnd != IntPtr.Zero) SetEx(_hwnd, new IntPtr(_oldEx));
+            RestoreTaskbarTab();   // r254：退出后任务栏按钮要还回去
             _w.Left = _oldL; _w.Top = _oldT; _w.Width = _oldW; _w.Height = _oldH;
             _w.WindowState = _oldState;
         }
@@ -278,6 +421,8 @@ public sealed class DeskPinService : IDisposable
             PassthroughOn = false;
             FloatingHelper.SetClickThrough(_w, false);
             SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING);
+            // r254：Activate 有可能让 shell 把任务栏按钮又建出来，摘一次
+            RemoveTaskbarTab();
             // ★ Activate 只是"锦上添花"让焦点回来；未 Show 的诊断窗 / 某些环境会抛异常，
             //   绝不能因此让整个编辑态回滚（否则老师点一下就弹回贴桌面）。
             try { _w.Activate(); } catch { }
@@ -359,6 +504,9 @@ public sealed class DeskPinService : IDisposable
         // 这里不设 SWP_NOACTIVATE：进入贴桌面时窗口本来就没焦点
         SetWindowPos(_hwnd, HWND_BOTTOM, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+        // ★ r254 兜底：Win+D / 从任务栏还原 / shell 刷新都可能把按钮重新建出来，
+        //   每次沉底顺手再摘一次（DeleteTab 幂等，重复调用没有副作用）。
+        RemoveTaskbarTab();
     }
 
     void InstallHooks()
@@ -382,6 +530,9 @@ public sealed class DeskPinService : IDisposable
         _winEventHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART,
             IntPtr.Zero, _winEventProc, IntPtr.Zero, 0, WINEVENT_OUTOFCONTEXT);
 
+        // r254：贴桌面期间把 Alt+F4 吃掉（否则会连关悬浮窗，最后弹关机面板）
+        InstallAltF4Guard();
+
         // 兜底：Win+D 被某些桌面软件改写时不发事件，1 秒查一次 IsIconic（只在贴桌面态存在）
         _watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _watch.Tick += (_, _) =>
@@ -399,6 +550,8 @@ public sealed class DeskPinService : IDisposable
 
     void UninstallHooks()
     {
+        // r254：先卸 Alt+F4 守卫，再卸热键 / 事件钩子
+        UninstallAltF4Guard();
         if (_hwnd != IntPtr.Zero)
         {
             if (_hook != null) HwndSource.FromHwnd(_hwnd)?.RemoveHook(_hook);

@@ -342,11 +342,13 @@ public partial class DutyWindow : Window, IGlassSurface
 
         FrameworkElement BuildWeekMatrix()
         {
+            // r254：5 天 / 7 天由便签自己的设置决定（与编辑矩阵、桌面背景共用同一个列表）
+            var days = DutyItem.DaysFor(_board.EffectiveWeekDays);
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foreach (var _ in roles) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(76, bodySize * 4.4)) });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            foreach (var _ in DutyItem.DayNames) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            foreach (var _ in days) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var corner = Cell("星期", daySize, dayBrushNormal, dayWeight, false, true);
             Grid.SetRow(corner, 0); Grid.SetColumn(corner, 0); grid.Children.Add(corner);
@@ -356,9 +358,9 @@ public partial class DutyWindow : Window, IGlassSurface
                 Grid.SetRow(h, 0); Grid.SetColumn(h, c + 1); grid.Children.Add(h);
             }
 
-            for (int r = 0; r < DutyItem.DayNames.Length; r++)
+            for (int r = 0; r < days.Length; r++)
             {
-                string day = DutyItem.DayNames[r];
+                string day = days[r];
                 bool today = _board.HighlightToday && !string.Equals(day, "每天", StringComparison.Ordinal)
                              && string.Equals(day, todayName, StringComparison.Ordinal);
                 var dayCell = Cell(day, daySize, today ? dayBrushToday : dayBrushNormal, dayWeight, today, false);
@@ -382,7 +384,7 @@ public partial class DutyWindow : Window, IGlassSurface
         FrameworkElement BuildToday()
         {
             var wrap = new StackPanel();
-            var days = DutyPresentation.TodayDays(DateTime.Today);
+            var days = DutyPresentation.TodayDays(DateTime.Today, _board.EffectiveWeekDays);
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -425,7 +427,8 @@ public partial class DutyWindow : Window, IGlassSurface
             foreach (string role in roles)
             {
                 var lines = new List<string>();
-                foreach (string day in DutyItem.DayNames)
+                // 岗位视图也只列当前显示的那几天（5 天视图下周六 / 周日的安排不摆出来）
+                foreach (string day in DutyItem.DaysFor(_board.EffectiveWeekDays))
                 {
                     string names = DutyPresentation.CellText(merged, day, role);
                     if (!string.IsNullOrWhiteSpace(names)) lines.Add(day + "　" + names);

@@ -1066,8 +1066,20 @@ public static class BoardSyncService
         if (t == null) return false;
         try
         {
-            return t.WriteNew(rp.ClassFolder, BoardSyncConsts.Receipts, rp.FileName,
-                              JsonSerializer.Serialize(rp, Opt));
+            if (t.WriteNew(rp.ClassFolder, BoardSyncConsts.Receipts, rp.FileName,
+                           JsonSerializer.Serialize(rp, Opt)))
+                return true;
+
+            // ★ r254：WriteNew 的语义是「已存在就返回 false」，而队列把 false 当成「写失败」留在原地重试。
+            //   一旦某条回执「其实已经写进去了，但客户端判失败」（连接中途断 / 回包丢了 / 超时但服务端已落盘），
+            //   它就会在这同一条上每 30 秒重试一次，把后面排队的回执全堵死 —— 直到被 200 条上限挤掉。
+            //   现场表现是「回执莫名其妙不再更新」，而且界面上一点线索都没有。
+            //   所以这里补一次确认：文件已经在那儿了就算写成功，直接出队。
+            if (t.Read(rp.ClassFolder, BoardSyncConsts.Receipts, rp.FileName) != null)
+                return true;
+
+            LastError = "回执写入被拒（文件既没写进也不存在，下轮补发）：" + rp.FileName;
+            return false;
         }
         catch (Exception ex)
         {

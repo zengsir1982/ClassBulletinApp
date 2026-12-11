@@ -49,9 +49,14 @@ public partial class HomeworkEditWindow : Window
         public HomeworkTheme Theme { get; init; } = new();
     }
 
+    /// <summary>主题下拉右边那枚「显示 / 隐藏便签」按钮的桥，窗口关掉时自己摘事件。</summary>
+    private NoteVisibilityButtonBinder? _visibleBinder;
+
     public HomeworkEditWindow(HomeworkBoard board)
     {
         InitializeComponent();
+
+        _visibleBinder = new NoteVisibilityButtonBinder(BtnToggleVisible, NoteKind.Homework);
 
         _source = board ?? new HomeworkBoard();
         _theme = string.IsNullOrWhiteSpace(_source.Theme) ? "classic" : _source.Theme;

@@ -168,6 +168,10 @@
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
+                            <!-- 通知公告便签的显隐：放在主题下拉右边；只管这张便签，不动本机通知数据 -->
+                            <Button x:Name="BtnToggleVisible" Content="隐藏便签" Style="{StaticResource AppSoftButton}"
+                                    MinWidth="0" MinHeight="28" Padding="8,3" Margin="0,0,12,0" FontSize="12"
+                                    ToolTip="把通知公告便签从桌面收起（通知数据保留，随时可以再显示）"/>
                             <TextBlock Text="字号" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                             <ComboBox x:Name="CbNoteScale" Width="76" MinHeight="28" FontSize="12"
                                       Style="{StaticResource AppCombo}" Padding="8,0,26,0" SelectionChanged="CbNoteScale_Changed">

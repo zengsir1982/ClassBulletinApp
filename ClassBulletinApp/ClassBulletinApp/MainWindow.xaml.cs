@@ -56,7 +56,7 @@ public partial class MainWindow : Window
     private TextWrapping _chromePreStatusWrap = TextWrapping.Wrap;
     private readonly Dictionary<FrameworkElement, Visibility> _chromeHides = new();
     private static readonly string[] NavButtonNames =
-        { "NavBtnToday", "NavBtnWeek", "NavBtnContent", "NavBtnMessage", "NavBtnSetting" };
+        { "NavBtnToday", "NavBtnWeek", "NavBtnContent", "NavBtnMessage", "NavBtnAppearance", "NavBtnSetting" };
     private bool _exiting;
 
     /// <summary>P1 新导航：诊断 / 托盘是否显式指定过起始页。没指定才默认落到「今日」。</summary>
@@ -124,6 +124,11 @@ public partial class MainWindow : Window
         InitializeComponent();
         ApplyShellChromeMode();
         FitToWorkArea();
+
+        // 便签编辑窗的「显示 / 隐藏」按钮：主窗是唯一知道各便签窗口活没活着的人，
+        // 把查询与切换挂到桥上，编辑窗不用各自去抓主窗实例。
+        NoteVisibilityHub.Query = IsNoteVisible;
+        NoteVisibilityHub.Toggle = ToggleNoteVisibility;
 
         _deskPin = new DeskPinService(this);
         // r250：穿透态下只放行细条上那两个按钮，其余区域照旧穿透到桌面。
@@ -212,8 +217,7 @@ public partial class MainWindow : Window
                     ToggleLock();   // 内部会刷新 LockOverlay 与右下角白名单按钮
                     TxtStatus.Text = "编辑空闲已沉回桌面，并自动锁定";
                 }
-                EditBadge.Opacity = 0;
-                EditBadge.IsHitTestVisible = false;
+                HideEditBadge();
             }
             // r250：编辑态必须把完整外壳还回来 —— 老师浮起来就是为了切页、改设置、改通知
             RefreshDeskPinChrome();
@@ -946,8 +950,32 @@ public partial class MainWindow : Window
         var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
         if (title != null) title.Text = "编辑中 · 30 秒无操作自动沉回";
     }
+    /// <summary>r256：编辑态角标（含「锁定并沉回」）是否还露在屏幕上。</summary>
+    internal bool DiagEditBadgeVisible => EditBadge.Opacity > 0 && EditBadge.IsHitTestVisible;
     internal void DiagToggleLock() => ToggleLock();
     internal void DiagRefreshChrome() => RefreshDeskPinChrome();
+
+    /// <summary>r256：收窄态顶栏是不是只剩标题（窗控组 / 上下文组都收起、页标题还在）。</summary>
+    internal bool DiagTitleBarCaptionHidden
+        => TitleBarCaptionButtons?.Visibility == Visibility.Collapsed;
+    internal bool DiagTitleBarContextHidden
+        => TitleBarContextPanel?.Visibility == Visibility.Collapsed;
+    internal bool DiagTitleBarTitleKept
+        => TxtPageTitle != null && TxtPageTitle.Visibility == Visibility.Visible;
+
+    /// <summary>r256：外观 › 通知悬浮窗页的「编辑通知公告」是否显示。</summary>
+    internal bool DiagFloatNoticeEditShown
+        => BtnEditNoticeInFloat != null && BtnEditNoticeInFloat.Visibility == Visibility.Visible;
+
+    /// <summary>r256：编辑按钮和通知悬浮开关是否真在同一行（同一个父容器）。</summary>
+    internal bool DiagFloatNoticeEditOnSwitchRow
+        => BtnEditNoticeInFloat?.Parent != null && ReferenceEquals(BtnEditNoticeInFloat.Parent, BtnToggleNot?.Parent);
+
+    /// <summary>r256：真的点一次那个按钮（走 Button.ClickEvent，不直接调方法）。</summary>
+    internal void DiagClickFloatNoticeEdit()
+    {
+        BtnEditNoticeInFloat?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
 
     /// <summary>r250：截图用 —— 不进贴桌面，直接按收窄口径摆一次（见 App.DiagDeskPinCompactShot）。</summary>
     internal void DiagForceCompact()
@@ -957,6 +985,72 @@ public partial class MainWindow : Window
         UpdateDeskPinActionButton();
         WorkbenchRoot?.SetRelaxBases(true);
     }
+    /// <summary>r255：一级导航的分组号（0 工作台 / 1 课程表 / 2 内容 / 3 消息 / 4 外观 / 5 设置）。</summary>
+    internal static int DiagNavGroupOf(int tabIndex) => GroupOfTab(tabIndex);
+
+    /// <summary>r255：当前页标题（验「设置在最下、外观在它上面」两组的标题有没有跟错）。</summary>
+    internal string DiagPageTitle => TxtPageTitle.Text;
+
+    /// <summary>r255：某个一级导航按钮里的文字标签是否可见（收窄成图标时必须是 false）。</summary>
+    internal bool DiagNavLabelVisible(string name)
+    {
+        if (FindName(name) is not System.Windows.Controls.Button b
+            || b.Content is not System.Windows.Controls.Panel p) return false;
+        foreach (var child in p.Children)
+            if (child is System.Windows.Controls.TextBlock tb)
+                return tb.Visibility == Visibility.Visible;
+        return false;
+    }
+
+    /// <summary>r255：悬浮开关当前外观 —— "primary"（开着，实心主色）/ "soft"（关着，浅底描边）。</summary>
+    internal string DiagSwitchLook(string name)
+    {
+        if (FindName(name) is not System.Windows.Controls.Button b) return "missing";
+        return ReferenceEquals(b.Style, TryFindResource("AppPrimaryButton")) ? "primary" : "soft";
+    }
+
+    /// <summary>r255：临时按收窄口径摆一次，看某个导航按钮的文字还在不在，然后还原（诊断用）。</summary>
+    internal static bool DiagNavLabelVisibleAfterCompact(MainWindow w, string name)
+    {
+        w.SetNavLabels(false);
+        bool visible = w.DiagNavLabelVisible(name);
+        w.SetNavLabels(true);
+        return visible;
+    }
+
+    /// <summary>
+    /// r256：<b>真的点一下侧栏按钮</b>（走 Button.Click 路由），返回点完之后的页标题与选中页索引。
+    /// <para>★ 这条钩子是补上来的：之前只按「页索引 → 组号」验，从没点过侧栏，
+    /// 所以 `NavGroup_Click` 里那份 Tag→组号 映射漏改（外观/设置对调后没跟着换）一直没被发现。</para>
+    /// </summary>
+    internal (string Title, int Tab) DiagClickNav(string name)
+    {
+        if (FindName(name) is System.Windows.Controls.Button b)
+        {
+            b.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            return (TxtPageTitle.Text, MainTabs?.SelectedIndex ?? -1);
+        }
+        return ("", -1);
+    }
+
+    /// <summary>r255：某个控件挂在哪一页（TabItem.Header）。验「按钮真的搬进了外观页」，不是只留在窗口某处。</summary>
+    internal static string DiagOwningTabHeader(System.Windows.DependencyObject el)
+    {
+        System.Windows.DependencyObject? cur = el;
+        for (int i = 0; i < 64 && cur != null; i++)
+        {
+            if (cur is System.Windows.Controls.TabItem ti) return ti.Header as string ?? "";
+            System.Windows.DependencyObject? parent = null;
+            try { parent = System.Windows.LogicalTreeHelper.GetParent(cur); } catch { }
+            if (parent == null && cur is System.Windows.Media.Visual)
+            {
+                try { parent = System.Windows.Media.VisualTreeHelper.GetParent(cur); } catch { }
+            }
+            cur = parent;
+        }
+        return "";
+    }
+
     internal bool DiagTrayHasDeskPinExit
     {
         get
@@ -1305,12 +1399,23 @@ public partial class MainWindow : Window
         return true;
     }
 
+    /// <summary>收起编辑态角标（含「锁定并沉回」按钮）。必须连命中测试一起关，否则透明按钮还会挡点击。</summary>
+    private void HideEditBadge()
+    {
+        EditBadge.Opacity = 0;
+        EditBadge.IsHitTestVisible = false;
+    }
+
     /// <summary>r249：退出贴桌面。save=false 用于设置窗已经写过 DeskPinEnabled 的情况。</summary>
     public void StopDeskPin(bool save = true)
     {
         if (_deskPin == null || !_deskPin.IsActive) return;
         var s = Store.LoadSettings();
         bool unlock = s.DeskPinLockOnEnter && _locked;
+        // ★ r256：浮起编辑时直接退出贴桌面（Ctrl+Alt+D / 托盘），Exit() 不保证走
+        //   EditStateChanged(false)，角标会留在桌面上；那枚按钮点下去只锁不沉回（DeskPin 已经不在了）。
+        //   所以退出路径必须自己收一次，不等事件补偿。
+        HideEditBadge();
         _deskPin.Exit();
         if (save)
         {
@@ -1378,10 +1483,10 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// r250：收窄 / 还原外壳。
-    /// <para>收窄口径（用户 2026-12-09 拍板）：顶栏 52→36（只留标题 + 班级/教师 + 窗控）、
-    /// 侧栏 104→56（只剩图标）、底栏 16~36→24（右侧留编辑按钮）、二级条整条收起。</para>
-    /// <para>★ 顶栏里「我的课表 / 我的班级 / 开学日期 / 开机自启 / 当前模式」在收窄态一律藏起来 ——
-    /// 它们回到完整外壳（退出贴桌面或浮起编辑）就能用，不需要搬去设置页另做一份。</para>
+    /// <para>r256 改口径（用户要求）：顶栏 52→36 且**只剩标题一条** —— 窗控按钮组和「教师 / 班级 /
+    /// 开学日期 / 开机自启 / 当前模式」那组整组收起。这样悬浮通知条底色透明时，顶栏可以当它的背景，
+    /// 后面不会再露出任何按钮。侧栏 104→56（只剩图标）、底栏 16~36→24、二级条整条收起照旧。</para>
+    /// <para>★ 控件回到完整外壳（退出贴桌面或浮起编辑）就能用，不需要搬去设置页另做一份。</para>
     /// <para>★ 每个被藏控件的原始可见性都记在 <see cref="_chromeHides"/> 里逐条还原：
     /// 有的控件本来就是 Collapsed（如「我的课表」只在教师模式出现），一律写回 Visible 会把它们弄出来。</para>
     /// </summary>
@@ -1395,8 +1500,12 @@ public partial class MainWindow : Window
             _chromePreStatusFont = TxtStatus.FontSize;
             _chromePreStatusWrap = TxtStatus.TextWrapping;
 
-            // 顶栏：收窄 + 只留必需的几件
+            // 顶栏：收窄 + 只剩标题。
+            // ★ r256：两组整组收起才是「干净的一条顶」—— 只逐项藏几个控件的话，窗控按钮和
+            //   教师 / 班级下拉还会留在顶栏右端，透明通知条一压上去就会露出来。
             TitleBar.MinHeight = 36;
+            HideForCompact(TitleBarCaptionButtons);
+            HideForCompact(TitleBarContextPanel);
             BtnMinimize.Height = 36;
             BtnMaximize.Height = 36;
             BtnClose.Height = 36;
@@ -1968,6 +2077,8 @@ public partial class MainWindow : Window
             BackdropService.Start();
             AppEvents.BackdropChanged += UpdateTrayMenuState;
             AppEvents.BackdropChanged += UpdateMsWpButton;
+            // r254：壁纸被别处改过（托盘 / 排版窗 / 同步）时，正停在外观 → 桌面背景页就把勾选同步回来
+            AppEvents.BackdropChanged += OnBackdropChangedOnPage;
             AppEvents.HomeworkChanged += ReloadHomework;
             AppEvents.MissingChanged += ReloadMissing;
             AppEvents.CountdownChanged += ReloadCountdownPreview;
@@ -2493,11 +2604,84 @@ public partial class MainWindow : Window
         else ShowNoticeWin();
     }
 
+    /// <summary>
+    /// 编辑窗查「这张便签现在显示着吗」。
+    /// <para>★ 自定义便签认 settings 里的 Visible，不认窗口是否还在：窗口被 Esc / ✕ 收起时
+    /// 关闭回调会写 Visible=false，两者本来就同步；但新建后尚未 Show 的便签默认 Visible=true，
+    /// 以 settings 为准才不会让按钮文案和用户看到的开关打架。</para>
+    /// </summary>
+    internal bool IsNoteVisible(NoteKind kind, string? id)
+    {
+        switch (kind)
+        {
+            case NoteKind.Homework: return _hwOn;
+            case NoteKind.Missing: return _msOn;
+            case NoteKind.Countdown: return _cdOn;
+            case NoteKind.Duty: return _dutyOn;
+            case NoteKind.Notice: return _noticeOn;
+            case NoteKind.CustomNote:
+                if (string.IsNullOrWhiteSpace(id)) return false;
+                try
+                {
+                    var n = Store.LoadSettings().CustomNotes?.FirstOrDefault(x => x.Id == id);
+                    return n?.Visible == true;
+                }
+                catch { return false; }
+            default: return false;
+        }
+    }
+
+    /// <summary>
+    /// 编辑窗点「显示 / 隐藏」时切一次，返回切换后的状态。
+    /// 走的是主窗现有的 Show/Hide 方法，所以托盘勾选、控制面板文案、位置记忆都会一起更新。
+    /// </summary>
+    internal bool ToggleNoteVisibility(NoteKind kind, string? id)
+    {
+        switch (kind)
+        {
+            case NoteKind.Homework:
+                if (_hwOn) HideHomeworkWin(); else ShowHomeworkWin();
+                break;
+            case NoteKind.Missing:
+                if (_msOn) HideMissingWin(); else ShowMissingWin();
+                break;
+            case NoteKind.Countdown:
+                if (_cdOn) HideCountdownWin(); else ShowCountdownWin();
+                break;
+            case NoteKind.Duty:
+                if (_dutyOn) HideDutyWin(); else ShowDutyWin();
+                break;
+            case NoteKind.Notice:
+                if (_noticeOn) HideNoticeWin(); else ShowNoticeWin();
+                break;
+            case NoteKind.CustomNote:
+                if (string.IsNullOrWhiteSpace(id)) return false;
+                try
+                {
+                    var s = Store.LoadSettings();
+                    var n = s.CustomNotes?.FirstOrDefault(x => x.Id == id);
+                    if (n == null) return false;
+                    n.Visible = !n.Visible;
+                    Store.SaveSettings(s);
+                    if (n.Visible) ShowCustomNote(id); else HideCustomNote(id);
+                }
+                catch { return false; }
+                break;
+        }
+        return IsNoteVisible(kind, id);
+    }
+
     private void BtnEditNotice_Click(object sender, RoutedEventArgs e) => OpenNotificationEditor();
+
+    /// <summary>r256：诊断模式下「本该弹编辑窗」的次数 —— 用来验证外观页那个直达按钮真的接上了。</summary>
+    internal static int DiagNoticeEditorOpenCount { get; private set; }
 
     /// <summary>打开通知编辑窗口（便签管理页与事项便签共用同一入口）。</summary>
     private void OpenNotificationEditor()
     {
+        // ★ 诊断 / 截图模式绝不能弹模态框：headless 会卡在没人点的对话框上。
+        //   这里只记一次「请求过」，断言据此核对按钮的 Click 路由是否真的接上。
+        if (App.IsDiagnostic) { DiagNoticeEditorOpenCount++; return; }
         try
         {
             var dlg = new NotificationEditWindow { Owner = this };
@@ -2505,6 +2689,18 @@ public partial class MainWindow : Window
             AppEvents.RaiseNotificationChanged();
         }
         catch { }
+    }
+
+    /// <summary>
+    /// 工作台自定义便签卡右上「编辑便签 ›」。
+    /// <para>复用「＋ 新增 / 编辑自定义便签」那一个入口（<see cref="BtnCustomNote_Click"/>），
+    /// 没有便签时会先建一张再打开窗口 —— 卡上写「还没有自定义便签」时点一下就能上手，
+    /// 不用先去便签管理页找按钮。</para>
+    /// </summary>
+    private void OpenCustomNoteEditor()
+    {
+        try { BtnCustomNote_Click(this, new RoutedEventArgs()); }
+        catch (Exception ex) { TxtStatus.Text = "自定义便签操作失败：" + ex.Message; }
     }
 
     /// <summary>记住这张便签"下次启动要不要自己浮出来"。</summary>
@@ -2551,7 +2747,8 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 取消桌面背景：恢复系统原壁纸，并把当初「设为背景」时藏掉的悬浮窗放回来。
-    /// <para>入口有三处：显示设置页的按钮、布局设置 → 桌面背景页、托盘菜单。</para>
+    /// <para>入口两处：外观 → 桌面背景页的「取消背景」、托盘菜单。
+    /// （原来「展示与交互」页还有一个同名按钮，r254 删掉了 —— 同一件事留一个入口就够。）</para>
     /// </summary>
     private void CancelBackdrop(bool confirm)
     {
@@ -2573,8 +2770,6 @@ public partial class MainWindow : Window
             TxtStatus.Text = "取消桌面背景失败：" + ex.Message;
         }
     }
-
-    private void BtnCancelBackdrop_Click(object sender, RoutedEventArgs e) => CancelBackdrop(confirm: true);
 
     /// <summary>
     /// 「取消桌面背景」之后把窗口放回来。清单由 <see cref="BackdropPin.Unpin"/> 给出，
@@ -2638,10 +2833,30 @@ public partial class MainWindow : Window
         if (layoutChanged) AppEvents.RaiseLayoutChanged();   // 让悬浮课表按新状态重建自动隐藏矩形
     }
 
+    /// <summary>
+    /// r255：悬浮开关的「显眼」做法 —— 开 = 实心主色白字（AppPrimaryButton），关 = 浅底描边（AppSoftButton）。
+    /// <para>★ 只换 Style，不内联 Background/Foreground：两个样式各自带模板，内联色会被模板吃掉，
+    /// 而且悬浮态、禁用态的行为也不一致。</para>
+    /// </summary>
+    private void ApplySwitchLook(System.Windows.Controls.Button? b, bool on)
+    {
+        if (b == null) return;
+        var key = on ? "AppPrimaryButton" : "AppSoftButton";
+        if (TryFindResource(key) is Style st && !ReferenceEquals(b.Style, st)) b.Style = st;
+        b.FontSize = 15;
+        b.Padding = new Thickness(18, 10, 18, 10);
+        b.MinWidth = 132;
+        b.FontWeight = FontWeights.Medium;
+    }
+
     private void UpdateToggleLabels()
     {
-        BtnToggleSch.Content = _schOn ? "课表悬浮：开" : "课表悬浮：关";
-        BtnToggleNot.Content = _notOn ? "通知悬浮：开" : "通知悬浮：关";
+        // r255：两个悬浮总开关搬到「外观」各自页面后，用按钮外观本身表达开关状态 ——
+        // 开着是实心主色白字，关着是浅底描边，比只改两个字更快看出来。
+        BtnToggleSch.Content = _schOn ? "课表悬浮：已开启" : "课表悬浮：已关闭";
+        ApplySwitchLook(BtnToggleSch, _schOn);
+        BtnToggleNot.Content = _notOn ? "通知悬浮：已开启" : "通知悬浮：已关闭";
+        ApplySwitchLook(BtnToggleNot, _notOn);
         if (BtnToggleBoard != null)
             BtnToggleBoard.Content = DoodleBoardService.AnyOpen ? "黑板：开" : "黑板：关";
         // 作业 / 缺交便签的开关只在「作业公示」标签页里（显示设置页已不再重复放一套）
@@ -3739,10 +3954,572 @@ public partial class MainWindow : Window
         UpdateToggleLabels();
     }
 
-    private void BtnLayout_Click(object sender, RoutedEventArgs e)
+    // ================= r254 外观组（索引 10~13） =================
+    // 为什么从「布局设置…」那个模态弹窗搬成一节一页：
+    //   ① 弹窗藏在「设置 → 显示设置」那一排小按钮里，老师根本找不到；
+    //   ② 它是模态的：调透明度时要看底下悬浮窗变没变，得先点「保存并应用」再关窗才知道结果。
+    // 现在四件事各占一页，控件一改就写盘 + 立刻生效（没有保存按钮）。
+    // ★ 旧 LayoutWindow 保留，但界面入口全部改到这里；它只剩诊断与老调用路径在用。
+
+    /// <summary>灌数据期间控件事件一律忽略（否则 Load 的赋值会被当成用户改动去写盘）。</summary>
+    private bool _lpLoading;
+
+    /// <summary>滑杆落盘防抖：拖动过程只让悬浮窗看到效果，手停下来才写 settings.json。</summary>
+    private DispatcherTimer? _lpSaveTimer;
+
+    /// <summary>桌面背景节已按设置填好（防止重灌时把赋值当成用户勾选）。</summary>
+    private bool _lpWpReady;
+    private DispatcherTimer? _lpWpSaveTimer;
+    private DispatcherTimer? _lpWpApplyTimer;
+
+    /// <summary>桌面背景页「自定义便签」勾选框：便签 Id → 控件。</summary>
+    private readonly Dictionary<string, System.Windows.Controls.CheckBox> _lpNoteChecks = new();
+
+    /// <summary>「布局设置…」（显示设置页那枚旧按钮）现在只是跳转：外观 → 课表悬浮窗。</summary>
+    private void BtnLayout_Click(object sender, RoutedEventArgs e) => OpenAppearancePage(10);
+
+    /// <summary>跳到外观组某一页：10 课表悬浮窗 / 11 通知悬浮窗 / 12 桌面背景 / 13 贴桌面。</summary>
+    private void OpenAppearancePage(int index)
     {
-        var w = new LayoutWindow { Owner = this };
-        w.ShowDialog();
+        ApplyNavGroup(4, false);
+        if (MainTabs != null)
+            MainTabs.SelectedIndex = Math.Clamp(index, 0, MainTabs.Items.Count - 1);
+        ApplySubNavHighlight(4);
+    }
+
+    /// <summary>按当前设置把四页的控件填一遍（进入外观组时调）。</summary>
+    private void LpLoadAll()
+    {
+        // XAML 还没把四页的控件建完时（InitializeComponent 期间 SelectionChanged 会先响）直接跳过：
+        // 真正的装载由 InitNavShell / 切页触发，这里只需要不抛异常。
+        if (LpSchOpacity == null || LpNotSpeed == null || LpWpSchedule == null || LpTxtDeskPinReserve == null)
+            return;
+
+        _lpLoading = true;
+        try
+        {
+            var s = Store.LoadSettings();
+
+            var sl = s.ScheduleLayout;
+            LpSchOpacity.Value = sl.Opacity;
+            LpSchOverlay.Value = sl.OverlayOpacity;
+            LpSchTop.IsChecked = sl.TopMost;
+            LpSchClick.IsChecked = sl.ClickThrough;
+            LpSchHide.IsChecked = sl.AutoHide;
+            LpSchClassHide.IsChecked = sl.AutoHideDuringClass;
+            LpSchPeek.Value = Math.Clamp(sl.EdgePeek, LpSchPeek.Minimum, LpSchPeek.Maximum);
+            LpSchEdge.Value = Math.Clamp(sl.EdgeTrigger, LpSchEdge.Minimum, LpSchEdge.Maximum);
+
+            var nl = s.NotificationLayout;
+            LpNotSpeed.Value = nl.MarqueeSpeed;
+            LpNotOpacity.Value = nl.Opacity;
+            LpNotOverlay.Value = nl.OverlayOpacity;
+            LpNotTop.IsChecked = nl.TopMost;
+            LpNotClick.IsChecked = nl.ClickThrough;
+            LpNotHoverFade.IsChecked = nl.HoverFade;
+            LpNotCountdownBadge.IsChecked = nl.ShowCountdownBadge;
+            LpNotHide.IsChecked = nl.AutoHide;
+            LpNotClassHide.IsChecked = nl.AutoHideDuringClass;
+            LpNotPeek.Value = Math.Clamp(nl.EdgePeek, LpNotPeek.Minimum, LpNotPeek.Maximum);
+            LpNotEdge.Value = Math.Clamp(nl.EdgeTrigger, LpNotEdge.Minimum, LpNotEdge.Maximum);
+
+            // 贴桌面：与旧弹窗同一套「没设过就按机型默认」口径
+            LpChkDeskPinEnable.IsChecked = s.DeskPinEnabled;
+            LpChkDeskPinAutoStart.IsChecked = s.DeskPinAutoStart;
+            LpChkDeskPinAvoidIcons.IsChecked = s.DeskPinAvoidIcons;
+            LpTxtDeskPinReserve.Text = s.DeskPinIconReserveDip > 0
+                ? ((int)Math.Round(s.DeskPinIconReserveDip)).ToString() : "0";
+            LpChkDeskPinPassthrough.IsChecked = s.DeskPinPassthrough;
+            LpChkDeskPinLock.IsChecked = s.DeskPinLockOnEnter;
+            LpChkDeskPinRelock.IsChecked = s.DeskPinRelockOnIdleSet
+                ? s.DeskPinRelockOnIdle
+                : BoardSyncService.IsClassroomMachine;
+            bool hold = !string.Equals(s.DeskPinUnlockMode, "confirm", StringComparison.OrdinalIgnoreCase);
+            LpRbDeskPinUnlockHold.IsChecked = hold;
+            LpRbDeskPinUnlockConfirm.IsChecked = !hold;
+            LpChkDeskPinRestore.IsChecked = s.DeskPinRestoreOnShowDesktop;
+            LpChkDeskPinCollapse.IsChecked = ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, s);
+            LpRbDeskAboveIcons.IsChecked = !string.Equals(s.DeskPinLayer, "belowIcons", StringComparison.OrdinalIgnoreCase);
+        }
+        finally { _lpLoading = false; }
+
+        UpdateLpHoverFadeEnabled();
+        UpdateLpLabels();
+        LpReloadBackdrop(Store.LoadSettings());
+    }
+
+    /// <summary>界面 → 设置对象。<paramref name="withDeskPin"/> 为 false 时不碰贴桌面那几项：
+    /// 拖课表透明度不该顺便把「重新锁定 / 收窄外壳」标成"用户亲手设过"（那会让机型默认失效）。</summary>
+    private void LpSyncTo(AppSettings s, bool withDeskPin)
+    {
+        var sl = s.ScheduleLayout;
+        sl.Opacity = LpSchOpacity.Value;
+        sl.OverlayOpacity = LpSchOverlay.Value;
+        sl.TopMost = LpSchTop.IsChecked == true;
+        sl.ClickThrough = LpSchClick.IsChecked == true;
+        sl.AutoHide = LpSchHide.IsChecked == true && !sl.ClickThrough;
+        sl.AutoHideDuringClass = LpSchClassHide.IsChecked == true && !sl.ClickThrough;
+        sl.EdgePeek = LpSchPeek.Value;
+        sl.EdgeTrigger = LpSchEdge.Value;
+
+        var nl = s.NotificationLayout;
+        // 字幕字号不在这里写：它唯一的入口是「内容 → 通知公告」的字号下拉（12~96 档）
+        nl.MarqueeSpeed = LpNotSpeed.Value;
+        nl.Opacity = LpNotOpacity.Value;
+        nl.OverlayOpacity = LpNotOverlay.Value;
+        nl.TopMost = LpNotTop.IsChecked == true;
+        nl.ClickThrough = LpNotClick.IsChecked == true;
+        nl.HoverFade = LpNotHoverFade.IsChecked == true;
+        nl.ShowCountdownBadge = LpNotCountdownBadge.IsChecked == true;
+        nl.AutoHide = LpNotHide.IsChecked == true && !nl.ClickThrough;
+        // 「上课时间自动隐藏」与「鼠标穿透」可以同时成立；真正互斥的只有「自动靠边隐藏」
+        nl.AutoHideDuringClass = LpNotClassHide.IsChecked == true;
+        nl.EdgePeek = LpNotPeek.Value;
+        nl.EdgeTrigger = LpNotEdge.Value;
+
+        if (!withDeskPin) return;
+
+        s.DeskPinEnabled = LpChkDeskPinEnable.IsChecked == true;
+        s.DeskPinAutoStart = LpChkDeskPinAutoStart.IsChecked == true;
+        s.DeskPinAvoidIcons = LpChkDeskPinAvoidIcons.IsChecked == true;
+        double reserve = 0;
+        double.TryParse(LpTxtDeskPinReserve.Text?.Trim(), out reserve);
+        s.DeskPinIconReserveDip = Math.Clamp(reserve, 0, 640);
+        s.DeskPinPassthrough = LpChkDeskPinPassthrough.IsChecked == true;
+        s.DeskPinLockOnEnter = LpChkDeskPinLock.IsChecked == true;
+        s.DeskPinRelockOnIdle = LpChkDeskPinRelock.IsChecked == true;
+        s.DeskPinRelockOnIdleSet = true;
+        s.DeskPinUnlockMode = LpRbDeskPinUnlockConfirm.IsChecked == true ? "confirm" : "hold";
+        s.DeskPinRestoreOnShowDesktop = LpChkDeskPinRestore.IsChecked == true;
+        s.DeskPinCollapseChrome = LpChkDeskPinCollapse.IsChecked == true;
+        s.DeskPinCollapseChromeSet = true;
+        // 本版只有 aboveIcons；belowIcons 的 RadioButton 是禁用的，不能被存档里的脏值带过去
+        s.DeskPinLayer = "aboveIcons";
+    }
+
+    /// <summary>滑杆旁的数值 / 说明文字。拖动和重灌都要调，否则第一次进来要动一下才看得到数字。</summary>
+    private void UpdateLpLabels()
+    {
+        // XAML 灌 Minimum 时会先触发一次 ValueChanged：那一刻同节的说明文字还没建出来
+        if (TxtLpSchOpacity == null || TxtLpSchEdge == null
+            || TxtLpNotSpeed == null || TxtLpNotEdge == null) return;
+
+        TxtLpSchOpacity.Text = $"{LpSchOpacity.Value:0%}";
+        TxtLpSchOverlay.Text = $"{LpSchOverlay.Value:0%}";
+        TxtLpSchPeek.Text = LpSchPeek.Value <= 0
+            ? "0 像素 · 完全移出屏幕（推荐）"
+            : $"{LpSchPeek.Value:0} 像素（保留一条可点的细边）";
+        TxtLpSchEdge.Text = $"{LpSchEdge.Value:0} 像素";
+        TxtLpNotSpeed.Text = $"{LpNotSpeed.Value:0} 像素/秒";
+        TxtLpNotOpacity.Text = $"{LpNotOpacity.Value:0%}";
+        TxtLpNotOverlay.Text = $"{LpNotOverlay.Value:0%}";
+        TxtLpNotPeek.Text = LpNotPeek.Value <= 0
+            ? "0 像素 · 完全移出屏幕（推荐）"
+            : $"{LpNotPeek.Value:0} 像素（保留一条可点的细边）";
+        TxtLpNotEdge.Text = $"{LpNotEdge.Value:0} 像素";
+    }
+
+    /// <summary>「移上去变透明」只在「穿透 + 不是靠边隐藏」时有意义，否则等于对着空气点。</summary>
+    private void UpdateLpHoverFadeEnabled()
+    {
+        bool usable = LpNotClick.IsChecked == true && LpNotHide.IsChecked != true;
+        LpNotHoverFade.IsEnabled = usable;
+        LpNotHoverFade.Content = usable
+            ? "鼠标移到通知条上时自动变透明（离开恢复，不挡视线）"
+            : "鼠标移到通知条上时自动变透明（需先勾选「鼠标穿透」且不勾「自动靠边隐藏」）";
+    }
+
+    /// <summary>滑杆拖动：只让悬浮窗看到效果（内存值），落盘等手停下来。</summary>
+    private void LpSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (TxtLpSchOpacity == null || TxtLpNotEdge == null) return;   // XAML 建控件的路上，别当成用户改动
+        UpdateLpLabels();
+        if (_lpLoading) return;
+        try
+        {
+            var s = Store.LoadSettings();
+            LpSyncTo(s, withDeskPin: false);
+            // null 会让订阅方自己重新读盘；这里给对象是让拖动「即时可见」而不写盘
+            AppEvents.RaiseLayoutChanged(s.ScheduleLayout, s.NotificationLayout);
+        }
+        catch { }
+        LpSaveLater();
+    }
+
+    /// <summary>勾选框 / 单选框：立即落盘生效（便宜操作，不必防抖）。</summary>
+    private void LpToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_lpLoading) return;
+        // 同上的守卫：XAML 里 IsChecked="True" 的按钮会在建控件时提前触发一次
+        if (LpSchOpacity == null || LpTxtDeskPinReserve == null) return;
+        UpdateLpHoverFadeEnabled();
+        LpSaveNow(IsDeskPinControl(sender));
+    }
+
+    private static bool IsDeskPinControl(object? sender)
+        => sender is FrameworkElement fe
+           && (fe.Name.StartsWith("LpChkDeskPin", StringComparison.Ordinal)
+               || fe.Name.StartsWith("LpRbDeskPin", StringComparison.Ordinal));
+
+    private void LpTxtDeskPinReserve_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_lpLoading) return;
+        LpSaveNow(deskPin: true);
+    }
+
+    /// <summary>350ms 防抖落盘：连续拖滑杆只写一次文件。</summary>
+    private void LpSaveLater()
+    {
+        _lpSaveTimer?.Stop();
+        _lpSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        _lpSaveTimer.Tick += (_, _) => { _lpSaveTimer?.Stop(); LpSaveNow(deskPin: false); };
+        _lpSaveTimer.Start();
+    }
+
+    private void LpSaveNow(bool deskPin)
+    {
+        _lpSaveTimer?.Stop();
+        try
+        {
+            var s = Store.LoadSettings();
+            LpSyncTo(s, deskPin);
+            Store.SaveSettings(s);
+            AppEvents.RaiseLayoutChanged();       // 落盘后让订阅方按新值再走一遍
+            if (deskPin) ApplyDeskPinSettingFromUi();   // 贴桌面开关不等重启
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "外观设置没存上：" + ex.Message;
+        }
+    }
+
+    private void LpResetSchedule_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new AppSettings().ScheduleLayout;
+        _lpLoading = true;
+        try
+        {
+            LpSchOpacity.Value = d.Opacity;
+            LpSchOverlay.Value = d.OverlayOpacity;
+            LpSchTop.IsChecked = d.TopMost;
+            LpSchClick.IsChecked = d.ClickThrough;
+            LpSchHide.IsChecked = d.AutoHide;
+            LpSchClassHide.IsChecked = d.AutoHideDuringClass;
+            LpSchPeek.Value = Math.Clamp(d.EdgePeek, LpSchPeek.Minimum, LpSchPeek.Maximum);
+            LpSchEdge.Value = Math.Clamp(d.EdgeTrigger, LpSchEdge.Minimum, LpSchEdge.Maximum);
+        }
+        finally { _lpLoading = false; }
+        UpdateLpLabels();
+        LpSaveNow(deskPin: false);
+        TxtStatus.Text = "课表悬浮窗已恢复默认。";
+    }
+
+    private void LpResetNotice_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new AppSettings().NotificationLayout;
+        _lpLoading = true;
+        try
+        {
+            LpNotSpeed.Value = d.MarqueeSpeed;
+            LpNotOpacity.Value = d.Opacity;
+            LpNotOverlay.Value = d.OverlayOpacity;
+            LpNotTop.IsChecked = d.TopMost;
+            LpNotClick.IsChecked = d.ClickThrough;
+            LpNotHoverFade.IsChecked = d.HoverFade;
+            LpNotCountdownBadge.IsChecked = d.ShowCountdownBadge;
+            LpNotHide.IsChecked = d.AutoHide;
+            LpNotClassHide.IsChecked = d.AutoHideDuringClass;
+            LpNotPeek.Value = Math.Clamp(d.EdgePeek, LpNotPeek.Minimum, LpNotPeek.Maximum);
+            LpNotEdge.Value = Math.Clamp(d.EdgeTrigger, LpNotEdge.Minimum, LpNotEdge.Maximum);
+        }
+        finally { _lpLoading = false; }
+        UpdateLpHoverFadeEnabled();
+        UpdateLpLabels();
+        LpSaveNow(deskPin: false);
+        TxtStatus.Text = "通知悬浮窗已恢复默认。";
+    }
+
+    private void LpResetDeskPin_Click(object sender, RoutedEventArgs e)
+    {
+        var d = new AppSettings();
+        bool classroom = BoardSyncService.IsClassroomMachine;
+        _lpLoading = true;
+        try
+        {
+            LpChkDeskPinEnable.IsChecked = d.DeskPinEnabled;
+            LpChkDeskPinAutoStart.IsChecked = d.DeskPinAutoStart;
+            LpChkDeskPinAvoidIcons.IsChecked = d.DeskPinAvoidIcons;
+            LpTxtDeskPinReserve.Text = "0";
+            LpChkDeskPinPassthrough.IsChecked = d.DeskPinPassthrough;
+            LpChkDeskPinLock.IsChecked = d.DeskPinLockOnEnter;
+            // 没设过的项回到「按机型默认」，不再假装用户亲手设过
+            LpChkDeskPinRelock.IsChecked = classroom;
+            LpRbDeskPinUnlockHold.IsChecked = true;
+            LpRbDeskPinUnlockConfirm.IsChecked = false;
+            LpChkDeskPinRestore.IsChecked = d.DeskPinRestoreOnShowDesktop;
+            LpChkDeskPinCollapse.IsChecked = classroom;
+            LpRbDeskAboveIcons.IsChecked = true;
+        }
+        finally { _lpLoading = false; }
+
+        try
+        {
+            var s = Store.LoadSettings();
+            LpSyncTo(s, withDeskPin: true);
+            s.DeskPinRelockOnIdleSet = false;      // 回到「没设过」
+            s.DeskPinCollapseChromeSet = false;
+            Store.SaveSettings(s);
+            ApplyDeskPinSettingFromUi();
+        }
+        catch (Exception ex) { TxtStatus.Text = "贴桌面设置没存上：" + ex.Message; }
+        TxtStatus.Text = "贴桌面已恢复默认。";
+    }
+
+    /// <summary>诊断用：立刻把外观页当前值落盘（跳过 350ms 防抖），返回写盘后的课表透明度。</summary>
+    internal double DiagLpCommit(double opacity)
+    {
+        LpSchOpacity.Value = opacity;
+        LpSaveNow(deskPin: false);
+        return Store.LoadSettings().ScheduleLayout.Opacity;
+    }
+
+    // ---------- 外观 12：桌面背景 ----------
+    /// <summary>桌面背景页可见时，壁纸状态变了（托盘 / 排版窗 / 同步）就把勾选重灌一遍。</summary>
+    private void OnBackdropChangedOnPage()
+    {
+        try
+        {
+            if (MainTabs?.SelectedIndex != 12 || !LpWpSchedule.IsLoaded) return;
+            _lpWpReady = false;
+            try { LpReloadBackdrop(Store.LoadSettings()); } finally { _lpWpReady = true; }
+        }
+        catch { }
+    }
+
+    private void LpReloadBackdrop(AppSettings s)
+    {
+        var b = s.Backdrop ?? new BackdropSettings();
+        _lpWpReady = false;
+        try
+        {
+            LpWpSchedule.IsChecked = b.ShowSchedule;
+            LpWpHomework.IsChecked = b.ShowHomework;
+            LpWpMissing.IsChecked = b.ShowMissing;
+            LpWpCountdown.IsChecked = b.ShowCountdown;
+            LpWpDuty.IsChecked = b.ShowDuty;
+            LpWpNotice.IsChecked = b.ShowNotice;
+            LpWpOrigin.IsChecked = b.UseOriginWallpaper;
+
+            LpFillThemeCombo(LpCbWpSchTheme, b.ScheduleTheme);
+            LpFillThemeCombo(LpCbWpHwTheme, Store.LoadHomework()?.Theme);
+            LpFillThemeCombo(LpCbWpMsTheme, Store.LoadMissingBoard().Theme);
+
+            LpBuildNoteCheckboxes(b, s);
+        }
+        finally { _lpWpReady = true; }
+    }
+
+    /// <summary>一张便签一行勾选框：勾上即画到壁纸上。</summary>
+    private void LpBuildNoteCheckboxes(BackdropSettings b, AppSettings s)
+    {
+        _lpNoteChecks.Clear();
+        LpWpNotePanel.Children.Clear();
+
+        var notes = s.CustomNotes ?? new List<CustomNote>();
+        if (notes.Count == 0) return;
+
+        LpWpNotePanel.Children.Add(new TextBlock
+        {
+            Text = "自定义便签",
+            FontSize = 14,
+            FontWeight = FontWeights.Bold,
+            Foreground = TryFindResource("InkBrush") as Brush ?? Brushes.Black,
+            Margin = new Thickness(0, 2, 0, 2)
+        });
+
+        foreach (var n in notes)
+        {
+            var cb = new System.Windows.Controls.CheckBox
+            {
+                Content = string.IsNullOrWhiteSpace(n.Title) ? "自定义便签" : n.Title,
+                FontSize = 14,
+                Margin = new Thickness(0, 2, 0, 0),
+                IsChecked = b.EntryOf(n.Id).Visible,
+                Tag = n.Id
+            };
+            cb.Click += LpWpToggle_Changed;
+            _lpNoteChecks[n.Id] = cb;
+            LpWpNotePanel.Children.Add(cb);
+        }
+    }
+
+    private static void LpFillThemeCombo(System.Windows.Controls.ComboBox cb, string? key)
+    {
+        if (cb.ItemsSource == null)
+        {
+            cb.ItemsSource = HomeworkThemes.Presets
+                .Select(t => new
+                {
+                    t.Name,
+                    Background = (Brush)ThemeHelper.Brush(t.Background, System.Windows.Media.Colors.White)
+                })
+                .ToList();
+        }
+        cb.SelectedIndex = HomeworkThemes.IndexOf(key);
+    }
+
+    private static string LpSelectedThemeKey(System.Windows.Controls.ComboBox cb, string fallback)
+    {
+        int i = cb.SelectedIndex;
+        return i >= 0 && i < HomeworkThemes.Presets.Count ? HomeworkThemes.Presets[i].Key : fallback;
+    }
+
+    private bool LpAnyNoteChecked => _lpNoteChecks.Values.Any(cb => cb.IsChecked == true);
+
+    private bool LpAnyBackdropChecked =>
+        LpWpSchedule.IsChecked == true || LpWpHomework.IsChecked == true
+        || LpWpMissing.IsChecked == true || LpWpCountdown.IsChecked == true
+        || LpWpDuty.IsChecked == true || LpWpNotice.IsChecked == true
+        || LpAnyNoteChecked;
+
+    /// <summary>把界面上的桌面背景勾选 / 课表主题写进设置文件（不改位置大小 —— 那些由排版窗维护）。</summary>
+    private void LpSaveWp()
+    {
+        try
+        {
+            var s = Store.LoadSettings();
+            s.Backdrop ??= new BackdropSettings();
+            s.Backdrop.ShowSchedule = LpWpSchedule.IsChecked == true;
+            s.Backdrop.ShowHomework = LpWpHomework.IsChecked == true;
+            s.Backdrop.ShowMissing = LpWpMissing.IsChecked == true;
+            s.Backdrop.ShowCountdown = LpWpCountdown.IsChecked == true;
+            s.Backdrop.ShowDuty = LpWpDuty.IsChecked == true;
+            s.Backdrop.ShowNotice = LpWpNotice.IsChecked == true;
+            s.Backdrop.UseOriginWallpaper = LpWpOrigin.IsChecked == true;
+            s.Backdrop.ScheduleTheme = LpSelectedThemeKey(LpCbWpSchTheme, "blue");
+            foreach (var kv in _lpNoteChecks)
+                s.Backdrop.EntryOf(kv.Key).Visible = kv.Value.IsChecked == true;
+            Store.SaveSettings(s);
+        }
+        catch (Exception ex) { TxtLpWpStatus.Text = "桌面背景设置没存上：" + ex.Message; }
+    }
+
+    private void LpWpToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_lpWpReady) return;
+        LpSaveWp();
+        LpWpRepaint();
+        TxtLpWpStatus.Text = "桌面背景内容已更新"
+            + (BackdropService.IsApplied() ? "，正在重绘壁纸…" : "，点「应用到桌面背景」即可生效。");
+    }
+
+    /// <summary>课表便签主题：存进 Backdrop，改完重绘。</summary>
+    private void LpWpSchTheme_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_lpWpReady) return;
+        LpSaveWp();
+        LpWpRepaint();
+        AppEvents.RaiseBackdropChanged();
+    }
+
+    /// <summary>作业 / 缺交便签主题：主题存在各自内容文件里，切完立即落盘并通知其它窗口刷新。</summary>
+    private void LpWpHwMsTheme_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_lpWpReady) return;
+        try
+        {
+            if (ReferenceEquals(sender, LpCbWpHwTheme))
+            {
+                var board = Store.LoadHomework() ?? new HomeworkBoard();
+                board.Theme = LpSelectedThemeKey(LpCbWpHwTheme, "classic");
+                Store.SaveHomework(board);
+                AppEvents.RaiseHomeworkChanged();
+            }
+            else if (ReferenceEquals(sender, LpCbWpMsTheme))
+            {
+                var mb = Store.LoadMissingBoard();
+                mb.Theme = LpSelectedThemeKey(LpCbWpMsTheme, "pink");
+                Store.SaveMissingBoard(mb);
+                AppEvents.RaiseMissingChanged();
+            }
+        }
+        catch { }
+
+        LpWpRepaint();
+        AppEvents.RaiseBackdropChanged();
+    }
+
+    private void LpWpRepaint()
+    {
+        if (!BackdropService.IsApplied()) return;
+        _lpWpApplyTimer?.Stop();
+        _lpWpApplyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        _lpWpApplyTimer.Tick += (_, _) =>
+        {
+            _lpWpApplyTimer?.Stop();
+            BackdropService.Apply(silent: true);
+        };
+        _lpWpApplyTimer.Start();
+    }
+
+    private void LpBtnWpEdit_Click(object sender, RoutedEventArgs e)
+    {
+        LpSaveWp();   // 先把勾选 / 主题落盘，编辑器读到的就是最新状态
+        if (!LpAnyBackdropChecked)
+        {
+            TxtLpWpStatus.Text = "请先勾选要显示的便签（当天课表 / 作业公示 / 缺交作业名单 / 倒计时 / 值日生名单 / 通知公告 / 自定义便签），再打开排版窗口。";
+            return;
+        }
+
+        bool saved;
+        try
+        {
+            var w = new BackdropEditorWindow { Owner = this };
+            saved = w.ShowDialog() == true;
+        }
+        catch (Exception ex)
+        {
+            TxtLpWpStatus.Text = "打不开排版窗口：" + ex.Message;
+            return;
+        }
+
+        LpReloadBackdrop(Store.LoadSettings());
+        TxtLpWpStatus.Text = saved
+            ? "便签位置与大小已保存" + (BackdropService.IsApplied() ? "，壁纸已重绘。" : "，点「应用到桌面背景」即可生效。")
+            : "已取消，便签位置 / 大小保持不变。";
+    }
+
+    private void LpBtnApplyWp_Click(object sender, RoutedEventArgs e)
+    {
+        LpSaveWp();
+        if (!LpAnyBackdropChecked)
+        {
+            TxtLpWpStatus.Text = "请至少勾选一项要显示在桌面背景上的内容。";
+            return;
+        }
+        BackdropService.Apply(silent: false, out string msg);
+        TxtLpWpStatus.Text = msg;
+        AppEvents.RaiseBackdropChanged();
+    }
+
+    private void LpBtnClearWp_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var r = MessageBox.Show(this,
+                "取消桌面背景后：\n\n· 桌面壁纸恢复为系统原壁纸\n· 当初用「设为背景」隐藏的课表 / 便签会重新浮在桌面上\n\n要继续吗？",
+                "取消桌面背景", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+            if (r != MessageBoxResult.OK) return;
+
+            LpSaveWp();     // 本页还没落盘的勾选先写进去，取消时才能把刚勾上的也算进恢复清单
+            BackdropPin.Unpin(out string msg);
+            LpReloadBackdrop(Store.LoadSettings());
+            TxtLpWpStatus.Text = msg;
+        }
+        catch (Exception ex)
+        {
+            TxtLpWpStatus.Text = "取消桌面背景失败：" + ex.Message;
+        }
     }
 
     // ---------- 悬浮课表日期旁的实时时钟 ----------
@@ -4035,9 +4812,8 @@ public partial class MainWindow : Window
     // ---------- 作业公示 → 桌面背景位置调整 ----------
     private void BtnWpSettings_Click(object sender, RoutedEventArgs e)
     {
-        // 直接打开「布局设置」对话框并定位到「桌面背景」标签页
-        var w = new LayoutWindow { Owner = this, InitialTabIndex = 2 };
-        w.ShowDialog();
+        // r254：桌面背景已经独立成「外观 → 桌面背景」一页，不再弹 LayoutWindow
+        OpenAppearancePage(13);
     }
 
     // ---------- 托盘 ----------
@@ -4747,6 +5523,8 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(e.OriginalSource, MainTabs)) return;
         if (TabAbout != null && ReferenceEquals(MainTabs.SelectedItem, TabAbout)) RefreshAboutTab();
         RefreshStaleSettingsPages();
+        // r254：外观四页进入时按当前设置重灌一遍 —— 这些值可能被托盘菜单、便签编辑窗或别的机器改过
+        if (MainTabs.SelectedIndex >= 10) LpLoadAll();
         SyncNavFromTab(MainTabs.SelectedIndex);
     }
 
@@ -4781,7 +5559,8 @@ public partial class MainWindow : Window
         0 => 1,        // 课程表
         4 or 5 => 2,   // 内容：通知公告 / 便签管理
         6 => 3,        // 消息：信息管理（同步设置 + 发布入口）
-        _ => 4,        // 设置：1 数据 / 2 显示 / 3 提醒 / 7 用户 / 8 关于
+        >= 10 => 4,    // 外观（r254，r255 提到第 5 组）：界面主题 / 课表悬浮窗 / 通知悬浮窗 / 桌面背景 / 贴桌面（10~14）
+        _ => 5,        // 设置（r255 挪到最后）：1 数据 / 2 显示 / 3 提醒 / 7 用户 / 8 关于
     };
 
     private void SyncNavFromTab(int index)
@@ -5135,6 +5914,7 @@ public partial class MainWindow : Window
             CardTextStyle = st.WorkspaceCardTextStyle,
             CardStyles = st.WorkspaceCardStyles,
             CardOrder = st.WorkspaceCardOrder,
+            AutoWrap = st.WorkspaceAutoWrap,
             ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
             Columns = ColumnsFrom(st.WorkspaceColRatios, st.WorkspaceColBases,
                 WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
@@ -5263,6 +6043,22 @@ public partial class MainWindow : Window
             model.NoticeMeta = notices.Count + " 条";
         }
         catch { model.NoticeRows = new List<WorkspaceCards.ClassBoardLine>(); }
+
+        // ⑥b 自定义便签：本机便签摊一张卡（和通知分开，这些只在本机、自己看）
+        try
+        {
+            var notes = Store.LoadSettings().CustomNotes ?? new List<CustomNote>();
+            model.CustomNoteRows = WorkspaceCards.CustomNoteRows(notes, 4);
+            int shown = notes.Count(x => x.Visible);
+            model.CustomNotesMeta = notes.Count == 0
+                ? ""
+                : "本机 " + notes.Count + " 张" + (shown == notes.Count ? "" : " · 收起 " + (notes.Count - shown));
+        }
+        catch
+        {
+            model.CustomNoteRows = new List<WorkspaceCards.ClassBoardLine>();
+            model.CustomNotesMeta = "";
+        }
 
         // ⑦ 消息台账
         try { model.LedgerText = WorkspaceCards.LedgerToday(BoardSyncService.LoadState(), today).Text; }
@@ -5396,6 +6192,21 @@ public partial class MainWindow : Window
         try { notices = Store.LoadNotifications(); }
         catch { notices = new List<Notification>(); }
         var noticeRows = WorkspaceCards.NoticeRows(notices, 3);
+
+        // 自定义便签：教室机也只读本机 settings.json，不同步、不下发（自己是自己记的）
+        var customRows = new List<WorkspaceCards.ClassBoardLine>();
+        string customMeta = "";
+        try
+        {
+            var customNotes = Store.LoadSettings().CustomNotes ?? new List<CustomNote>();
+            customRows = WorkspaceCards.CustomNoteRows(customNotes, 4);
+            int customShown = customNotes.Count(x => x.Visible);
+            customMeta = customNotes.Count == 0
+                ? ""
+                : "本机 " + customNotes.Count + " 张"
+                  + (customShown == customNotes.Count ? "" : " · 收起 " + (customNotes.Count - customShown));
+        }
+        catch { }
         string ledger;
         try { ledger = WorkspaceCards.LedgerToday(BoardSyncService.LoadState(), today).Text; }
         catch { ledger = "台账暂时读不到。"; }
@@ -5429,9 +6240,13 @@ public partial class MainWindow : Window
             DutyMeta = day + " " + duty.Count + " 条",
             NoticeRows = noticeRows,
             NoticeMeta = notices.Count + " 条",
+            CustomNoteRows = customRows,
+            CustomNotesMeta = customMeta,
             LedgerText = ledger,
             Modules = WorkspaceModuleKeys.NormalizeClassroom(st.ClassroomWorkspaceModules),
             CardOrder = st.ClassroomCardOrder,
+            // 教室机也吃同一个开关（r256）：默认开 = 原来"整行折行"的观感不变
+            AutoWrap = st.ClassroomAutoWrap,
             ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2),
             Columns = ColumnsFrom(st.ClassroomColRatios, st.ClassroomColBases,
                 WorkspaceModuleKeys.NormalizeColumnCount(st.ClassroomColumnCount, 2),
@@ -5588,6 +6403,14 @@ public partial class MainWindow : Window
             if (action == "noticeedit")
             {
                 OpenNotificationEditor();
+                RefreshTodayPage();
+                return;
+            }
+            // 自定义便签卡右上「编辑便签 ›」：直接开自定义便签编辑窗（新建 / 改字 / 换主题 / 显隐）
+            // ★ 不走「便签管理」页：那一页还要再点一次「编辑」，多一跳；卡上写的就是本机这几张便签。
+            if (action == "customnoteedit")
+            {
+                OpenCustomNoteEditor();
                 RefreshTodayPage();
                 return;
             }
@@ -6545,15 +7368,16 @@ public partial class MainWindow : Window
     /// <summary>切换一级导航组：更新高亮与二级分段条，可选切到该组默认页。</summary>
     private void ApplyNavGroup(int group, bool selectDefaultTab)
     {
-        group = Math.Clamp(group, 0, 4);
+        group = Math.Clamp(group, 0, 5);
         // r229：顶栏大标题 = 当前一级模块名。原来这行字是侧栏里的「班级公布栏」，
         // 和顶栏重复，挪上来之后侧栏那行删掉了，标题跟着导航一起换。
         // r230：顶栏写「班级公布栏 | 当前标签」，只认一级导航名。
         // 工作台的「某某老师工作台」是页内大标题，由 RefreshTodayPage 算，两者不再互相借用。
         if (TxtPageTitle != null)
-            TxtPageTitle.Text = new[] { "工作台", "课程表", "内容", "消息", "设置" }[group];
-        var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnContent, NavBtnMessage, NavBtnSetting };
-        var subs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavSetting };
+            TxtPageTitle.Text = new[] { "工作台", "课程表", "内容", "消息", "外观", "设置" }[group];
+        // r255：外观与设置互换 —— 侧栏最后一项固定是「设置」，和菜单习惯一致。
+        var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnContent, NavBtnMessage, NavBtnAppearance, NavBtnSetting };
+        var subs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavAppearance, SubNavSetting };
         // r229：侧栏底色变成「桌面」以后，选中项再用浅蓝填充会像一块贴纸；
         // 改成白块 —— 和右边的白纸是同一支笔，只是"谁能点"用白块表达。
         var activeBg = System.Windows.Media.Brushes.White;
@@ -6571,7 +7395,9 @@ public partial class MainWindow : Window
         }
         if (selectDefaultTab && MainTabs != null)
         {
-            int[] def = { 9, 0, 5, 6, 2 };
+            // r254：外观组默认落在「界面主题」（索引 10）—— 点开「外观」先看见配色，是要改的东西里最常见的
+            // r255：外观/设置对调后顺序变成 { 工作台, 课表, 内容, 消息, 外观, 设置 }
+            int[] def = { 9, 0, 5, 6, 10, 2 };
             MainTabs.SelectedIndex = Math.Clamp(def[group], 0, MainTabs.Items.Count - 1);
         }
         // r167：必须在 SelectedIndex 定下来之后再算高亮，否则读到的是上一页
@@ -6606,7 +7432,8 @@ public partial class MainWindow : Window
                 TxtSubNavHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             }
 
-            var segs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavSetting };
+            // r255：外观与设置对调，这里的顺序必须跟 ApplyNavGroup 的 buttons / subs 完全一致
+            var segs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavAppearance, SubNavSetting };
             if (group < 0 || group >= segs.Length || segs[group] == null) return;
 
             int idx = MainTabs?.SelectedIndex ?? -1;
@@ -6643,7 +7470,11 @@ public partial class MainWindow : Window
         if (sender is not Button b || b.Tag is not string tag) return;
         int group = tag switch
         {
-            "today" => 0, "week" => 1, "content" => 2, "message" => 3, "setting" => 4, _ => 0
+            // ★ r256：外观与设置对调后，这里也必须跟着换 —— 原来 "setting"=>4 / "appearance"=>5，
+            //   对调后点「设置」打开的是外观组、点「外观」打开的是设置组，两个页标题正好反过来。
+            //   诊断只按页索引验组号，漏了「真的点一下侧栏」这条路径（见 r256 侧栏点击断言）。
+            "today" => 0, "week" => 1, "content" => 2, "message" => 3,
+            "appearance" => 4, "setting" => 5, _ => 0
         };
         ApplyNavGroup(group, true);
         if (group == 0) RefreshTodayPage();
@@ -6678,7 +7509,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 帮助的上下文映射：F1 / 「设置 → 帮助」按当前页签落到对应主题，而不是每次回首页。
-    /// <para>★ 没有专篇的页面（显示设置、提醒设置、便签）落到「第一次用」——
+    /// <para>★ 没有专篇的页面（展示与交互、提醒设置、外观各页）落到「认识界面」——
     /// 宁可从首页多看一眼，也不要指到一篇不相干的文章上。</para>
     /// </summary>
     string HelpTopicForCurrentTab()
@@ -6689,11 +7520,11 @@ public partial class MainWindow : Window
         return i switch
         {
             0 => "schedule",     // 周课程表
-            1 => "import",       // 数据管理
-            4 => "notice",       // 通知公告
-            5 => "notice",       // 便签管理
-            6 => "ledger",       // 信息管理 / 同步
-            7 => "account",      // 用户中心
+            1 => "settings",     // 数据管理（导入课表收在「设置」篇）
+            4 => "notes",        // 通知公告（六类便签之一，收在「内容上屏」篇）
+            5 => "notes",        // 便签管理
+            6 => "ledger",       // 信息管理 / 同步（台账与回执）
+            7 => "settings",     // 用户中心（切换账号收在「设置」篇）
             _ => "start"
         };
     }
@@ -6980,6 +7811,22 @@ public partial class MainWindow : Window
         if (!_exiting)
         {
             e.Cancel = true;
+            // r254：贴桌面态不能直接 Hide —— 窗口藏了、贴桌面状态还挂着、任务栏按钮又刚被摘掉，
+            // 就成了「程序在跑、屏幕上什么都没有、也点不到」的死局（跟「三条退出路径必须都留着」同一个坑）。
+            // Alt+F4 走的是同一条路，所以这条兜底也把它接住了：先退贴桌面（顺带把任务栏按钮还回去），再收进托盘。
+            // save:false —— 老师只是想关掉这个窗口，不该把「贴桌面」这个设置本身改掉。
+            if (_deskPin != null && _deskPin.IsActive)
+            {
+                try
+                {
+                    // r254：只关「这一次」，不动 DeskPinAutoStart。
+                    //   · DeskPinEnabled = false —— 否则托盘菜单读 IsActive 显示「关」、设置文件却写着「开」，这就是开关说谎。
+                    //   · DeskPinAutoStart 保持原样 —— 它是「这台机器每次开机都贴」的配置，
+                    //     关一次窗口不该把它抹掉（否则老师明天开机发现不贴了，还以为坏了）。
+                    StopDeskPin(save: true);
+                }
+                catch { }
+            }
             Hide();
             return;
         }

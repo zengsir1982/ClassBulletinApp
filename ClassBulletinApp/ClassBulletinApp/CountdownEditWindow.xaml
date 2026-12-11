@@ -55,6 +55,10 @@
                         </DataTemplate>
                     </ComboBox.ItemTemplate>
                 </ComboBox>
+                <!-- 便签显隐：主题下拉右边，收起 / 叫出来不用再回便签管理页 -->
+                <Button x:Name="BtnToggleVisible" Content="隐藏便签" Style="{StaticResource AppSoftButton}"
+                        MinWidth="96" MinHeight="32" Padding="12,5" Margin="10,0,0,0" FontSize="13"
+                        ToolTip="把这张便签从桌面收起（内容保留，随时可以再显示）"/>
                 <CheckBox x:Name="ChkLocked" Content="锁定便签" Margin="18,0,0,0" FontSize="14"
                           VerticalAlignment="Center" ToolTip="锁定后该便签不能移动 / 缩放 / 编辑，防止误操作"/>
                 <CheckBox x:Name="ChkHighlight" Content="「就是今天」用醒目色" Margin="18,0,0,0" FontSize="14"

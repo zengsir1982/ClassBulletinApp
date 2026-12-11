@@ -90,6 +90,13 @@ public partial class CustomNoteEditWindow : Window
         GlassChrome.Prepare(this);}
 
     // ---------- 初始化 ----------
+    /// <summary>
+    /// 主题下拉右边那枚「显示 / 隐藏便签」按钮的桥。
+    /// <para>★ 自定义便签一窗管多张，取态 / 切换都要带当前这张的 Id，
+    /// 所以 idProvider 每次现取 <c>_src.Id</c>，切换便签后调 <see cref="RefreshVisibleButton"/> 刷新文案。</para>
+    /// </summary>
+    private NoteVisibilityButtonBinder? _visibleBinder;
+
     private void InitCommon()
     {
         _loading = true;
@@ -108,8 +115,14 @@ public partial class CustomNoteEditWindow : Window
         _binder.Bind(TxtTitle, () => _src.TitleStyle, "便签标题");
         _binder.Bind(TxtContent, () => _src.ContentStyle, "便签内容");
 
+        // 显隐按钮跟着当前选中的那张便签走（_src 在两个构造函数里都已先赋值）
+        _visibleBinder = new NoteVisibilityButtonBinder(BtnToggleVisible, NoteKind.CustomNote, () => _src?.Id);
+
         _loading = false;
     }
+
+    /// <summary>切换便签 / 新建便签后，把按钮文案换成新那张的显隐状态。</summary>
+    private void RefreshVisibleButton() => _visibleBinder?.Refresh();
 
     private void LoadNote(CustomNote note)
     {
@@ -130,6 +143,7 @@ public partial class CustomNoteEditWindow : Window
 
         _loading = false;
         ApplyFormatToEditor();
+        RefreshVisibleButton();   // 换了便签：按钮文案要跟着新那张的 Visible 走
     }
 
     /// <summary>
@@ -143,6 +157,8 @@ public partial class CustomNoteEditWindow : Window
         // 主题、锁定、切换便签对一个"从通知拉来的只读便签"全都不成立
         RowPicker.Visibility = Visibility.Collapsed;
         if (CbNote != null) CbNote.Visibility = Visibility.Collapsed;
+        // 自动便签不属于自定义便签清单，显隐归通知 / 作业自己管，这里不给按钮
+        if (BtnToggleVisible != null) BtnToggleVisible.Visibility = Visibility.Collapsed;
 
         TxtTitle.IsReadOnly = true;
         TxtContent.IsReadOnly = true;

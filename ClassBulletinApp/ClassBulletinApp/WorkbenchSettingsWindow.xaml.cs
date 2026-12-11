@@ -25,11 +25,18 @@ public partial class WorkbenchSettingsWindow : Window
             ChkTodo.Visibility = ChkAgenda.Visibility = ChkResources.Visibility = ChkAdmin.Visibility = Visibility.Collapsed;
             ChkOnlyMine.Visibility = Visibility.Collapsed;
             ChkQuickLaunch.Visibility = Visibility.Visible;
+            bool canEdit = WorkspacePolicy.CanEditClassroomModules(true, UserSession.Role);
+            // 教室机大屏也吃这个开关（r256）：默认勾上 = 原来"整行折行"的老观感；
+            // 想在一屏里多放几张卡的电教管理员可以取消勾选，退回"一行摘要 + 悬停看全文"。
+            // ★ 一开始我是把这张卡在教室机上隐藏的，用户实测后明确要求"教室机也需要换行"，故改为可改。
+            //   也不再跟「卡片格式」绑同一道管理员权限：换行只是这台的摆法，谁站在大屏前都能调。
+            ChkAutoWrap.Content = "长内容自动换行（信息不被省略号吃掉）";
+            TxtWrapHint.Text = "大屏建议保持勾选：后排看得全，不会只剩省略号。取消勾选后每行只显示一行、"
+                             + "鼠标停在上面看全文，卡片能矮一些、一屏多放几张。此项只影响这台机器。";
             ChkSchedule.Content = "本班课表（必选）";
             ChkClasses.Content = "本班作业公示 / 缺交名单（必选，两张卡）";
             ChkDuty.Content = "今日值日（必选）";
             ChkSchedule.IsEnabled = ChkClasses.IsEnabled = ChkDuty.IsEnabled = false;
-            bool canEdit = WorkspacePolicy.CanEditClassroomModules(true, UserSession.Role);
             BtnTitleStyle.Visibility = canEdit ? Visibility.Visible : Visibility.Collapsed;
             BtnCardStyle.Visibility = canEdit ? Visibility.Visible : Visibility.Collapsed;
             BtnCardStyle.Content = "卡片格式…";
@@ -67,6 +74,8 @@ public partial class WorkbenchSettingsWindow : Window
             ? WorkspaceModuleKeys.NormalizeClassroom(st.ClassroomWorkspaceModules)
             : WorkspaceModuleKeys.Normalize(st.WorkspaceModules, st.WorkspacePreset));
         ChkOnlyMine.IsChecked = st.WorkspaceOnlyOwnSubjects;
+        // 换行：教师机读 WorkspaceAutoWrap（默认关），教室机读 ClassroomAutoWrap（默认开）
+        ChkAutoWrap.IsChecked = _classroom ? st.ClassroomAutoWrap : st.WorkspaceAutoWrap;
         switch (WorkspaceModuleKeys.NormalizePreset(st.WorkspacePreset))
         {
             case WorkspaceModuleKeys.PresetCompact: RbCompact.IsChecked = true; break;
@@ -93,6 +102,7 @@ public partial class WorkbenchSettingsWindow : Window
         ChkCountdown.IsChecked = Get(d, WorkspaceModuleKeys.Countdown);
         ChkDuty.IsChecked = Get(d, WorkspaceModuleKeys.Duty);
         ChkNotice.IsChecked = Get(d, WorkspaceModuleKeys.Notice);
+        ChkCustomNotes.IsChecked = Get(d, WorkspaceModuleKeys.CustomNotes);
         ChkLedger.IsChecked = Get(d, WorkspaceModuleKeys.Ledger);
         ChkAgenda.IsChecked = Get(d, WorkspaceModuleKeys.Agenda);
         ChkResources.IsChecked = Get(d, WorkspaceModuleKeys.Resources);
@@ -116,6 +126,7 @@ public partial class WorkbenchSettingsWindow : Window
             {
                 [WorkspaceModuleKeys.Countdown] = ChkCountdown.IsChecked == true,
                 [WorkspaceModuleKeys.Notice] = ChkNotice.IsChecked == true,
+                [WorkspaceModuleKeys.CustomNotes] = ChkCustomNotes.IsChecked == true,
                 [WorkspaceModuleKeys.Ledger] = ChkLedger.IsChecked == true,
                 [WorkspaceModuleKeys.QuickLaunch] = ChkQuickLaunch.IsChecked == true
             });
@@ -125,6 +136,7 @@ public partial class WorkbenchSettingsWindow : Window
         d[WorkspaceModuleKeys.Countdown] = ChkCountdown.IsChecked == true;
         d[WorkspaceModuleKeys.Duty] = ChkDuty.IsChecked == true;
         d[WorkspaceModuleKeys.Notice] = ChkNotice.IsChecked == true;
+        d[WorkspaceModuleKeys.CustomNotes] = ChkCustomNotes.IsChecked == true;
         d[WorkspaceModuleKeys.Ledger] = ChkLedger.IsChecked == true;
         d[WorkspaceModuleKeys.Agenda] = ChkAgenda.IsChecked == true;
         d[WorkspaceModuleKeys.Resources] = ChkResources.IsChecked == true;
@@ -154,6 +166,8 @@ public partial class WorkbenchSettingsWindow : Window
         {
             ApplyPreset(WorkspaceModuleKeys.ClassroomPreset());
             RbCol2.IsChecked = true;
+            // 换行回默认：教室机默认是"折行"（勾上）
+            ChkAutoWrap.IsChecked = true;
             return;
         }
         var d = WorkspaceModuleKeys.Preset(WorkspaceModuleKeys.PresetStandard);
@@ -162,6 +176,8 @@ public partial class WorkbenchSettingsWindow : Window
         ApplyPreset(d);
         RbStandard.IsChecked = true;
         RbCol3.IsChecked = true;
+        // 换行也回默认（关 = 一行摘要 + 悬停）：它和列数、预设一样属于「摆法」，一并恢复
+        ChkAutoWrap.IsChecked = false;
     }
 
     private void BtnSave_Click(object sender, RoutedEventArgs e)
@@ -183,6 +199,7 @@ public partial class WorkbenchSettingsWindow : Window
             }
             st.ClassroomColumnCount = cols;
             st.ClassroomWorkspaceModules = Collect();
+            st.ClassroomAutoWrap = ChkAutoWrap.IsChecked == true;
         }
         else
         {
@@ -195,6 +212,7 @@ public partial class WorkbenchSettingsWindow : Window
             st.WorkspacePreset = CurrentPreset;
             st.WorkspaceModules = Collect();
             st.WorkspaceOnlyOwnSubjects = ChkOnlyMine.IsChecked == true;
+            st.WorkspaceAutoWrap = ChkAutoWrap.IsChecked == true;
         }
         Store.SaveSettings(st);
         DialogResult = true;
@@ -206,4 +224,16 @@ public partial class WorkbenchSettingsWindow : Window
         DialogResult = false;
         Close();
     }
+
+    // ---- 诊断钩子（--ui-check 用）----
+    /// <summary>「长内容自动换行」那张卡是否显示（两种身份都必须显示）。</summary>
+    internal bool DiagWrapCardShown => WrapCard.Visibility == Visibility.Visible;
+
+    /// <summary>换行勾选框是否可改（教师机恒 true；教室机跟「卡片格式」同一道权限）。</summary>
+    internal bool DiagWrapEnabled => ChkAutoWrap.IsEnabled;
+
+    /// <summary>换行勾选框当前值（教室机默认应勾上 = 整行折行老观感）。</summary>
+    internal bool DiagWrapChecked => ChkAutoWrap.IsChecked == true;
+
+    internal string DiagWrapHint => TxtWrapHint.Text ?? "";
 }

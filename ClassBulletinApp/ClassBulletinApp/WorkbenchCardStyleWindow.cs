@@ -37,6 +37,7 @@ public sealed class WorkbenchCardStyleWindow : Window
         (WorkspaceModuleKeys.Schedule, "课程表", 'B'),
         (WorkspaceModuleKeys.Duty, "今日值日", 'B'),
         (WorkspaceModuleKeys.Notice, "通知公告", 'B'),
+        (WorkspaceModuleKeys.CustomNotes, "自定义便签", 'B'),
         (WorkspaceModuleKeys.Ledger, "消息台账", 'B'),
         (WorkspaceModuleKeys.Countdown, "倒计时", 'B'),
         (WorkspaceModuleKeys.Agenda, "个人日程", 'T'),
@@ -61,6 +62,7 @@ public sealed class WorkbenchCardStyleWindow : Window
     private static readonly HashSet<string> NoteInheritKeys = new(StringComparer.Ordinal)
     {
         WorkspaceModuleKeys.Notice,
+        WorkspaceModuleKeys.CustomNotes,
         WorkspaceModuleKeys.ClassroomHomework,
         WorkspaceModuleKeys.ClassroomMissing,
         WorkspaceModuleKeys.Duty

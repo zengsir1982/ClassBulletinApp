@@ -92,6 +92,10 @@ public static class HelpMarkup
                     doc.Blocks.Add(new BlockUIContainer(new Border
                     {
                         Child = visual,
+                        // 图片块自带白底：BlockUIContainer 的宽度是整行，图片按左侧对齐只占其中一段，
+                        // 右边剩下那一条原来是"透出背景"，在玻璃外壳 / 某些显卡驱动下会渲染成黑条。
+                        // 铺一层白底比去猜渲染器靠谱，视觉上也和白色正文卡是一体的。
+                        Background = System.Windows.Media.Brushes.White,
                         Margin = new Thickness(0, 6, 0, 10),
                         CornerRadius = new CornerRadius(6),
                         BorderThickness = new Thickness(1),

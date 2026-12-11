@@ -194,6 +194,16 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- r254 外观 → 桌面背景：便签主题下拉项（色块 + 名称）。
+             原来只在 LayoutWindow 里定义过一份，独立成页后需要自己带一份。 -->
+        <DataTemplate x:Key="LpThemeSwatchItem">
+            <StackPanel Orientation="Horizontal" Margin="2">
+                <Rectangle Width="18" Height="18" RadiusX="4" RadiusY="4"
+                           Fill="{Binding Background}" Stroke="{DynamicResource HintBrush}" StrokeThickness="1" Margin="0,0,8,0"/>
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="13"/>
+            </StackPanel>
+        </DataTemplate>
     </Window.Resources>
 
     <!-- r229：根容器自己铺「桌面」色。★ 不能只靠 Window.Background ——
@@ -258,8 +268,9 @@
                                        TextTrimming="CharacterEllipsis" MaxWidth="220"/>
                         </StackPanel>
 
-                        <!-- 右①：窗口按钮（先声明 → 停在最右沿） -->
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <!-- 右①：窗口按钮（先声明 → 停在最右沿）
+                             r256：贴桌面收窄时整组收起（见 ApplyCompactChrome），顶栏只剩标题一条。 -->
+                        <StackPanel x:Name="TitleBarCaptionButtons" DockPanel.Dock="Right" Orientation="Horizontal">
                             <Button x:Name="BtnMinimize" Style="{StaticResource CaptionButton}"
                                     Click="BtnMinimize_Click" ToolTip="最小化">
                                 <Path Data="M0,0 L10,0" StrokeThickness="1"
@@ -286,7 +297,8 @@
 
                         <!-- 右②：上下文控件（原顶栏那一排，一字未改，只是搬进来）。
                              宽度按 1000 最小宽度重算过：教师 190→170、班级 150→132、开学日期 132→118。 -->
-                        <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                        <!-- r256：整组在贴桌面收窄态收起，通知条透明时顶栏后面不露控件。 -->
+                        <WrapPanel x:Name="TitleBarContextPanel" DockPanel.Dock="Right" Orientation="Horizontal"
                                    VerticalAlignment="Center" Margin="0,0,4,0">
                             <TextBlock x:Name="LblTeacher" Text="教师：" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
                             <ComboBox x:Name="CbTeacher" Width="170" FontSize="14" Margin="0,0,8,0"
@@ -409,6 +421,20 @@
                                         <TextBlock Text="消息" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
+                                <!-- r254：外观（悬浮窗布局 / 桌面背景 / 贴桌面）原来藏在「设置 → 显示设置」里一个小按钮后面，
+                                     独立成一级导航后不用再翻两层。图标：一块画布 + 右上角调色点。
+                                     r255：「设置」挪到最下 —— 侧栏从「先干活、再调显示」变成「先干活、再调外观、最后才是设置」，
+                                     和菜单「最后一项是设置」的通行习惯一致。 -->
+                                <Button x:Name="NavBtnAppearance" Tag="appearance"
+                                        Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Style="{StaticResource NavIcon}"
+                                              Data="M2.5 4.5 H13.5 V15.5 H2.5 Z M2.5 7.5 H13.5 M7.5 4.5 V15.5 M12.5 3 A1.6 1.6 0 1 1 12.49 3 Z"/>
+                                        <TextBlock Text="外观" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <!-- r166：删掉「原标签页已按任务分组收纳，内容一字未改」——
+                                     那句是写给开发看的迁移说明，读者是老师，已挪进 F1 帮助 -->
                                 <Button x:Name="NavBtnSetting" Tag="setting"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
@@ -417,8 +443,6 @@
                                         <TextBlock Text="设置" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
-                                <!-- r166：删掉「原标签页已按任务分组收纳，内容一字未改」——
-                                     那句是写给开发看的迁移说明，读者是老师，已挪进 F1 帮助 -->
                             </StackPanel>
                         </ScrollViewer>
                     </DockPanel>
@@ -455,8 +479,18 @@
                                     <StackPanel x:Name="SubNavMessage" Orientation="Horizontal" Visibility="Collapsed">
                                         <Button Content="同步与设置" Tag="6" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
                                     </StackPanel>
-                                    <StackPanel x:Name="SubNavSetting" Orientation="Horizontal" Visibility="Visible">
-                                        <Button Content="显示设置" Tag="2" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
+                                    <StackPanel x:Name="SubNavAppearance" Orientation="Horizontal" Visibility="Visible">
+                                        <!-- r254：外观五页。Tag 就是 MainTabs 的索引（10~14），高亮靠 Tag 判定，
+                                             所以这里不用再维护第二份映射表。顺序按阅读习惯：先主题，后具体窗口。
+                                             r255：外观整组挪到「设置」上面（侧栏最后一项留给设置） -->
+                                        <Button Content="界面主题" Tag="10" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
+                                        <Button Content="课表悬浮窗" Tag="11" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
+                                        <Button Content="通知悬浮窗" Tag="12" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
+                                        <Button Content="桌面背景" Tag="13" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
+                                        <Button Content="贴桌面" Tag="14" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
+                                    </StackPanel>
+                                    <StackPanel x:Name="SubNavSetting" Orientation="Horizontal" Visibility="Collapsed">
+                                        <Button Content="展示与交互" Tag="2" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
                                         <Button Content="提醒设置" Tag="3" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
                                         <Button Content="数据管理" Tag="1" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
                                         <Button Content="用户中心" Tag="7" Style="{StaticResource AppSubNavButton}" Click="NavSub_Click"/>
@@ -662,8 +696,10 @@
                     </ScrollViewer>
                 </TabItem>
 
-                <!-- 显示设置 -->
-                <TabItem Header="显示设置">
+                <!-- 展示与交互（原「显示设置」，r254 改名）
+                     ★ 「界面主题」那张卡已经整套搬进侧栏「外观」组当第 1 页：主题就是外观，
+                       留在这里只会让老师改个配色要跑两个地方。这页现在只管「功能开关 + 交互行为」。 -->
+                <TabItem Header="展示与交互">
                     <ScrollViewer x:Name="DisplayScroll" Margin="14" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
                         <StackPanel MaxWidth="900">
                             <!-- 展示与控制：原「① 悬浮窗」与「② 展示控制」合并为一张卡片；
@@ -677,10 +713,13 @@
                                     <!-- r169：这一排五个按钮统一套 AppSoftButton（浅蓝底 + 主色描边 + 圆角）。
                                          颜色全在样式里，开关按钮只由代码改 Content（开/关），不再内联设色 -->
                                     <WrapPanel Orientation="Horizontal" Margin="0,12,0,2">
-                                        <Button x:Name="BtnToggleSch" Content="课表悬浮：关" Style="{StaticResource AppSoftButton}" Click="BtnToggleSch_Click"/>
-                                        <Button x:Name="BtnToggleNot" Content="通知悬浮：关" Style="{StaticResource AppSoftButton}" Click="BtnToggleNot_Click"/>
-                                        <Button x:Name="BtnLayout" Content="布局设置…" Style="{StaticResource AppSoftButton}" Click="BtnLayout_Click"
-                                                ToolTip="透明度、置顶、鼠标穿透、自动靠边隐藏，以及恢复默认位置"/>
+                                        <!-- r255：课表悬浮 / 通知悬浮两个总开关搬到「外观 → 课表悬浮窗 / 通知悬浮窗」各自页面的最上面
+                                             （原来挤在这一排五个同款小按钮中间，找都找不到）。按钮 x:Name 与 Click 一字未改，
+                                             code-behind 的 UpdateToggleLabels / 托盘菜单照旧能用。 -->
+                                        <!-- r254：布局与显示与界面主题都已独立成一级导航「外观」，这里只留一条跳转指引；
+                                             弹窗（保存并应用）不再从界面打开。 -->
+                                        <Button x:Name="BtnLayout" Content="外观与主题 ›" Style="{StaticResource AppSoftButton}" Click="BtnLayout_Click"
+                                                ToolTip="跳到「外观」：界面主题 / 课表悬浮窗 / 通知悬浮窗 / 桌面背景 / 贴桌面，改完立刻生效"/>
                                         <Button x:Name="BtnSettings" Content="启动选项…" Style="{StaticResource AppSoftButton}" Click="BtnSettings_Click"
                                                 ToolTip="开机自启、启动即全屏 / 锁定、启动时自动弹出哪些悬浮窗"/>
                                         <Button x:Name="BtnTrayMenu" Content="任务栏菜单…" Style="{StaticResource AppSoftButton}" Click="BtnTrayMenu_Click"
@@ -758,163 +797,6 @@
                                             <TextBlock Text="不铺开挡视线，点「展开」才铺满整屏。" Style="{StaticResource OptDesc}"/>
                                         </StackPanel>
                                     </CheckBox>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- 界面主题 -->
-                            <Border Style="{StaticResource GroupCard}" Margin="0,12,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="界面主题" Style="{StaticResource BlockTitle}"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                        <TextBlock Text="配色方案" FontSize="13" Foreground="{DynamicResource BodyBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                        <ComboBox x:Name="CbTheme" Width="168" Style="{StaticResource AppCombo}" SelectionChanged="CbTheme_SelectionChanged"/>
-                                        <Button x:Name="BtnThemeReset" Content="恢复默认" Style="{StaticResource AppGhostButton}"
-                                                Padding="12,6" Margin="10,0,0,0" Click="BtnThemeReset_Click"/>
-                                    </StackPanel>
-
-                                    <!-- r232：大面积底色可自定义（第 2 项）。配色方案管主色，这里管底：
-                                         桌面（顶栏 / 侧栏 / 窗口底）与设置卡片底色，都能选纯色或双色渐变。
-                                         控件由 ColorPairPicker 在代码里拼出来，这里只留两个坑。 -->
-                                    <Grid x:Name="HostDeskColor" Margin="0,12,0,0"/>
-                                    <Grid x:Name="HostCardColor" Margin="0,2,0,0"/>
-                                    <TextBlock x:Name="TxtColorHint" Style="{StaticResource TextHint}"
-                                               TextWrapping="Wrap" Margin="0,4,0,0"
-                                               Text="「跟随主题」= 用配色方案自带的底色；自定义后换配色方案也不会被洗掉。"/>
-                                    <!-- 日期旁的实时时钟：只影响悬浮课表顶部那一行，不额外占高度 -->
-                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                                        <TextBlock Text="日期旁时钟" FontSize="13" Foreground="{DynamicResource BodyBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                        <ComboBox x:Name="CbClockMode" Width="150" Style="{StaticResource AppCombo}"
-                                                  SelectionChanged="CbClockMode_SelectionChanged"
-                                                  ToolTip="在悬浮课表的日期右侧显示当前时间（每秒跳动）；「不显示」则不占位置"/>
-                                    </StackPanel>
-                                    <!-- r231：窗口外壳。这是「控制面板窗口」自己的皮，
-                                         和下面「全局玻璃底色」（悬浮窗 / 编辑窗的亚克力）是两回事：
-                                         这里改的是主窗的圆角、投影和顶栏光效。 -->
-                                    <StackPanel Margin="0,16,0,0">
-                                        <TextBlock Text="窗口外壳" Style="{StaticResource BlockTitle}"/>
-                                        <!-- ★ 总开关放在最前面：它决定窗口要不要走分层窗口（软件渲染）。
-                                             关了就没有圆角 / 投影 / 光效，顶栏和侧栏连成一整块「桌面」。
-                                             只能在窗口创建前设一次，所以必须重启 —— 千万别做成实时切。 -->
-                                        <CheckBox x:Name="ChkShellLayered" FontSize="13"
-                                                  Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0"
-                                                  Content="启用圆角玻璃外壳（圆角 + 投影 + 顶栏光效）"
-                                                  Checked="ChkShellLayered_Click" Unchecked="ChkShellLayered_Click"
-                                                  ToolTip="开启后窗口是分层窗口，需要软件渲染；老机器 / 投屏 / 远程桌面觉得发钝就关掉。改完重启程序生效。"/>
-                                        <TextBlock x:Name="TxtShellLayeredHint" Style="{StaticResource TextHint}"
-                                                   TextWrapping="Wrap" Margin="0,4,0,0"
-                                                   Text="默认关闭。关闭时窗口为直角、无投影，顶栏与侧栏同色；改完要重启程序才生效。"/>
-
-                                        <StackPanel x:Name="PnlShellStyleBox" Margin="0,14,0,0">
-                                        <TextBlock Text="窗口风格" Style="{StaticResource BlockTitle}"/>
-                                        <TextBlock Text="圆角玻璃带投影，边缘更立体；标准档切成直角平面，老机器 / 投屏最省。"
-                                                   Style="{StaticResource TextHint}" TextWrapping="Wrap" Margin="0,4,0,10"/>
-                                        <StackPanel Orientation="Horizontal">
-                                            <RadioButton x:Name="RbShellStandard" GroupName="ShellStyle" Tag="standard"
-                                                         Style="{StaticResource ShellStyleCard}" Checked="ShellStyle_Checked">
-                                                <StackPanel>
-                                                    <TextBlock Text="标准" FontSize="14" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="直角 · 无投影" FontSize="12" Margin="0,3,0,0"
-                                                               Foreground="{DynamicResource MutedBrush}"/>
-                                                </StackPanel>
-                                            </RadioButton>
-                                            <RadioButton x:Name="RbShellGlass" GroupName="ShellStyle" Tag="glass"
-                                                         Style="{StaticResource ShellStyleCard}" Checked="ShellStyle_Checked">
-                                                <StackPanel>
-                                                    <TextBlock Text="玻璃通透" FontSize="14" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="圆角 · 自绘投影" FontSize="12" Margin="0,3,0,0"
-                                                               Foreground="{DynamicResource MutedBrush}"/>
-                                                </StackPanel>
-                                            </RadioButton>
-                                            <RadioButton x:Name="RbShellGlow" GroupName="ShellStyle" Tag="glow"
-                                                         Style="{StaticResource ShellStyleCard}" Checked="ShellStyle_Checked">
-                                                <StackPanel>
-                                                    <TextBlock Text="动态光效" FontSize="14" FontWeight="SemiBold"/>
-                                                    <TextBlock Text="玻璃 + 顶栏流光" FontSize="12" Margin="0,3,0,0"
-                                                               Foreground="{DynamicResource MutedBrush}"/>
-                                                </StackPanel>
-                                            </RadioButton>
-                                        </StackPanel>
-
-                                        <!-- 光效强度只在「动态光效」档露出来；强度 0 时代码会真的把动画停掉，
-                                             否则一条看不见的动画还在 60fps 空转（软件渲染下这个最贵）。 -->
-                                        <Grid x:Name="PnlShellGlow" Margin="0,6,0,0" Visibility="Collapsed">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="220"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="光效强度" FontSize="13" Foreground="{DynamicResource BodyBrush}"
-                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                            <Slider x:Name="SlShellGlow" Grid.Column="1" Minimum="0" Maximum="100"
-                                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                                    ValueChanged="ShellSlider_ValueChanged"/>
-                                            <TextBlock x:Name="TxtShellGlow" Grid.Column="2" Width="70" FontSize="12"
-                                                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
-                                                       Margin="8,0,0,0"/>
-                                        </Grid>
-                                        </StackPanel>
-
-                                        <!-- 窗口圆角：★ 放在「窗口风格」外面 —— 开着外壳时它管 Border 的圆角，
-                                             关着外壳时它管 SetWindowRgn 的圆角，两种外壳都有效，
-                                             所以不能跟着三档一起置灰。 -->
-                                        <Grid x:Name="PnlShellRadius" Margin="0,12,0,0">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="220"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="窗口圆角" FontSize="13" Foreground="{DynamicResource BodyBrush}"
-                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                            <Slider x:Name="SlShellRadius" Grid.Column="1" Minimum="0" Maximum="18"
-                                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                                    ValueChanged="ShellSlider_ValueChanged"
-                                                    ToolTip="0 = 直角。关闭圆角玻璃外壳时用系统区域裁切实现，边缘会有一点锯齿；开着外壳时是抗锯齿的圆角。"/>
-                                            <TextBlock x:Name="TxtShellRadius" Grid.Column="2" Width="70" FontSize="12"
-                                                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
-                                                       Margin="8,0,0,0"/>
-                                        </Grid>
-                                    </StackPanel>
-
-                                    <!-- 全局玻璃底色：r77 从「布局设置」迁到界面主题；改动即时生效（与配色一样逐项落盘） -->
-                                    <StackPanel Margin="0,14,0,0">
-                                        <TextBlock Text="全局玻璃底色" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,4"/>
-                                        <CheckBox x:Name="ChkGlassOn" Content="开启玻璃效果（默认关闭；老机器 / 远程桌面可随时关掉）"
-                                                  FontSize="13" Foreground="{DynamicResource InkBrush}" Margin="0,4,0,2"/>
-                                        <CheckBox x:Name="ChkGlassFloat" Content="悬浮窗（课表 / 便签 / 通知条）"
-                                                  FontSize="13" Foreground="{DynamicResource InkBrush}" Margin="20,2,0,0"/>
-                                        <Grid Margin="40,2,0,0">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="220"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Slider x:Name="SlGlass" Grid.Column="0" Minimum="0" Maximum="65" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="TxtGlass" Grid.Column="1" Width="70" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                        </Grid>
-                                        <CheckBox x:Name="ChkGlassAll" Content="主窗 / 设置 / 编辑窗口"
-                                                  FontSize="13" Foreground="{DynamicResource InkBrush}" Margin="20,6,0,0"/>
-                                        <Grid Margin="40,2,0,0">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="220"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Slider x:Name="SlGlassChrome" Grid.Column="0" Minimum="0" Maximum="65" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="TxtGlassChrome" Grid.Column="1" Width="70" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                        </Grid>
-                                        <StackPanel Orientation="Horizontal" Margin="40,8,0,0">
-                                            <TextBlock Text="系统档位" FontSize="13" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                            <ComboBox x:Name="CbGlassMode" Width="112" FontSize="13" VerticalAlignment="Center">
-                                                <ComboBoxItem Tag="auto" Content="自动"/>
-                                                <ComboBoxItem Tag="acrylic" Content="亚克力"/>
-                                                <ComboBoxItem Tag="mica" Content="云母"/>
-                                                <ComboBoxItem Tag="frosted" Content="磨砂"/>
-                                            </ComboBox>
-                                        </StackPanel>
-                                    </StackPanel>
-                                    <Button x:Name="BtnCancelBackdrop" Content="取消桌面背景（恢复悬浮窗）…"
-                                            Style="{StaticResource AppDangerButton}" Padding="13,6"
-                                            HorizontalAlignment="Left" Margin="0,10,0,0"
-                                            ToolTip="撤掉画在壁纸上的课表 / 便签，恢复系统原壁纸，并把当初隐藏的课表 / 便签放回悬浮窗"
-                                            Click="BtnCancelBackdrop_Click"/>
                                 </StackPanel>
                             </Border>
 
@@ -1903,6 +1785,504 @@
                             <TextBlock x:Name="TxtTodayFooterHint"
                                        Text="四张卡只汇总状态，不在这里改数据；点卡片里的按钮会回到原来的页面处理。"
                                        Style="{StaticResource TextHint}" Margin="0,16,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- ================= r254 外观（索引 10~14，5 页） =================
+                     原来这四件事塞在「设置 → 显示设置」页的一个「布局设置…」按钮后面，
+                     还要再套一个 4 页签的模态窗口、改完点「保存并应用」。现在独立成一级导航，
+                     每节一页、改了立刻生效，没有保存按钮（对齐同组其它设置页的口径）。
+                     r254 又把「显示设置」里那张「界面主题」卡整段搬成第 1 页（索引 10）：
+                     改配色 / 外壳原来得跑两个地方，现在外观组一站到底。 -->
+
+                <!-- 外观 10：界面主题（r254 从「显示设置」页整段搬来 —— 主题就是外观，
+                     以前改配色要跑两趟；控件名一个没改，code-behind 不用动） -->
+                <TabItem Header="界面主题">
+                    <ScrollViewer Margin="14" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+                        <StackPanel MaxWidth="900">
+                            <!-- 界面主题 -->
+                            <Border Style="{StaticResource GroupCard}" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="界面主题" Style="{StaticResource BlockTitle}"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                        <TextBlock Text="配色方案" FontSize="13" Foreground="{DynamicResource BodyBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox x:Name="CbTheme" Width="168" Style="{StaticResource AppCombo}" SelectionChanged="CbTheme_SelectionChanged"/>
+                                        <Button x:Name="BtnThemeReset" Content="恢复默认" Style="{StaticResource AppGhostButton}"
+                                                Padding="12,6" Margin="10,0,0,0" Click="BtnThemeReset_Click"/>
+                                    </StackPanel>
+
+                                    <!-- r232：大面积底色可自定义（第 2 项）。配色方案管主色，这里管底：
+                                         桌面（顶栏 / 侧栏 / 窗口底）与设置卡片底色，都能选纯色或双色渐变。
+                                         控件由 ColorPairPicker 在代码里拼出来，这里只留两个坑。 -->
+                                    <Grid x:Name="HostDeskColor" Margin="0,12,0,0"/>
+                                    <Grid x:Name="HostCardColor" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="TxtColorHint" Style="{StaticResource TextHint}"
+                                               TextWrapping="Wrap" Margin="0,4,0,0"
+                                               Text="「跟随主题」= 用配色方案自带的底色；自定义后换配色方案也不会被洗掉。"/>
+                                    <!-- 日期旁的实时时钟：只影响悬浮课表顶部那一行，不额外占高度 -->
+                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                        <TextBlock Text="日期旁时钟" FontSize="13" Foreground="{DynamicResource BodyBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox x:Name="CbClockMode" Width="150" Style="{StaticResource AppCombo}"
+                                                  SelectionChanged="CbClockMode_SelectionChanged"
+                                                  ToolTip="在悬浮课表的日期右侧显示当前时间（每秒跳动）；「不显示」则不占位置"/>
+                                    </StackPanel>
+                                    <!-- r231：窗口外壳。这是「控制面板窗口」自己的皮，
+                                         和下面「全局玻璃底色」（悬浮窗 / 编辑窗的亚克力）是两回事：
+                                         这里改的是主窗的圆角、投影和顶栏光效。 -->
+                                    <StackPanel Margin="0,16,0,0">
+                                        <TextBlock Text="窗口外壳" Style="{StaticResource BlockTitle}"/>
+                                        <!-- ★ 总开关放在最前面：它决定窗口要不要走分层窗口（软件渲染）。
+                                             关了就没有圆角 / 投影 / 光效，顶栏和侧栏连成一整块「桌面」。
+                                             只能在窗口创建前设一次，所以必须重启 —— 千万别做成实时切。 -->
+                                        <CheckBox x:Name="ChkShellLayered" FontSize="13"
+                                                  Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0"
+                                                  Content="启用圆角玻璃外壳（圆角 + 投影 + 顶栏光效）"
+                                                  Checked="ChkShellLayered_Click" Unchecked="ChkShellLayered_Click"
+                                                  ToolTip="开启后窗口是分层窗口，需要软件渲染；老机器 / 投屏 / 远程桌面觉得发钝就关掉。改完重启程序生效。"/>
+                                        <TextBlock x:Name="TxtShellLayeredHint" Style="{StaticResource TextHint}"
+                                                   TextWrapping="Wrap" Margin="0,4,0,0"
+                                                   Text="默认关闭。关闭时窗口为直角、无投影，顶栏与侧栏同色；改完要重启程序才生效。"/>
+
+                                        <StackPanel x:Name="PnlShellStyleBox" Margin="0,14,0,0">
+                                        <TextBlock Text="窗口风格" Style="{StaticResource BlockTitle}"/>
+                                        <TextBlock Text="圆角玻璃带投影，边缘更立体；标准档切成直角平面，老机器 / 投屏最省。"
+                                                   Style="{StaticResource TextHint}" TextWrapping="Wrap" Margin="0,4,0,10"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <RadioButton x:Name="RbShellStandard" GroupName="ShellStyle" Tag="standard"
+                                                         Style="{StaticResource ShellStyleCard}" Checked="ShellStyle_Checked">
+                                                <StackPanel>
+                                                    <TextBlock Text="标准" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="直角 · 无投影" FontSize="12" Margin="0,3,0,0"
+                                                               Foreground="{DynamicResource MutedBrush}"/>
+                                                </StackPanel>
+                                            </RadioButton>
+                                            <RadioButton x:Name="RbShellGlass" GroupName="ShellStyle" Tag="glass"
+                                                         Style="{StaticResource ShellStyleCard}" Checked="ShellStyle_Checked">
+                                                <StackPanel>
+                                                    <TextBlock Text="玻璃通透" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="圆角 · 自绘投影" FontSize="12" Margin="0,3,0,0"
+                                                               Foreground="{DynamicResource MutedBrush}"/>
+                                                </StackPanel>
+                                            </RadioButton>
+                                            <RadioButton x:Name="RbShellGlow" GroupName="ShellStyle" Tag="glow"
+                                                         Style="{StaticResource ShellStyleCard}" Checked="ShellStyle_Checked">
+                                                <StackPanel>
+                                                    <TextBlock Text="动态光效" FontSize="14" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="玻璃 + 顶栏流光" FontSize="12" Margin="0,3,0,0"
+                                                               Foreground="{DynamicResource MutedBrush}"/>
+                                                </StackPanel>
+                                            </RadioButton>
+                                        </StackPanel>
+
+                                        <!-- 光效强度只在「动态光效」档露出来；强度 0 时代码会真的把动画停掉，
+                                             否则一条看不见的动画还在 60fps 空转（软件渲染下这个最贵）。 -->
+                                        <Grid x:Name="PnlShellGlow" Margin="0,6,0,0" Visibility="Collapsed">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="220"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="光效强度" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                            <Slider x:Name="SlShellGlow" Grid.Column="1" Minimum="0" Maximum="100"
+                                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                                    ValueChanged="ShellSlider_ValueChanged"/>
+                                            <TextBlock x:Name="TxtShellGlow" Grid.Column="2" Width="70" FontSize="12"
+                                                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
+                                                       Margin="8,0,0,0"/>
+                                        </Grid>
+                                        </StackPanel>
+
+                                        <!-- 窗口圆角：★ 放在「窗口风格」外面 —— 开着外壳时它管 Border 的圆角，
+                                             关着外壳时它管 SetWindowRgn 的圆角，两种外壳都有效，
+                                             所以不能跟着三档一起置灰。 -->
+                                        <Grid x:Name="PnlShellRadius" Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="220"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="窗口圆角" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                            <Slider x:Name="SlShellRadius" Grid.Column="1" Minimum="0" Maximum="18"
+                                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                                    ValueChanged="ShellSlider_ValueChanged"
+                                                    ToolTip="0 = 直角。关闭圆角玻璃外壳时用系统区域裁切实现，边缘会有一点锯齿；开着外壳时是抗锯齿的圆角。"/>
+                                            <TextBlock x:Name="TxtShellRadius" Grid.Column="2" Width="70" FontSize="12"
+                                                       Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"
+                                                       Margin="8,0,0,0"/>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <!-- 全局玻璃底色：r77 从「布局设置」迁到界面主题；改动即时生效（与配色一样逐项落盘） -->
+                                    <StackPanel Margin="0,14,0,0">
+                                        <TextBlock Text="全局玻璃底色" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,4"/>
+                                        <CheckBox x:Name="ChkGlassOn" Content="开启玻璃效果（默认关闭；老机器 / 远程桌面可随时关掉）"
+                                                  FontSize="13" Foreground="{DynamicResource InkBrush}" Margin="0,4,0,2"/>
+                                        <CheckBox x:Name="ChkGlassFloat" Content="悬浮窗（课表 / 便签 / 通知条）"
+                                                  FontSize="13" Foreground="{DynamicResource InkBrush}" Margin="20,2,0,0"/>
+                                        <Grid Margin="40,2,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="220"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Slider x:Name="SlGlass" Grid.Column="0" Minimum="0" Maximum="65" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="TxtGlass" Grid.Column="1" Width="70" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        </Grid>
+                                        <CheckBox x:Name="ChkGlassAll" Content="主窗 / 设置 / 编辑窗口"
+                                                  FontSize="13" Foreground="{DynamicResource InkBrush}" Margin="20,6,0,0"/>
+                                        <Grid Margin="40,2,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="220"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Slider x:Name="SlGlassChrome" Grid.Column="0" Minimum="0" Maximum="65" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="TxtGlassChrome" Grid.Column="1" Width="70" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        </Grid>
+                                        <StackPanel Orientation="Horizontal" Margin="40,8,0,0">
+                                            <TextBlock Text="系统档位" FontSize="13" Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <ComboBox x:Name="CbGlassMode" Width="112" FontSize="13" VerticalAlignment="Center">
+                                                <ComboBoxItem Tag="auto" Content="自动"/>
+                                                <ComboBoxItem Tag="acrylic" Content="亚克力"/>
+                                                <ComboBoxItem Tag="mica" Content="云母"/>
+                                                <ComboBoxItem Tag="frosted" Content="磨砂"/>
+                                            </ComboBox>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- 外观 11：课表悬浮窗 -->
+                <TabItem Header="课表悬浮窗">
+                    <ScrollViewer Margin="14" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+                        <StackPanel MaxWidth="900">
+                            <!-- r255：课表悬浮窗的**总开关**就放在这一页第一张卡，进页面第一眼看到「开没开」，
+                                 开 / 关状态下按钮样式也跟着变（开=实心主色，关=浅底描边），不用再读第二遍文字。 -->
+                            <Border Style="{StaticResource GroupCard}">
+                                <DockPanel LastChildFill="True">
+                                    <Button x:Name="BtnToggleSch" Content="课表悬浮：关" DockPanel.Dock="Right"
+                                            Style="{StaticResource AppSoftButton}" VerticalAlignment="Center"
+                                            MinWidth="132" Padding="18,10" FontSize="15" Click="BtnToggleSch_Click"
+                                            ToolTip="关掉后桌面上不再显示这张课表；下面的透明度 / 靠边隐藏等设置仍然保留"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,18,0">
+                                        <TextBlock Text="课表悬浮窗开关" Style="{StaticResource BlockTitle}"/>
+                                        <TextBlock Text="关掉只是不显示，设置不会丢；再点一次原样回来。"
+                                                   Style="{StaticResource BlockDesc}" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource GroupCard}" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="课表悬浮窗" Style="{StaticResource BlockTitle}"/>
+                                    <TextBlock Text="位置和大小直接在桌面上拖那张便签；这里只调它的行为，改完立刻生效。"
+                                               Style="{StaticResource BlockDesc}" Margin="0,3,0,0"/>
+
+                                    <TextBlock Text="透明度（自动隐藏 / 普通置顶）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,16,0,4"/>
+                                    <Slider x:Name="LpSchOpacity" Minimum="0.2" Maximum="1" TickFrequency="0.05"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpSchOpacity" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <TextBlock Text="置顶显示时的透明度（默认不透明；需要看底层内容时可调低）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,16,0,4"/>
+                                    <Slider x:Name="LpSchOverlay" Minimum="0.2" Maximum="1" TickFrequency="0.05"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpSchOverlay" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <CheckBox x:Name="LpSchTop" Content="置顶显示（始终在最前）" FontSize="14" Margin="0,16,0,8"
+                                              Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpSchClick" Content="鼠标穿透（教室纯展示：仅按钮 / 标题 / 课卡仍可点，其余区域的点击落到底层窗口）"
+                                              FontSize="14" Margin="0,0,0,8" Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpSchHide" Content="自动靠边隐藏（移到屏幕边沿才滑出）" FontSize="14" Margin="0,0,0,4"
+                                              Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpSchClassHide" Content="上课时间自动隐藏（上课期间缩到边沿，移到屏幕边沿才滑出，不影响上课用屏）"
+                                              FontSize="14" Margin="0,4,0,4" Click="LpToggle_Changed"/>
+
+                                    <TextBlock Text="自动隐藏后露出屏幕边沿的像素（0 = 完全移出屏幕，最干净）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,14,0,4"/>
+                                    <Slider x:Name="LpSchPeek" Minimum="0" Maximum="48" TickFrequency="2"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpSchPeek" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <TextBlock Text="屏幕边沿感应宽度（像素）：鼠标 / 触摸进入屏幕这一边缘范围就滑出" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,12,0,4"/>
+                                    <Slider x:Name="LpSchEdge" Minimum="2" Maximum="40" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpSchEdge" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <Button Content="恢复这一节默认" Style="{StaticResource AppGhostButton}"
+                                            HorizontalAlignment="Left" Margin="0,18,0,0" Click="LpResetSchedule_Click"
+                                            ToolTip="只把课表悬浮窗这一节恢复出厂值，通知条和桌面背景不动"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- 外观 11：通知悬浮窗 -->
+                <TabItem Header="通知悬浮窗">
+                    <ScrollViewer Margin="14" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+                        <StackPanel MaxWidth="900">
+                            <!-- r255：通知悬浮窗的总开关同样提到第一张卡，和课表那边对称。 -->
+                            <Border Style="{StaticResource GroupCard}">
+                                <DockPanel LastChildFill="True">
+                                    <!-- r256：开关同一行右侧加「编辑通知公告」直达入口 ——
+                                         在这里调透明度 / 滚动速度时想改通知内容，不用再绕去「内容 → 通知公告」页。
+                                         两个按钮装同一个 StackPanel，保证真在同一行；开关仍在左边，编辑按钮最靠右。 -->
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="BtnToggleNot" Content="通知悬浮：关"
+                                                Style="{StaticResource AppSoftButton}" VerticalAlignment="Center"
+                                                MinWidth="132" Padding="18,10" FontSize="15" Click="BtnToggleNot_Click"
+                                                ToolTip="关掉后屏幕顶部那条通知字幕不再显示；下面的滚动速度 / 透明度等设置仍然保留"/>
+                                        <Button x:Name="BtnEditNoticeInFloat" Content="编辑通知公告"
+                                                Style="{StaticResource AppGhostButton}" VerticalAlignment="Center"
+                                                Margin="10,0,0,0" Padding="14,10" FontSize="14" Click="BtnEditNotice_Click"
+                                                ToolTip="打开通知公告编辑窗：增删改通知、调字号配色、批量操作与未保存提醒"/>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,18,0">
+                                        <TextBlock Text="通知悬浮窗开关" Style="{StaticResource BlockTitle}"/>
+                                        <TextBlock Text="关掉只是不显示，设置不会丢；再点一次原样回来。"
+                                                   Style="{StaticResource BlockDesc}" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource GroupCard}" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="通知悬浮窗（顶部字幕）" Style="{StaticResource BlockTitle}"/>
+                                    <TextBlock Text="位置和大小同样直接在桌面上拖；字幕字号在「内容 → 通知公告」里调，这里只管滚动与显隐。"
+                                               Style="{StaticResource BlockDesc}" Margin="0,3,0,0"/>
+
+                                    <TextBlock Text="滚动速度（像素/秒）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,16,0,4"/>
+                                    <Slider x:Name="LpNotSpeed" Minimum="40" Maximum="400" TickFrequency="10"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpNotSpeed" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <CheckBox x:Name="LpNotCountdownBadge" Content="没有换课时，在通知条左侧显示最近的倒计时（可关）"
+                                              FontSize="14" Margin="0,14,0,4" Click="LpToggle_Changed"
+                                              ToolTip="通知条左侧徽章：当天有换课时显示红色「今日换课 N」；没有换课时，勾了这项且倒计时便签里有未过期事件，就显示琥珀色的最近一条倒计时。关掉后没有换课时徽章隐藏，不影响换课提醒。"/>
+
+                                    <TextBlock Text="透明度（自动隐藏 / 普通置顶）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,16,0,4"/>
+                                    <Slider x:Name="LpNotOpacity" Minimum="0.2" Maximum="1" TickFrequency="0.05"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpNotOpacity" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <TextBlock Text="置顶显示时的透明度（默认不透明；需要看底层内容时可调低）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,16,0,4"/>
+                                    <Slider x:Name="LpNotOverlay" Minimum="0.2" Maximum="1" TickFrequency="0.05"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpNotOverlay" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <CheckBox x:Name="LpNotTop" Content="置顶显示（始终在最前）" FontSize="14" Margin="0,16,0,8"
+                                              Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpNotClick" Content="鼠标穿透（纯展示：点击落到底层窗口，不挡课件操作）"
+                                              FontSize="14" Margin="0,0,0,8" Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpNotHoverFade" Content="鼠标移到通知条上时自动变透明（离开恢复，不挡视线）"
+                                              FontSize="14" Margin="0,0,0,8" Click="LpToggle_Changed"
+                                              ToolTip="常驻显示时通知条始终压在屏幕最上层：把鼠标移过去它就让开（透明度降到 0），移开立刻回来。只在勾了「鼠标穿透」时生效 —— 没穿透时把条子淡到看不见等于对着空气点。"/>
+                                    <CheckBox x:Name="LpNotHide" Content="自动靠边隐藏（移到屏幕边沿才滑出）" FontSize="14" Margin="0,0,0,4"
+                                              Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpNotClassHide" Content="上课时间自动隐藏（上课期间缩到边沿，移到屏幕边沿才滑出，不影响上课用屏）"
+                                              FontSize="14" Margin="0,4,0,4" Click="LpToggle_Changed"/>
+
+                                    <TextBlock Text="自动隐藏后露出屏幕边沿的像素（0 = 完全移出屏幕，最干净）" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,14,0,4"/>
+                                    <Slider x:Name="LpNotPeek" Minimum="0" Maximum="48" TickFrequency="2"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpNotPeek" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <TextBlock Text="屏幕边沿感应宽度（像素）：鼠标 / 触摸进入屏幕这一边缘范围就滑出" FontSize="14" FontWeight="Bold"
+                                               Foreground="{DynamicResource InkBrush}" Margin="0,12,0,4"/>
+                                    <Slider x:Name="LpNotEdge" Minimum="2" Maximum="40" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Width="420" HorizontalAlignment="Left"
+                                            ValueChanged="LpSlider_Changed"/>
+                                    <TextBlock x:Name="TxtLpNotEdge" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+
+                                    <Button Content="恢复这一节默认" Style="{StaticResource AppGhostButton}"
+                                            HorizontalAlignment="Left" Margin="0,18,0,0" Click="LpResetNotice_Click"
+                                            ToolTip="只把通知条这一节恢复出厂值，课表悬浮窗和桌面背景不动"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- 外观 12：桌面背景 -->
+                <TabItem Header="桌面背景">
+                    <ScrollViewer Margin="14" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+                        <StackPanel MaxWidth="900">
+                            <Border Style="{StaticResource GroupCard}">
+                                <StackPanel>
+                                    <TextBlock Text="桌面背景（可同时显示多张便签）" Style="{StaticResource BlockTitle}"/>
+                                    <TextBlock Text="把课表 / 作业 / 缺交 / 倒计时 / 值日 / 通知画到壁纸上；勾选改了立刻重绘，不用再点保存。"
+                                               Style="{StaticResource BlockDesc}" Margin="0,3,0,0"/>
+
+                                    <TextBlock Text="显示内容" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,14,0,8"/>
+                                    <WrapPanel Margin="12,0,0,6">
+                                        <CheckBox x:Name="LpWpSchedule" Content="当天课表" FontSize="14" Margin="0,0,22,0" Click="LpWpToggle_Changed"/>
+                                        <CheckBox x:Name="LpWpHomework" Content="作业公示" FontSize="14" Margin="0,0,22,0" Click="LpWpToggle_Changed"/>
+                                        <CheckBox x:Name="LpWpMissing" Content="缺交作业名单" FontSize="14" Margin="0,0,22,0" Click="LpWpToggle_Changed"/>
+                                        <CheckBox x:Name="LpWpCountdown" Content="倒计时" FontSize="14" Margin="0,0,22,0" Click="LpWpToggle_Changed"/>
+                                        <CheckBox x:Name="LpWpDuty" Content="值日生名单" FontSize="14" Margin="0,0,22,0" Click="LpWpToggle_Changed"/>
+                                        <CheckBox x:Name="LpWpNotice" Content="通知公告" FontSize="14" Click="LpWpToggle_Changed"/>
+                                    </WrapPanel>
+                                    <CheckBox x:Name="LpWpOrigin" Content="使用系统原壁纸作为底图（取消则用浅色渐变底）" FontSize="14"
+                                              Margin="12,6,0,0" Click="LpWpToggle_Changed"/>
+
+                                    <StackPanel x:Name="LpWpNotePanel" Margin="12,10,0,0"/>
+
+                                    <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}"
+                                            BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,14,0,4">
+                                        <StackPanel>
+                                            <TextBlock Text="便签位置 / 大小：所见即所得调整" FontSize="14" FontWeight="Bold"
+                                                       Foreground="{DynamicResource InkBrush}" Margin="0,0,0,8"/>
+                                            <Button x:Name="LpBtnWpEdit" Content="打开所见即所得排版（拖动便签 / 拉边框改大小）"
+                                                    Padding="14,9" FontSize="14" HorizontalAlignment="Left"
+                                                    Background="{DynamicResource PrimaryBrush}" Foreground="White"
+                                                    BorderBrush="{DynamicResource PrimaryBrush}" Click="LpBtnWpEdit_Click"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <TextBlock Text="当天课表便签" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,16,0,8"/>
+                                    <StackPanel Orientation="Horizontal" Margin="12,0,0,8">
+                                        <TextBlock Text="主题风格" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox x:Name="LpCbWpSchTheme" Width="190" FontSize="14"
+                                                  ItemTemplate="{StaticResource LpThemeSwatchItem}" SelectionChanged="LpWpSchTheme_Changed"/>
+                                        <TextBlock Text="（课表便签底色 / 文字 / 强调色）" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                    </StackPanel>
+
+                                    <TextBlock Text="作业公示便签" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,16,0,8"/>
+                                    <StackPanel Orientation="Horizontal" Margin="12,0,0,8">
+                                        <TextBlock Text="主题风格" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox x:Name="LpCbWpHwTheme" Width="190" FontSize="14"
+                                                  ItemTemplate="{StaticResource LpThemeSwatchItem}" SelectionChanged="LpWpHwMsTheme_Changed"/>
+                                        <TextBlock Text="（与作业便签 / 控制面板共用同一主题）" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                    </StackPanel>
+
+                                    <TextBlock Text="缺交作业名单便签（独立）" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,16,0,8"/>
+                                    <StackPanel Orientation="Horizontal" Margin="12,0,0,8">
+                                        <TextBlock Text="主题风格" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <ComboBox x:Name="LpCbWpMsTheme" Width="190" FontSize="14"
+                                                  ItemTemplate="{StaticResource LpThemeSwatchItem}" SelectionChanged="LpWpHwMsTheme_Changed"/>
+                                        <TextBlock Text="（与缺交便签共用同一主题）" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
+                                        <Button x:Name="LpBtnApplyWp" Content="应用到桌面背景" Padding="18,9" FontSize="14"
+                                                Background="{DynamicResource PrimaryBrush}" Foreground="White"
+                                                BorderBrush="{DynamicResource PrimaryBrush}" Click="LpBtnApplyWp_Click"/>
+                                        <Button x:Name="LpBtnClearWp" Content="取消背景（恢复悬浮窗）" Padding="16,9" FontSize="14" Margin="12,0,0,0"
+                                                Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBorderBrush}"
+                                                Click="LpBtnClearWp_Click"
+                                                ToolTip="撤掉画在壁纸上的课表 / 便签，恢复系统原壁纸，并把当初隐藏的课表 / 便签放回悬浮窗"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TxtLpWpStatus" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                               Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- 外观 13：贴桌面 -->
+                <TabItem Header="贴桌面">
+                    <ScrollViewer Margin="14" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+                        <StackPanel MaxWidth="900">
+                            <Border Style="{StaticResource GroupCard}">
+                                <StackPanel>
+                                    <TextBlock Text="贴桌面（教室大屏常驻）" Style="{StaticResource BlockTitle}"/>
+                                    <TextBlock Text="打开后窗口压在所有普通窗口之下、桌面图标之上：课件一开就盖住它，关掉又回到桌面。它不抢焦点，也不会出现在任务栏和 Alt+Tab 里。"
+                                               Style="{StaticResource BlockDesc}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+
+                                    <CheckBox x:Name="LpChkDeskPinEnable" Content="启用贴桌面" FontSize="14" Margin="0,14,0,10"
+                                              Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpChkDeskPinAutoStart" Content="程序启动时自动进入贴桌面（教室机）" FontSize="14"
+                                              Margin="22,0,0,10" Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpChkDeskPinAvoidIcons" Content="左侧给桌面图标留空（办公室机友好；关掉则整屏铺满）" FontSize="14"
+                                              Margin="22,0,0,6" Click="LpToggle_Changed"/>
+                                    <StackPanel Orientation="Horizontal" Margin="44,0,0,10">
+                                        <TextBlock Text="预留宽度：" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="LpTxtDeskPinReserve" Width="72" Height="26" FontSize="12"
+                                                 LostFocus="LpTxtDeskPinReserve_LostFocus"
+                                                 ToolTip="0 = 自动测量图标真实宽度；填数字 = 手动指定（像素逻辑单位）。自动挡不准时再改这里。"/>
+                                        <TextBlock Text="逻辑像素（0 = 自动测量图标区）" FontSize="12" Foreground="{DynamicResource HintBrush}"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="LpChkDeskPinPassthrough" Content="鼠标穿透：点得到底下的桌面图标" FontSize="14"
+                                              Margin="22,0,0,10" Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpChkDeskPinLock" Content="进入贴桌面时顺带开启防误触锁定" FontSize="14"
+                                              Margin="22,0,0,6" Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpChkDeskPinRelock" Content="解锁编辑后 30 秒无操作沉回时，自动重新锁定" FontSize="14"
+                                              Margin="22,0,0,6" Click="LpToggle_Changed"
+                                              ToolTip="只管「先解锁再编辑」那一路；本来就是锁定挂起的编辑，沉回时一直会自动恢复。在编辑态按 Ctrl+L 显式解锁不会被覆盖。教室机默认开、办公室机默认关。"/>
+                                    <StackPanel Orientation="Horizontal" Margin="44,0,0,10">
+                                        <TextBlock Text="锁定时怎么解锁：" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                                   VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <RadioButton x:Name="LpRbDeskPinUnlockHold" GroupName="LpDeskPinUnlockMode" FontSize="13"
+                                                     Content="按住 1 秒（按钮转一圈进度环）" Margin="0,0,16,0" Click="LpToggle_Changed"
+                                                     ToolTip="按住右下角按钮约 1 秒，外圈进度环转满就解锁并直接浮起编辑；轻点不动作。"/>
+                                        <RadioButton x:Name="LpRbDeskPinUnlockConfirm" GroupName="LpDeskPinUnlockMode" FontSize="13"
+                                                     Content="点一下弹确认条" Click="LpToggle_Changed"
+                                                     ToolTip="点一下按钮，上方弹出「解锁并进入编辑？[解锁][取消]」，再点「解锁」。"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="LpChkDeskPinRestore" Content="按 Win+D 显示桌面之后，1 秒内自动回到桌面底层" FontSize="14"
+                                              Margin="22,0,0,10" Click="LpToggle_Changed"/>
+                                    <CheckBox x:Name="LpChkDeskPinCollapse" Content="贴桌面时收起侧栏、顶栏与底栏（展示面积更大）" FontSize="14"
+                                              Margin="22,0,0,4" Click="LpToggle_Changed"/>
+                                    <TextBlock Text="只留顶部一条 36px：班名 · 提示 · 编辑 / 退出。浮起编辑时自动恢复完整外壳；锁定时右下角按钮变成「开锁」图标，仍可点，但要长按或确认才能解锁。出厂默认：教室机开、其他机关。"
+                                               FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="44,0,0,14"/>
+
+                                    <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}"
+                                            BorderThickness="1" CornerRadius="10" Padding="14,12">
+                                        <StackPanel>
+                                            <TextBlock Text="层级" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" Margin="0,0,0,6"/>
+                                            <RadioButton x:Name="LpRbDeskAboveIcons" Content="图标之上（置底常驻，本版支持）" FontSize="13"
+                                                         IsChecked="True" Margin="0,0,0,6"/>
+                                            <RadioButton x:Name="LpRbDeskBelowIcons" Content="图标之下（真壁纸层，第二期）" FontSize="13" IsEnabled="False"
+                                                         Foreground="{DynamicResource MutedBrush}"
+                                                         ToolTip="需要把窗口挂进 Explorer 的桌面层；换壁纸 / Explorer 重启会让它消失，本版不做"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}"
+                                            BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,14,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="进去编辑 / 退出贴桌面" FontSize="14" FontWeight="Bold"
+                                                       Foreground="{DynamicResource InkBrush}" Margin="0,0,0,6"/>
+                                            <TextBlock Text="Ctrl+Alt+E  临时浮起来编辑，30 秒没操作自动沉回去" FontSize="13"
+                                                       Foreground="{DynamicResource BodyBrush}" Margin="0,0,0,4"/>
+                                            <TextBlock Text="Ctrl+Alt+D  退出贴桌面，窗口恢复成普通窗口" FontSize="13"
+                                                       Foreground="{DynamicResource BodyBrush}" Margin="0,0,0,4"/>
+                                            <TextBlock Text="托盘图标右键：贴桌面：开 / 关（贴桌面时托盘顶端会固定一条退出入口）" FontSize="13"
+                                                       Foreground="{DynamicResource BodyBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Button Content="恢复这一节默认" Style="{StaticResource AppGhostButton}"
+                                            HorizontalAlignment="Left" Margin="0,18,0,0" Click="LpResetDeskPin_Click"
+                                            ToolTip="只把贴桌面这一节恢复出厂值（按本机机型：教室机开、办公室机关）"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>

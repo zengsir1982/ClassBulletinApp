@@ -392,7 +392,47 @@ public static class WorkspaceCards
     }
 
     /// <summary>
-    /// 通知：置顶优先，其次按时间倒序，最多 max 行。
+    /// 自定义便签卡：一行一张便签（标题 + 内容摘要），最近改过的排前面，最多 max 行。
+    ///
+    /// <para><b>★ 为什么这里只列「有内容的」便签：</b>工作台一行只有一行高，新建但还没写字的便签
+    /// 列出来就是一条光秃秃的「自定义便签」，看着比不列还乱。标题与内容都空的不上榜。</para>
+    /// <para><b>★ 已收起（桌面不显示）的便签照样上榜，只是行尾标一句「已收起」：</b>
+    /// 工作台是「我有哪些便签」的总览，收起只是不浮在桌面上，不等于删掉；
+    /// 不标出来的话老师会以为便签丢了，跑去编辑窗找半天。</para>
+    /// </summary>
+    public static List<ClassBoardLine> CustomNoteRows(IEnumerable<CustomNote>? list, int max = 4)
+    {
+        var rows = (list ?? Enumerable.Empty<CustomNote>())
+            .Where(x => x != null && !string.IsNullOrWhiteSpace(x.Id))
+            .Where(x => !(string.IsNullOrWhiteSpace(x.Title) && string.IsNullOrWhiteSpace(x.Content)))
+            .OrderByDescending(x => x.UpdatedAt)
+            .Take(max > 0 ? max : int.MaxValue)
+            .Select(x =>
+            {
+                string title = (x.Title ?? "").Trim();
+                if (title.Length == 0) title = "（无标题）";
+                string body = OneLine(x.Content, 40);
+                // ★「已收起」写在标题前面，不写在行尾：行是单行 + 省略号裁掉的，挂在尾巴上
+                //   一有正文就永远看不见（与通知的「置顶 · 」同一口径，一眼就知道这条的状态）。
+                string head = x.Visible ? title : "已收起 · " + title;
+                string text = head + (body.Length > 0 ? "：" + body : "");
+                return new ClassBoardLine
+                {
+                    Text = text,
+                    Tip = title + (x.Visible ? "" : "（桌面已收起，内容还在）") + "\n"
+                          + (string.IsNullOrWhiteSpace(x.Content) ? "（没有内容）" : x.Content.Trim()),
+                    Head = head,
+                    Sep = body.Length > 0 ? "：" : "",
+                    Tail = body,
+                    TitleColor = (x.TitleStyle?.Color ?? "").Trim(),
+                    BodyColor = (x.ContentStyle?.Color ?? "").Trim()
+                };
+            })
+            .ToList();
+        return rows;
+    }
+
+    /// <summary>通知：置顶优先，其次按时间倒序，最多 max 行。
     ///
     /// <para><b>★ 一行里带上内容摘要，不只是标题：</b>以前这一行只有「标题 · 日期」，结果卡片选了
     /// 「跟随便签」以后，便签的<b>正文色</b>永远没机会出现 —— 整张卡看着全跟了标题色，

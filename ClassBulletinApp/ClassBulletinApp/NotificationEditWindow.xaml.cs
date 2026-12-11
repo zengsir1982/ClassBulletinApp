@@ -116,9 +116,13 @@ public partial class NotificationEditWindow : Window
     private bool _dirty;
     private bool _closingConfirmed;
 
+    /// <summary>便签外观里那枚「显示 / 隐藏便签」按钮的桥，窗口关掉时自己摘事件。</summary>
+    private NoteVisibilityButtonBinder? _visibleBinder;
+
     public NotificationEditWindow()
     {
         InitializeComponent();
+        _visibleBinder = new NoteVisibilityButtonBinder(BtnToggleVisible, NoteKind.Notice);
         ClampToWorkArea();
         Lst.ItemsSource = _items;
         DtpDue.SelectedDate = DateTime.Today;   // 默认有效期为当天
@@ -197,6 +201,15 @@ public partial class NotificationEditWindow : Window
     /// <summary>诊断：清单的选择模式（必须是 Extended，批量撤下靠它）。</summary>
     internal System.Windows.Controls.SelectionMode DiagListSelectionMode => Lst.SelectionMode;
     internal double DiagBarPreviewOpacity => NotifBarPreview.Opacity;
+
+    /// <summary>诊断：还有没有「未保存的改动」（关窗提示的判据之一）。</summary>
+    internal bool DiagDirty => _dirty;
+
+    /// <summary>诊断：走真实按钮 —— 「添加通知」。</summary>
+    internal void DiagClickAdd() => BtnAdd_Click(this, new RoutedEventArgs());
+
+    /// <summary>诊断：走真实按钮 —— 「更新选中」（需要先在列表里选中一条）。</summary>
+    internal void DiagClickUpdate() => BtnUpdate_Click(this, new RoutedEventArgs());
 
     /// <summary>诊断：预览卡<b>底色</b>的不透明度（0~1，从 Background 的 alpha 反算）。</summary>
     internal double DiagBarPreviewBgAlpha
@@ -662,6 +675,8 @@ public partial class NotificationEditWindow : Window
             ChkSchool.IsChecked = n.Scope == "school";
             DtpDue.SelectedDate = n.DueAt?.Date;   // null（长期有效）会让日历留空
             LoadDraftFrom(n);                      // 格式条切到这条通知自己的样式
+            // 输入框现在和库里那条一模一样 → 不算「未保存的改动」，否则只看一眼再关窗也会被拦
+            _dirty = false;
         }
     }
 
@@ -686,6 +701,7 @@ public partial class NotificationEditWindow : Window
         TxtContent.Text = "";
         ChkSchool.IsChecked = false;
         LoadDraftFrom(null);                    // 新条目从默认外观重新开始，别把上一条的格式串过来
+        _dirty = false;                         // 清空输入框会触发 Draft_Changed，存盘后显式归零
         Reload();
         AppEvents.RaiseNotificationChanged();
     }
@@ -722,6 +738,10 @@ public partial class NotificationEditWindow : Window
         Reload();
         Lst.Items.Refresh();
         AppEvents.RaiseNotificationChanged();
+        // ★ 存过就干净了：不清这个标记，关窗时就会提示「还有内容没保存」，
+        //   用户会以为没存上，反而不敢退出（r255 修）。
+        //   放在 Reload() 之后：Reload 回填输入框会再次触发 Draft_Changed。
+        _dirty = false;
     }
 
     /// <summary>

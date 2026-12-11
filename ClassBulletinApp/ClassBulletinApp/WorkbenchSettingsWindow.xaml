@@ -9,6 +9,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -44,7 +45,20 @@
             </WrapPanel>
         </Border>
 
-        <Border Grid.Row="3" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+        <!-- 长内容显示方式（r255）：默认还是一行摘要 + 悬停看全文（省高度、卡片叠得下）；
+             需要一眼看全的老师可以开换行，信息不再被省略号吃掉。教室机本来就会换行，这张卡在那边隐藏 -->
+        <Border x:Name="WrapCard" Grid.Row="3" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,12">
+            <StackPanel>
+                <CheckBox x:Name="ChkAutoWrap" FontSize="14"
+                          Content="长内容自动换行（信息不被省略号吃掉）"
+                          ToolTip="勾上：每行走到底就折行，通知、值日、作业的内容一眼看全，代价是卡片会变高一些。&#10;不勾：每行只显示一行，超出部分用「…」收尾，鼠标停在上面可以看全文（原来的样子）。"/>
+                <TextBlock x:Name="TxtWrapHint" Text="不勾时一行摘要、鼠标停在上面看全文；勾上后每行折行显示，卡片会变高一点。此项只影响这台机器。"
+                           FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="24,4,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="4" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
                 BorderThickness="1" CornerRadius="8" Padding="14">
             <StackPanel x:Name="ModulePanel">
                 <CheckBox x:Name="ChkSchedule" Content="今日我的课（必选）" FontSize="14" Margin="0,0,0,12" IsEnabled="False" IsChecked="True"/>
@@ -53,6 +67,8 @@
                 <CheckBox x:Name="ChkCountdown" Content="倒计时横幅" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkDuty" Content="今日值日（班主任每天要盯的）" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkNotice" Content="通知公告" FontSize="14" Margin="0,0,0,12"/>
+                <CheckBox x:Name="ChkCustomNotes" Content="自定义便签" FontSize="14" Margin="0,0,0,12"
+                          ToolTip="把本机自己建的那几张便签摊在卡片上（只在这台机器，不同步给别人）；一张便签都没有时这张卡不出场"/>
                 <CheckBox x:Name="ChkLedger" Content="消息台账" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkAgenda" Content="个人日程" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkResources" Content="资料管理" FontSize="14" Margin="0,0,0,12"/>
@@ -67,10 +83,10 @@
             </StackPanel>
         </Border>
 
-        <TextBlock x:Name="TxtFootNote" Grid.Row="4" Text="设置只保存在这台教师机，不会下发到教室机；教室机始终维持原界面。卡片位置直接在工作台上按住标题拖动调整，本机会记住；页标题用「标题格式…」调，卡片字号和底色用「卡片格式…」统一调或逐卡调。"
+        <TextBlock x:Name="TxtFootNote" Grid.Row="5" Text="设置只保存在这台教师机，不会下发到教室机；教室机始终维持原界面。卡片位置直接在工作台上按住标题拖动调整，本机会记住；页标题用「标题格式…」调，卡片字号和底色用「卡片格式…」统一调或逐卡调。"
                    FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,12,0,0"/>
 
-        <DockPanel Grid.Row="5" Margin="0,16,0,0" LastChildFill="False">
+        <DockPanel Grid.Row="6" Margin="0,16,0,0" LastChildFill="False">
             <Button x:Name="BtnTitleStyle" Content="标题格式…" Click="BtnTitleStyle_Click" Padding="14,6" FontSize="13"
                     DockPanel.Dock="Left" Visibility="Collapsed"
                     ToolTip="教室机页标题的大屏字号 / 加粗 / 颜色，只有电教管理员可改"/>

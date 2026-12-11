@@ -1107,6 +1107,23 @@ public class AppSettings
     public bool WorkspaceOnlyOwnSubjects { get; set; }
 
     /// <summary>
+    /// 工作台卡片里的长内容是否<b>自动换行</b>（教师机，r255）。
+    /// <para>★ 默认关：一行摘要 + 鼠标停在上面看全文，卡片叠起来能少滚一屏 —— 这是原来的行为，
+    /// 老用户升级后界面不会突然变高。开着时每行走 <c>Wrap</c>、去省略号，
+    /// 不用悬停也能把通知 / 值日 / 作业的内容看全。</para>
+    /// <para>★ 只影响这台机器；教室机大屏本来就走另一套「大屏行」（始终换行），不看这一项。</para>
+    /// </summary>
+    public bool WorkspaceAutoWrap { get; set; }
+
+    /// <summary>
+    /// 教室机大屏卡片里的长内容是否<b>自动换行</b>（r256）。
+    /// <para>★ 默认 <c>true</c>：大屏后排看不清省略号，一直是"整行折行"的老观感，
+    /// 升级后教室机不会有任何变化。想在一屏里多放几张卡的电教管理员可以关掉，
+    /// 关掉后走"一行摘要 + 悬停看全文"，和教师机未勾选时一致。</para>
+    /// </summary>
+    public bool ClassroomAutoWrap { get; set; } = true;
+
+    /// <summary>
     /// 资料副本根目录。空串 = 默认位置（数据目录下的 resources）；
     /// 老师可改到自己的教学资料文件夹，**不进数据包、不下发教室机**。
     /// </summary>
@@ -1137,6 +1154,14 @@ public static class WorkspaceModuleKeys
     public const string Duty = "duty";
 
     public const string Notice = "notice";
+
+    /// <summary>
+    /// 自定义便签卡：把老师自己建的那几张便签摊在工作台上（r254）。
+    /// <para>★ 和「通知公告」分开：通知是<b>发给别人</b>的、有有效期、会同步到教室机；
+    /// 自定义便签是<b>自己记的</b>、只在本机、想撤就撤。两者语义不同，不该挤同一张卡。</para>
+    /// <para>一张便签都没有时这张卡不出场（与倒计时 / 管理员卡同口径），免得空占一列。</para>
+    /// </summary>
+    public const string CustomNotes = "customnotes";
     public const string Ledger = "ledger";
     public const string Agenda = "agenda";
     public const string Resources = "resources";
@@ -1162,9 +1187,9 @@ public static class WorkspaceModuleKeys
     public const string PresetFull = "full";
 
     public static readonly string[] Core = { Schedule, Todo, Classes };
-    public static readonly string[] Optional = { Countdown, Duty, Notice, Ledger, Agenda, Resources, Admin };
+    public static readonly string[] Optional = { Countdown, Duty, Notice, CustomNotes, Ledger, Agenda, Resources, Admin };
     public static readonly string[] All =
-        { Schedule, Todo, Classes, Countdown, Duty, Notice, Ledger, Agenda, Resources, Admin };
+        { Schedule, Todo, Classes, Countdown, Duty, Notice, CustomNotes, Ledger, Agenda, Resources, Admin };
 
     /// <summary>教室机底部常用软件快捷栏（复用悬浮课表同一份 QuickLaunchers 配置）。</summary>
     public const string QuickLaunch = "quicklaunch";
@@ -1184,7 +1209,7 @@ public static class WorkspaceModuleKeys
     /// 不再使用教师机的「我的任教班」（Classes）。</para>
     /// </summary>
     public static readonly string[] ClassroomAll =
-        { Schedule, ClassroomHomework, ClassroomMissing, Duty, Countdown, Notice, Ledger, QuickLaunch };
+        { Schedule, ClassroomHomework, ClassroomMissing, Duty, Countdown, Notice, CustomNotes, Ledger, QuickLaunch };
 
     /// <summary>教室机课程卡：整天 / 只看正在上和接下来两节。</summary>
     public const string LessonScopeAll = "all";
@@ -1248,7 +1273,8 @@ public static class WorkspaceModuleKeys
         foreach (var k in All) d[k] = true;
         if (p == PresetCompact)
         {
-            d[Duty] = false; d[Notice] = false; d[Ledger] = false; d[Resources] = false;
+            d[Duty] = false; d[Notice] = false; d[CustomNotes] = false;
+            d[Ledger] = false; d[Resources] = false;
         }
         // ★ 管理员卡不进任何预设：全校入口摆不摆在首页，只有管理员本人能决定
         d[Admin] = false;

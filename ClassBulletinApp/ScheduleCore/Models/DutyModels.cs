@@ -103,6 +103,20 @@ public class DutyBoard
     /// </summary>
     public string ViewMode { get; set; } = DutyViewModes.TodayFold;
 
+    /// <summary>
+    /// r254：周表显示几天。<c>0</c> = 老数据 / 未设置，按 <see cref="EffectiveWeekDays"/> 落到 7 天（原行为）。
+    /// <para>★ 5 天只影响「显示」，条目一条都不删：切回 7 天，周六 / 周日的安排原样还在。
+    /// 之所以默认 7 而不是 5 —— 老班级可能真的排了周末值日，一升级就看不见会被当成数据丢了。</para>
+    /// </summary>
+    public int WeekDays { get; set; }
+
+    /// <summary>实际显示天数：只认 5 / 7，其余（含 0）一律 7。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int EffectiveWeekDays => WeekDays == 5 ? 5 : 7;
+
+    /// <summary>把界面上「5 天 / 7 天」的勾选换算成存档值。</summary>
+    public void SetWeekDays(bool workdaysOnly) => WeekDays = workdaysOnly ? 5 : 7;
+
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
 
     /// <summary>
@@ -160,6 +174,16 @@ public class DutyItem : BoardItemBase, INotifyPropertyChanged
 {
     /// <summary>星期名称固定顺序；「每天」用于每天都一样的固定岗位。</summary>
     public static readonly string[] DayNames = { "每天", "周一", "周二", "周三", "周四", "周五", "周六", "周日" };
+
+    /// <summary>
+    /// r254：周表要摆哪几行 —— 5 天只摆「每天 + 周一~周五」，7 天摆满。
+    /// <para>★ 编辑矩阵、便签、桌面背景三处必须共用这一个列表：某一处漏改，老师就会看到
+    /// 「编辑窗里改不到周六，壁纸上却印着周六」这种自相矛盾的画面。</para>
+    /// </summary>
+    public static string[] DaysFor(int weekDays)
+        => weekDays == 5
+            ? new[] { "每天", "周一", "周二", "周三", "周四", "周五" }
+            : DayNames;
 
     private string _day = "周一";
     private string _duty = "";

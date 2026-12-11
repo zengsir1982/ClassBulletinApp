@@ -26,6 +26,14 @@ public class BoardSyncWindow : Window
     readonly Wpf.StackPanel _detailPanel = new();
     readonly Wpf.TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     readonly Wpf.TextBlock _snapshotBar = new() { TextWrapping = TextWrapping.Wrap };
+    // r254：上一轮轮询的「体检数字」（列目录几次 / 下载几条 / 跳过几条 / 耗时）。
+    // ★ 之前 BoardPullStats 只在 --diag 里能读，界面上看不到，所以「先跑一周看 FTP 压力」这件事
+    //   一直没法真正开始 —— 现在把这一行摆出来，现场就能自己判断要不要调轮询间隔。
+    readonly Wpf.TextBlock _pullStats = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+
+    /// <summary>r254 诊断：台账窗口底部「上一轮体检」那行此刻的文案 / 可见性。</summary>
+    internal string DiagPullStatsText => _pullStats.Text;
+    internal Visibility DiagPullStatsVisibility => _pullStats.Visibility;
     // 操作条用 WrapPanel：多出「撤回还原」后按钮变四个，窄窗口下一行放不下会挤出右边缘，
     // 换行比缩小按钮更好读（这些按钮都是要人看清楚再点的）。
     readonly Wpf.WrapPanel _decisionBar = new()
@@ -181,7 +189,8 @@ public class BoardSyncWindow : Window
         grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto });   // 3 r158 列表筛选条
         grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto });   // 4 快照提示
         grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 5 主体
-        grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto });   // 6 状态栏
+        grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto });   // 6 r254 上一轮体检
+        grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto });   // 7 状态栏
         Content = grid;
 
         // ---- 顶栏 ----
@@ -365,13 +374,18 @@ public class BoardSyncWindow : Window
         Wpf.Grid.SetColumn(right, 1);
         body.Children.Add(right);
 
+        _pullStats.Margin = new Thickness(0, 0, 0, 8);
+        _pullStats.Foreground = new SolidColorBrush(Muted);
+        Wpf.Grid.SetRow(_pullStats, 6);
+        grid.Children.Add(_pullStats);
+
         Wpf.Grid.SetRow(body, 5);
         grid.Children.Add(body);
 
         // ---- 状态栏 ----
         _status.FontSize = 12;
         _status.Foreground = new SolidColorBrush(Ink);
-        Wpf.Grid.SetRow(_status, 6);
+        Wpf.Grid.SetRow(_status, 7);
         grid.Children.Add(_status);
     }
 
@@ -756,10 +770,27 @@ public class BoardSyncWindow : Window
         catch { }
     }
 
+    /// <summary>
+    /// r254：把上一轮轮询的体检数字摆到界面上。
+    /// <para>★ 一行都不显示的情况：还没跑过检查（新装 / 刚改完数据源）。这时别摆一行「0 次」骗人。</para>
+    /// </summary>
+    void RefreshPullStats()
+    {
+        var p = BoardSyncService.LastStats;
+        bool ran = p.Classes > 0 || p.ListCalls > 0 || p.ReadCount > 0;
+        // ★ 没跑过也照样占一行、说实话：藏起来的话现场根本不知道有这功能，
+        //   「跑一周看 FTP 压力」这件事就又回到原地了。
+        _pullStats.Text = ran
+            ? "📊 上一轮体检：" + p.Brief
+            : "📊 上一轮体检：这次开机还没跑过检查（点「立即检查」，或等下一个轮询周期）";
+        _pullStats.Visibility = Visibility.Visible;
+    }
+
     void Refresh()
     {
         try
         {
+            RefreshPullStats();
             var st = BoardSyncService.LoadState();
             var all = IsOut ? BoardSyncService.Outbox(st) : BoardSyncService.Inbox(st);
             int total = all.Count;

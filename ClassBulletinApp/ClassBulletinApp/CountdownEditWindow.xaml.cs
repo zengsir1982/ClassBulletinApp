@@ -44,9 +44,14 @@ public partial class CountdownEditWindow : Window
         public SolidColorBrush Background { get; init; } = Brushes.White;
     }
 
+    /// <summary>主题下拉右边那枚「显示 / 隐藏便签」按钮的桥，窗口关掉时自己摘事件。</summary>
+    private NoteVisibilityButtonBinder? _visibleBinder;
+
     public CountdownEditWindow()
     {
         InitializeComponent();
+
+        _visibleBinder = new NoteVisibilityButtonBinder(BtnToggleVisible, NoteKind.Countdown);
 
         _draft = Clone(Store.LoadCountdown());
 
