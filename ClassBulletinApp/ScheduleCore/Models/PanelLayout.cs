@@ -82,8 +82,10 @@ public class PanelLayout
     /// </summary>
     public string HAnchor { get; set; } = "Center";
 
-    /// <summary>通知字幕字号。</summary>
-    public double FontSize { get; set; } = 28;
+    /// <summary>通知字幕字号。
+    /// <para>r259 起默认 28 → 24：24 在 1080p 的跑马灯视口里一行能多放下几个字，
+    /// 老机器那份存在 settings.json 里的 28 由 <c>Store.UpgradeNotificationFontSizeDefault</c> 一次性迁过来。</para></summary>
+    public double FontSize { get; set; } = 24;
 
     /// <summary>通知字幕字体（留空 = 系统默认微软雅黑）。</summary>
     public string FontFamily { get; set; } = "";

@@ -170,6 +170,9 @@ public class BoardSyncWindow : Window
         // 关闭时退出。用 Loaded 而不是构造函数 —— 诊断里大量 new 窗口只为读字段，不该静音。
         Loaded += (_, _) =>
         {
+            // ★ r258：全屏裁决窗是 Topmost + 无边框铺满，台账开着也被压在它底下，
+            //   用户会以为「叫出来的管理器坏了」。台账能做的事比大屏全，让它上来。
+            BoardSyncNotifier.CloseDecisionFullScreen();
             VoiceSpeaker.EnterSuppression();
             // 教师机定时轮询被下发关掉后，打开台账是看回执的主要入口，补拉一次。
             // 开关还开着时不补：定时轮询已在跑，别让每次开窗都多一次 FTP 登录。

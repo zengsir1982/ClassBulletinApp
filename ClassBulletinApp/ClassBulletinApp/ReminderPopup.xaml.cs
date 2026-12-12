@@ -36,6 +36,9 @@ public partial class ReminderPopup : Window, IGlassSurface
     private ReminderSettings? _layout;
     private Action<ReminderSettings>? _onLayoutSaved;
 
+    /// <summary>卡头右侧的「停止播报」小胶囊（r264）：整窗穿透时它是唯一可点的东西。</summary>
+    private Controls.VoiceStopChip? _chip;
+
     // 右边缘拖拽
     private bool _gripDragging;
     private double _gripStartWidth;
@@ -53,11 +56,41 @@ public partial class ReminderPopup : Window, IGlassSurface
         InitializeComponent();
 
         ShowActivated = interactive;
-        IsHitTestVisible = interactive;
+
+        // ★ r264：原来这里是 IsHitTestVisible = interactive（正常提醒整窗不可命中）。
+        //   现在卡头放了一颗「停止播报」小胶囊，整窗不可命中会把它一起打死。
+        //   改成整窗可命中 + 局部白名单穿透（见 ApplyClickThrough），
+        //   鼠标落在这张卡的其它地方照样穿到底下的窗口，老师的手感与改造前一致。
+        IsHitTestVisible = true;
+
+        try
+        {
+            _chip = new Controls.VoiceStopChip();
+            ChipHost.Children.Add(_chip);
+        }
+        catch { }
+
         MinWidth = BaseWidth * MinScale;
         MaxWidth = BaseWidth * MaxScale;
     
         GlassChrome.Prepare(this);}
+
+    /// <summary>
+    /// 按当前模式重设穿透：正常提醒 = 只有小胶囊可点、其余穿透；
+    /// 调整位置与大小 = 整窗可点（要拖窗口、拖边框、点保存）。
+    /// <para>★ 必须在窗口已经 Show 过（有 hwnd）之后调用 —— 这套穿透是挂在
+    /// <c>WM_NCHITTEST</c> 上的，没有句柄等于没挂。</para>
+    /// </summary>
+    private void ApplyClickThrough()
+    {
+        try
+        {
+            if (_layout != null) FloatingHelper.SetClickThrough(this, false);
+            else if (_chip != null) FloatingHelper.SetClickThrough(this, true, _chip);
+            else FloatingHelper.SetClickThrough(this, true);
+        }
+        catch { }
+    }
 
     // ---------- 对外接口 ----------
 
@@ -71,7 +104,12 @@ public partial class ReminderPopup : Window, IGlassSurface
 
         ApplyLayout(layout);
         Show();
+        ApplyClickThrough();
 
+        // ★ r264：卡自己 3 秒后就会消失，但声音可能还在念（一次变更单能念一两分钟）——
+        //   所以「停播」这件事不能只靠窗口上那颗小胶囊：窗口一没了就没有任何可点物。
+        //   这里刻意不自动停播（自然念完是对的），只是把「卡消失」和「声音还在」这对错位，
+        //   交给顶部播报条 / 热键 / 托盘菜单继续兜住。
         _closeTimer?.Stop();
         _closeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(3, seconds)) };
         _closeTimer.Tick += (_, _) => { _closeTimer?.Stop(); Hide(); };
@@ -102,9 +140,11 @@ public partial class ReminderPopup : Window, IGlassSurface
             PlaceBySettings(src);
             Activate();
             Focus();
+            ApplyClickThrough();          // 调整模式下整窗可点（不再白名单穿透）
         };
 
         if (!IsVisible) Show();
+        ApplyClickThrough();
     }
 
     /// <summary>
@@ -208,11 +248,11 @@ public partial class ReminderPopup : Window, IGlassSurface
     {
         if (_layout == null) return;
 
-        // 落在按钮上就交给按钮，别把点击吞成拖动
+        // 落在按钮 / 小胶囊上就交给它们，别把点击吞成拖动
         var node = e.OriginalSource as DependencyObject;
         while (node != null)
         {
-            if (node is Button) return;
+            if (node is Button || node is Controls.VoiceStopChip) return;
             node = VisualTreeHelper.GetParent(node);
         }
 

@@ -22,6 +22,38 @@
                 <TextBlock x:Name="TxtWeekRange" DockPanel.Dock="Left" FontSize="15" FontWeight="SemiBold"
                            Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis"/>
+                <!-- 教室机的临时查课表入口：只换这张周课表，不写设置、不碰公告数据；默认只读。 -->
+                <Border x:Name="BrowseClassPanel" DockPanel.Dock="Left" Visibility="Collapsed"
+                        Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="8,4" Margin="14,0,8,0"
+                        VerticalAlignment="Center"
+                        ToolTip="只临时更换这张周课表，不刷新本班公告数据，重启后复原；浏览其它班时默认只读。">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="临时看" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock Text="班级" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <ComboBox x:Name="CbBrowseClass" Width="116" FontSize="13" VerticalAlignment="Center"
+                                  BorderBrush="{DynamicResource InputBorderBrush}"
+                                  SelectionChanged="CbBrowseClass_SelectionChanged"/>
+                        <!-- r258：临时看也要能看「教师」—— 教室机顶栏的教师下拉已收起，
+                             要查某位老师的课只能从这里进（看教师课表恒只读）。 -->
+                        <TextBlock Text="教师" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                   VerticalAlignment="Center" Margin="10,0,4,0"/>
+                        <ComboBox x:Name="CbBrowseTeacher" Width="108" FontSize="13" VerticalAlignment="Center"
+                                  BorderBrush="{DynamicResource InputBorderBrush}"
+                                  SelectionChanged="CbBrowseTeacher_SelectionChanged"/>
+                        <Button x:Name="BtnUnlockBrowse" Content="解除只读" Visibility="Collapsed"
+                                Margin="8,0,0,0" Padding="8,3" FontSize="12" Cursor="Hand"
+                                Style="{StaticResource AppGhostButton}" Click="BtnUnlockBrowse_Click"
+                                ToolTip="仅用于有意维护：修改只写入本机，不会同步给该班教室机。"/>
+                        <!-- r258：看别班 / 看老师之后，一键回本班（下拉已选中同一项时不会再触发选择事件） -->
+                        <Button x:Name="BtnBackOwn" Content="回本班" Visibility="Collapsed"
+                                Margin="6,0,0,0" Padding="8,3" FontSize="12" Cursor="Hand"
+                                Style="{StaticResource AppGhostButton}" Click="BtnBackOwn_Click"
+                                ToolTip="结束临时看，回到本机锁定的班级课表。"/>
+                    </StackPanel>
+                </Border>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Button x:Name="BtnPrevWeek" Content="上一周" Margin="0,0,8,0"
                             Style="{StaticResource AppGhostButton}" Click="BtnPrevWeek_Click"/>

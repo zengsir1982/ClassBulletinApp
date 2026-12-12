@@ -607,6 +607,8 @@ public static class Store
             // 旧版本的设置界面允许存 0~1440，而运行期只认 5~720 —— 于是"设 3 实际按 5 跑"，
             // 设置窗显示的还不是真实生效值。自愈成合法区间并落盘，两处就永远一致了。
             if (NormalizeUpdateInterval(s)) SaveSettings(s);
+            // 教室机新增「本机锁定班级」：老机器用当时显示的班级初始化一次，Rev 防止以后被下拉覆盖
+            if (UpgradeBoardSyncClassKey(s)) SaveSettings(s);
             // 「课表变化提醒」的新默认值（全屏大字 / 15 秒 / 语音关）也要落到老配置上，否则改了默认
             // 只有新装的机器生效，老机器还按 5 秒小窗跑。
             if (UpgradeChangeReminderDefaults(s)) SaveSettings(s);
@@ -626,6 +628,8 @@ public static class Store
             // AutoHideDuringClass 都明明白白存着 false，只改模型默认值对已装机器一个字节都不生效。
             // ★ 必须排在 UpgradeNotificationOverlayDefaults 之后：那个方法会把上课自动隐藏压回 false。
             if (UpgradeNotificationShowDefaults(s)) SaveSettings(s);
+            // 通知条字号默认 28 → 24：只改模型默认值对已装机器不生效（settings.json 里存着 28）
+            if (UpgradeNotificationFontSizeDefault(s)) SaveSettings(s);
             _settingsCache = s;
             _settingsCacheStamp = StampOf(path);
             _settingsCacheAt = DateTime.UtcNow;
@@ -752,6 +756,27 @@ public static class Store
     }
 
     /// <summary>
+    /// 通知条字号默认值 28 → 24 一次性升级。
+    /// <para><b>为什么必须迁移：</b>已装机器的 settings.json 里明明白白存着 <c>FontSize: 28</c>，
+    /// 只改 <see cref="PanelLayout.FontSize"/> 的初始值等于什么都没做。</para>
+    /// <para><b>只动「还停在老默认」的机器：</b>28 是旧默认，停在这个值上的多半没自己调过；
+    /// 调成别的数字（30 / 36 / 20 …）说明是老师的真实选择，一律不碰。</para>
+    /// </summary>
+    public static bool UpgradeNotificationFontSizeDefault(AppSettings s)
+    {
+        if (s == null) return false;
+        if (s.NotificationFontSizeRev >= 1) return false;
+        // 启动早期 / 诊断模式不能记代次，否则「假装升级完成、以后永远不重试」
+        if (!EnablePersistence) return false;
+        if (SuppressWrites) return false;
+        s.NotificationFontSizeRev = 1;
+
+        var l = s.NotificationLayout ??= new PanelLayout();
+        if (Math.Abs(l.FontSize - 28) < 0.5) l.FontSize = 24;
+        return true;
+    }
+
+    /// <summary>
     /// 「全局玻璃底色」默认值升级：出厂关闭，只需把非法 / 越界的通透度规范回 0~65。
     /// <para>★ 跟 <see cref="UpgradeBoardFontDefaults"/> 同一个教训：本方法由
     /// <see cref="LoadSettings"/> 调用，启动早期 <see cref="EnablePersistence"/> 还是 false，
@@ -804,6 +829,31 @@ public static class Store
         s.GlassSplitRev = 1;
         // 老值可能是非法数（历史脏数据）—— 规范后再复制，绝不把 NaN 写成通透度
         s.GlassChromeOpacity = double.IsFinite(s.GlassOpacity) ? Math.Clamp(s.GlassOpacity, 0, 65) : 45;
+    }
+
+    /// <summary>最近一次「本机锁定班级」迁移记录，给诊断输出用（格式：原班级 → 锁定班级）。</summary>
+    public static string LastBoardSyncClassKeyMigration { get; private set; } = "";
+
+    /// <summary>
+    /// 老机器升级：用当时的 <see cref="AppSettings.SelectedClass"/> 初始化一次
+    /// <see cref="AppSettings.BoardSyncClassKey"/>。
+    /// <para>★ 只在写盘可用时记 Rev，否则会出现「Rev 说迁完了、磁盘还是旧值」的老坑；
+    /// 登录成功后 <see cref="EnablePersistence"/> 会失效缓存并再跑一次，这里自然补上。</para>
+    /// <para>★ 代次一旦为 1，之后即使有人改了下拉 / SelectedClass 也不再回填，避免把锁定班级带偏。</para>
+    /// </summary>
+    public static bool UpgradeBoardSyncClassKey(AppSettings s)
+    {
+        if (s == null || s.BoardSyncClassKeyRev >= 1) return false;
+        if (!EnablePersistence || SuppressWrites) return false;
+
+        string from = (s.SelectedClass ?? "").Trim();
+        if (from.Length > 0) s.BoardSyncClassKey = from;
+        s.BoardSyncClassKeyRev = 1;
+        LastBoardSyncClassKeyMigration = from.Length > 0
+            ? $"{from} → {s.BoardSyncClassKey}"
+            : "（没有可选班级，只记迁移代次）";
+        System.Diagnostics.Debug.WriteLine("[BoardSyncClassKey] 迁移：" + LastBoardSyncClassKeyMigration);
+        return true;
     }
 
     /// <summary>

@@ -111,7 +111,7 @@
                 <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
                         BorderThickness="1" CornerRadius="10" Padding="18,16" Margin="0,0,0,14">
                     <StackPanel>
-                        <TextBlock Text="④ 班级内容同步" FontSize="15" FontWeight="Bold"
+                        <TextBlock Text="④ 班级内容同步与播报" FontSize="15" FontWeight="Bold"
                                    Foreground="{DynamicResource InkBrush}" Margin="0,0,0,12"/>
                         <WrapPanel Orientation="Horizontal">
                             <CheckBox x:Name="ChkSyncEnabled" Content="启用班级内容同步" FontSize="13" Margin="0,0,22,10"/>
@@ -121,6 +121,12 @@
                             <CheckBox x:Name="ChkSyncAutoApply" Content="自动应用变动" FontSize="13" Margin="0,0,22,10"/>
                             <CheckBox x:Name="ChkSyncTeacherPolling" Content="教师机定时检查回执" FontSize="13" Margin="0,0,22,10"
                                       ToolTip="关掉后教师机不再定时去 FTP 拉回执（发消息照常、手动检查照常）；教室机不受影响。只走本下发通道，不随课表包覆盖"/>
+                            <!-- r264 播报打断：这两个开关决定教室机「播报时能不能就地按停、能不能静音到下课」，
+                                 属于现场行为口径，所以只走本下发通道，不随课表包覆盖。 -->
+                            <CheckBox x:Name="ChkSyncVoiceBar" Content="播报时显示顶部播报条" FontSize="13" Margin="0,0,22,10"
+                                      ToolTip="关掉后教室机播报时不再出现顶部小条，打断只能靠托盘「停止播报」与 Ctrl+M。只走本下发通道，不随课表包覆盖"/>
+                            <CheckBox x:Name="ChkSyncVoiceMute" Content="允许本机静音到下课" FontSize="13" Margin="0,0,22,10"
+                                      ToolTip="关掉后教室机长按小喇叭等同单击（只停这一句），不能自行静音到下课；静音本身只是本机不出声，内容照常弹窗。只走本下发通道，不随课表包覆盖"/>
                         </WrapPanel>
                     </StackPanel>
                 </Border>
@@ -266,6 +272,71 @@
                             <TextBlock FontSize="11.5" Foreground="#8A2B20" TextWrapping="Wrap"
                                        LineHeight="18"
                                        Text="⚠ 删除是把数据从教室机的 notifications.json 里抹掉，并记入「永不复活」名单：之后旧变更单、旧数据包都不会把它加回来（想重新发布同一条全校公告，得改内容让 id 变化）。置顶公告不在一刀切范围内。只影响教室机本机数据，你这里的源数据不会被删。"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- ⑧ 本机认班授权（r263）：让教室机能自己改「本机属于哪个班」。
+                     默认不勾 —— 授权是临时动作，随手带上就等于全校开放，
+                     而且错班的内容会被当成本班快照写回，污染别班的数据流。 -->
+                <Border Background="#F2F7FF" BorderBrush="#3B6FB6" BorderThickness="1.2"
+                        CornerRadius="10" Padding="18,16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="⑧ 本机认班授权（让教室机能自己改「本机属于哪个班」）"
+                                   FontSize="15" FontWeight="Bold" Foreground="#1E4FA3" Margin="0,0,0,8"/>
+                        <CheckBox x:Name="ChkClassKeyAuth" FontSize="13" Foreground="#143A7A"
+                                  Content="随本次下发认班授权（默认不勾；不勾 = 不动教室机现有授权状态）"
+                                  Checked="ChkClassKeyAuth_Changed" Unchecked="ChkClassKeyAuth_Changed"/>
+
+                        <StackPanel x:Name="PnlClassKeyAuth" IsEnabled="False" Opacity="0.55" Margin="22,10,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <TextBlock Text="授权形态" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource BodyBrush}"/>
+                                <ComboBox x:Name="CmbAuthMode" Width="150" Margin="8,0,10,0" FontSize="13"
+                                          SelectedIndex="0" SelectionChanged="CmbAuthMode_Changed">
+                                    <ComboBoxItem Content="关闭（只认角色权限）" Tag="off"/>
+                                    <ComboBoxItem Content="限时窗口" Tag="timed"/>
+                                    <ComboBoxItem Content="一次性" Tag="once"/>
+                                    <ComboBoxItem Content="长期有效" Tag="open"/>
+                                </ComboBox>
+                                <StackPanel x:Name="PnlAuthMinutes" Orientation="Horizontal" Visibility="Collapsed">
+                                    <TextBlock Text="有效" FontSize="13" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource BodyBrush}"/>
+                                    <TextBox x:Name="TxtAuthMinutes" Width="56" Margin="8,0" FontSize="13" Padding="6,4"
+                                             Text="60" VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                                    <TextBlock Text="分钟（到点自动收回，教室机不用再联网确认）" FontSize="13"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource BodyBrush}"/>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <TextBlock Text="允许改的身份" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource BodyBrush}" Margin="0,0,8,0"/>
+                                <CheckBox x:Name="ChkAuthAdmin" Content="管理员" FontSize="13" IsChecked="True"
+                                          VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                <CheckBox x:Name="ChkAuthTeacher" Content="班主任" FontSize="13" IsChecked="True"
+                                          VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                <CheckBox x:Name="ChkAuthStudent" Content="电教管理员" FontSize="13"
+                                          VerticalAlignment="Center" IsChecked="True"/>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <TextBlock Text="只允许改成" FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource BodyBrush}"/>
+                                <TextBox x:Name="TxtAuthClasses" Width="300" Margin="8,0" FontSize="13" Padding="8,6"
+                                         VerticalContentAlignment="Center"
+                                         ToolTip="逗号分隔，例如：八年级(22)班,八年级(23)班。留空 = 不限制（仍必须是课表里真实存在的班）"/>
+                            </StackPanel>
+                            <TextBlock Text="（留空 = 不限；填了就只能改成这几个班，仍须是课表里存在的班）"
+                                       FontSize="11.5" Margin="0,0,0,8"
+                                       Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+
+                            <CheckBox x:Name="ChkClearBoardOnChange" FontSize="13" IsChecked="True"
+                                      Content="教室机改班时默认清空旧班板报（作业 / 缺交 / 本班通知，先自动备份；不勾 = 只换订阅、旧内容留着，会串台）"/>
+
+                            <TextBlock FontSize="11.5" Foreground="#143A7A" TextWrapping="Wrap"
+                                       Margin="0,8,0,0" LineHeight="18"
+                                       Text="⚠ 授权只管「这台机器准不准改」，不改变账号本身的权限：班主任本身就有改班能力（限自己当班主任的班），电教管理员默认没有，只能在这段授权窗口里改一次。授权到期后入口自动消失，不需要再下发一次。"/>
                         </StackPanel>
                     </StackPanel>
                 </Border>

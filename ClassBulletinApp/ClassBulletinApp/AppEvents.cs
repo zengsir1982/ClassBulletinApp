@@ -56,6 +56,13 @@ public static class AppEvents
     public static event Action<string, int>? ReminderDanmaku;
 
     /// <summary>
+    /// 语音播报状态变了（开始念 / 被停止 / 进入静音 / 静音解除 / 自然念完）。
+    /// <para>★ 播报可能由后台定时器发起（课表变化比对、上下课提醒），也可能由主窗按钮发起；
+    /// 全局播报条、悬浮小喇叭、各弹窗上的停止钮都靠这个事件同步，不要各自持有窗口引用。</para>
+    /// </summary>
+    public static event Action? VoiceStateChanged;
+
+    /// <summary>
     /// 课表内容有变化：悬浮课表在状态栏用红字挂一段时间（summary, 保留分钟数）。
     /// <para>★ 用事件而不是直接操作窗口：变化可能由后台定时比对发现（<c>ScheduleChangeWatcher</c>），
     /// 那时悬浮课表未必存在（关闭 / 诊断模式），直接持有引用会空引用。</para>
@@ -189,6 +196,7 @@ public static class AppEvents
     public static void RaiseRestoreFloating(string[] tokens) => RestoreFloating?.Invoke(tokens);
     public static void RaiseBackdropOffDone(bool ok, string message) => BackdropOffDone?.Invoke(ok, message);
     public static void RaiseReminderDanmaku(string text, int seconds) => ReminderDanmaku?.Invoke(text, seconds);
+    public static void RaiseVoiceStateChanged() => RaiseIsolated(VoiceStateChanged, nameof(VoiceStateChanged));
     public static void RaiseScheduleFlash(string summary, int minutes) => ScheduleFlash?.Invoke(summary, minutes);
 
     public static void RaiseQuickOpenHomework() => QuickOpenHomework?.Invoke();

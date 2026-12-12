@@ -288,20 +288,23 @@ public static class SettingsPushService
     /// <summary>本次下发包含多少项设置（更新来源组按 7 项计，教学日历按 1 组计）。</summary>
     public static int CountItems(PackageSettings ps)
     {
-        int n = 9 + 1 /* Reminder */ + 6 /* 同步开关（含教师机轮询） */;
+        // r264：同步组从 6 项扩到 8 项（多了播报条 / 允许静音两个播报打断开关）
+        int n = 9 + 1 /* Reminder */ + 8 /* 同步开关（含教师机轮询与播报打断两项） */;
         if (ps.SourceGroupIncluded) n += 7;
         if (ps.CalendarIncluded) n += 1;
         if (ps.NoticeCleanupIncluded) n += 2;
         return n;
     }
 
-    /// <summary>生成给人看的分组摘要，如「显示 9 项 · 提醒 1 组 · 同步 6 项 · 更新来源 7 项」。</summary>
+    /// <summary>生成给人看的分组摘要，如「显示 9 项 · 提醒 1 组 · 同步 8 项 · 更新来源 7 项」。</summary>
     public static string Summary(PackageSettings ps)
     {
-        var parts = new List<string> { "显示 9 项", "提醒 1 组", "同步 6 项" };
+        var parts = new List<string> { "显示 9 项", "提醒 1 组", "同步 8 项" };
         if (ps.SourceGroupIncluded) parts.Add("更新来源 7 项");
         if (ps.CalendarIncluded) parts.Add("教学日历 1 组");
         if (ps.NoticeCleanupIncluded) parts.Add("通知清理 2 项");
+        if (ps.ClassKeyAuthIncluded)
+            parts.Add("认班授权 " + ClassKeyService.ModeDisplay(ps.ClassKeyAuthMode));
         return string.Join(" · ", parts);
     }
 
@@ -328,6 +331,9 @@ public static class SettingsPushService
                     || st.BoardSyncAutoApply != ps.BoardSyncAutoApply
                     || (ps.BoardSyncTeacherPolling.HasValue
                         && st.BoardSyncTeacherPolling != ps.BoardSyncTeacherPolling.Value)
+                    // r264 播报打断两项：只有这次带了才比（null = 老包不带，不算变了）
+                    || (ps.VoiceBarEnabled.HasValue && st.VoiceBarEnabled != ps.VoiceBarEnabled.Value)
+                    || (ps.VoiceMuteAllowsAll.HasValue && st.VoiceMuteAllowsAll != ps.VoiceMuteAllowsAll.Value)
                     || (ps.SourceGroupIncluded
                         && !string.Equals((st.BoardSyncRoot ?? "").Trim(),
                                           (ps.BoardSyncRoot ?? "").Trim(), StringComparison.Ordinal));
@@ -381,6 +387,12 @@ public static class SettingsPushService
         if (ps.BoardSyncTeacherPolling.HasValue)
             C("教师机定时检查", st.BoardSyncTeacherPolling, ps.BoardSyncTeacherPolling.Value);
 
+        // r264 播报打断：文案写给人看，「播报条」/「允许静音」比字段名直观
+        if (ps.VoiceBarEnabled.HasValue)
+            C("播报条", st.VoiceBarEnabled, ps.VoiceBarEnabled.Value);
+        if (ps.VoiceMuteAllowsAll.HasValue)
+            C("允许本机静音", st.VoiceMuteAllowsAll, ps.VoiceMuteAllowsAll.Value);
+
         if (ps.SourceGroupIncluded)
         {
             C("自动更新", st.AutoUpdateEnabled, ps.AutoUpdateEnabled);
@@ -397,6 +409,17 @@ public static class SettingsPushService
         {
             C("通知墓碑保留(天)", st.NoticeTombstoneKeepDays, ps.NoticeTombstoneKeepDays);
             C("清理截止日", st.NoticePurgeBefore, ps.NoticePurgeBefore);
+        }
+
+        // r263 认班授权组：形态 / 名单 / 期限都摊出来，管理员能在下发前一眼看到"这次到底放开了什么"
+        if (ps.ClassKeyAuthIncluded)
+        {
+            C("改班授权", ClassKeyService.ModeDisplay(st.ClassKeyAuthMode),
+                            ClassKeyService.ModeDisplay(ps.ClassKeyAuthMode));
+            C("授权截止", st.ClassKeyAuthUntil, ps.ClassKeyAuthUntil);
+            C("授权角色", st.ClassKeyAuthRoles, ps.ClassKeyAuthRoles);
+            C("授权班级范围", st.ClassKeyAuthClasses, ps.ClassKeyAuthClasses);
+            C("改班清空板报", st.ClassKeyChangeClearBoard, ps.ClassKeyChangeClearBoard);
         }
 
         return list;

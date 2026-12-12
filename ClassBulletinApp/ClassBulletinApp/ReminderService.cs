@@ -214,7 +214,7 @@ public static class ReminderService
         {
             if (r.PlaySound) System.Media.SystemSounds.Exclamation.Play();
             if (r.VoiceEnabled)
-                VoiceSpeaker.Speak(spoken, r.VoiceName, r.VoiceRate, r.VoiceVolume);
+                VoiceSpeaker.Speak(spoken, r.VoiceName, r.VoiceRate, r.VoiceVolume, VoiceSource.Reminder);
             if (_popup == null) _popup = new ReminderPopup();
             _popup.ShowReminder(title, detail, seconds, r);
         }

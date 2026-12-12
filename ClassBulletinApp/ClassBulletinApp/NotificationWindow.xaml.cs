@@ -67,9 +67,27 @@ public partial class NotificationWindow : Window, IGlassSurface
     /// <summary>程序化应用布局期间置 true，避免把自动定位 / 自动隐藏的位移当作拖动保存。</summary>
     private bool _applyingLayout;
 
+    /// <summary>
+    /// 通知条右端的「停止播报」圆钮（r264）：圆形图标版，没有播报时自己收起、不占位。
+    /// <para>★ 为什么通知条也要有：贴桌面沉底时顶部播报条刻意不悬浮（桌面上只留工作台），
+    /// 通知条那种形态下就是老师眼里唯一「顺手能按」的地方。</para>
+    /// </summary>
+    private Controls.VoiceStopChip? _voiceChip;
+
     public NotificationWindow()
     {
         InitializeComponent();
+
+        try
+        {
+            _voiceChip = new Controls.VoiceStopChip(true)
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+            };
+            VoiceChipHost.Children.Add(_voiceChip);
+        }
+        catch { }
 
         // 所见即所得：按住通知条拖动窗口（双击仍可编辑通知）；鼠标移到边沿 / 四角出现双向箭头时拖动改大小。
         // 只在用户松手时落盘，避免把自动布局 / 自动隐藏的坐标当成用户位置。
@@ -188,13 +206,17 @@ public partial class NotificationWindow : Window, IGlassSurface
             FloatingHelper.ApplyLayout(this, _layout, _clickThrough, topShow ? _layout.OverlayOpacity : _layout.Opacity);
         }
         finally { _applyingLayout = false; }
-        if (_clickThrough)
-            FloatingHelper.SetClickThrough(this, true);
-        else
-            FloatingHelper.SetClickThrough(this, false);
 
         // 穿透态下条上的「自动隐藏」按钮点不到（整窗都不接收鼠标），留着只会误导 —— 直接收起来。
         BtnHide.Visibility = _clickThrough ? Visibility.Collapsed : Visibility.Visible;
+
+        // ★ r264：穿透态下仍然要让「停止播报」圆钮可点 —— 传进白名单，
+        //   SetClickThrough 会改走「钩子 + HTTRANSPARENT」而不是整窗 WS_EX_TRANSPARENT（见其注释）。
+        //   没播报时圆钮是 Collapsed（ActualWidth=0），白名单自动跳过它，条子照旧整片穿透。
+        if (_clickThrough)
+            FloatingHelper.SetClickThrough(this, true, _voiceChip is null ? Array.Empty<FrameworkElement>() : new FrameworkElement[] { _voiceChip });
+        else
+            FloatingHelper.SetClickThrough(this, false);
         Bar.ToolTip = _clickThrough
             ? "鼠标移过来会自动隐藏；要拖动或切换自动隐藏，请先到「布局设置 → 通知悬浮窗」取消鼠标穿透"
             : "按住拖动可移动位置；拉窗口边沿可改变大小；双击可编辑通知 / 公告";

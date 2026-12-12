@@ -173,6 +173,15 @@ public static class SchedulePackage
                 //   null = 本包不带，`ApplyPackageSettings` 跳过；只由独立下发通道携带。
                 ps.BoardSyncTeacherPolling = null;
 
+                // ★ r264 播报打断两项（播报条 / 允许静音）也退出随包通道，理由与上面两条完全同源：
+                //   管理员用「下发设置」把某几台教室机改成「不显示播报条 / 不许自行静音」之后，
+                //   下一次发课表就会按发布机自己的值（默认全开）把它们踩回去 ——
+                //   教室机回执还写"已应用"，现场却照旧弹条、老师照旧能静音，
+                //   这种"回执说成功、行为没变"的故障最难查（r113 已经栽过一次）。
+                //   两项都默认开、极少改，只有独立下发通道显式推送才有意义。
+                ps.VoiceBarEnabled = null;
+                ps.VoiceMuteAllowsAll = null;
+
                 string fp = SettingsFingerprint(ps);
 
                 bool contentChanged = !string.Equals(fp, settings.SettingsPublishFingerprint,
@@ -644,7 +653,8 @@ public static class SchedulePackage
     /// 「更新来源 + 同步根目录」留空且 <see cref="PackageSettings.SourceGroupIncluded"/> = false，
     /// 应用侧据此跳过这几项——避免每次课表发布重置教室机的数据源路径。</para>
     /// </summary>
-    public static PackageSettings BuildPackageSettings(AppSettings s, bool includeSourceGroup)
+    public static PackageSettings BuildPackageSettings(AppSettings s, bool includeSourceGroup,
+        bool includeClassKeyAuth = false)
     {
         var ps = new PackageSettings
         {
@@ -669,6 +679,9 @@ public static class SchedulePackage
             BoardSyncVoiceReminder = s.BoardSyncVoiceReminder,
             BoardSyncAutoApply = s.BoardSyncAutoApply,
             BoardSyncTeacherPolling = s.BoardSyncTeacherPolling,
+            // r264 播报打断：完整白名单里有，但随包通道会把这两项置空（见 Export 的说明）
+            VoiceBarEnabled = s.VoiceBarEnabled,
+            VoiceMuteAllowsAll = s.VoiceMuteAllowsAll,
 
             SourceGroupIncluded = includeSourceGroup
         };
@@ -682,6 +695,18 @@ public static class SchedulePackage
             ps.UpdateIntervalMinutes = s.UpdateIntervalMinutes;
             ps.UpdateStartupDelaySeconds = s.UpdateStartupDelaySeconds;
             ps.BoardSyncRoot = s.BoardSyncRoot;
+        }
+
+        // r263 认班授权：只有「下发设置」面板勾了才带；随包通道（默认 false）永远不带。
+        if (includeClassKeyAuth)
+        {
+            ps.ClassKeyAuthIncluded = true;
+            ps.ClassKeyAuthMode = ClassKeyService.NormalizeMode(s.ClassKeyAuthMode);
+            ps.ClassKeyAuthUntil = s.ClassKeyAuthUntil;
+            ps.ClassKeyAuthRoles = s.ClassKeyAuthRoles;
+            ps.ClassKeyAuthClasses = s.ClassKeyAuthClasses;
+            ps.ClassKeyAuthRev = s.ClassKeyAuthRev;
+            ps.ClassKeyChangeClearBoard = s.ClassKeyChangeClearBoard;
         }
 
         return ps;
@@ -800,6 +825,8 @@ public static class SchedulePackage
             B("BoardSyncVoiceReminder", ps.BoardSyncVoiceReminder);
             B("BoardSyncAutoApply", ps.BoardSyncAutoApply);
             B("BoardSyncTeacherPolling", ps.BoardSyncTeacherPolling);
+            B("VoiceBarEnabled", ps.VoiceBarEnabled);
+            B("VoiceMuteAllowsAll", ps.VoiceMuteAllowsAll);
             if (ps.SourceGroupIncluded)
             {
                 B("AutoUpdateEnabled", ps.AutoUpdateEnabled);
@@ -809,6 +836,15 @@ public static class SchedulePackage
                 B("UpdateIntervalMinutes", ps.UpdateIntervalMinutes);
                 B("UpdateStartupDelaySeconds", ps.UpdateStartupDelaySeconds);
                 B("BoardSyncRoot", ps.BoardSyncRoot);
+            }
+
+            if (ps.ClassKeyAuthIncluded)
+            {
+                B("ClassKeyAuthMode", ps.ClassKeyAuthMode);
+                B("ClassKeyAuthUntil", ps.ClassKeyAuthUntil);
+                B("ClassKeyAuthRoles", ps.ClassKeyAuthRoles);
+                B("ClassKeyAuthClasses", ps.ClassKeyAuthClasses);
+                B("ClassKeyChangeClearBoard", ps.ClassKeyChangeClearBoard);
             }
 
             var bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
@@ -848,6 +884,12 @@ public static class SchedulePackage
         if (ps.BoardSyncTeacherPolling.HasValue)
             st.BoardSyncTeacherPolling = ps.BoardSyncTeacherPolling.Value;
 
+        // r264 播报打断两项：同样是「null = 这次没带」，保留本机原值（老发布端兼容）
+        if (ps.VoiceBarEnabled.HasValue)
+            st.VoiceBarEnabled = ps.VoiceBarEnabled.Value;
+        if (ps.VoiceMuteAllowsAll.HasValue)
+            st.VoiceMuteAllowsAll = ps.VoiceMuteAllowsAll.Value;
+
         // ★ 更新来源 + 同步根目录只在显式声明包含时才写，否则一律保留本机原值。
         if (ps.SourceGroupIncluded)
         {
@@ -867,6 +909,19 @@ public static class SchedulePackage
         {
             st.NoticeTombstoneKeepDays = Math.Clamp(ps.NoticeTombstoneKeepDays, 0, 3650);
             st.NoticePurgeBefore = (ps.NoticePurgeBefore ?? "").Trim();
+        }
+
+        // r263 认班授权组：显式包含才写。★ 用掉记录一并清零 —— 新一次授权代表
+        //   "管理员刚刚又批了一次"，一次性形态必须重新可用，否则下发的新授权等于摆设。
+        if (ps.ClassKeyAuthIncluded)
+        {
+            st.ClassKeyAuthMode = ClassKeyService.NormalizeMode(ps.ClassKeyAuthMode);
+            st.ClassKeyAuthUntil = (ps.ClassKeyAuthUntil ?? "").Trim();
+            st.ClassKeyAuthRoles = (ps.ClassKeyAuthRoles ?? "").Trim();
+            st.ClassKeyAuthClasses = (ps.ClassKeyAuthClasses ?? "").Trim();
+            st.ClassKeyAuthRev = ps.ClassKeyAuthRev;
+            st.ClassKeyAuthUsedAt = "";
+            st.ClassKeyChangeClearBoard = ps.ClassKeyChangeClearBoard;
         }
 
         // r143 教学日历组：这里只写「开学日」（它在 settings.json 里）。
@@ -1353,6 +1408,21 @@ public class PackageSettings
     public bool BoardSyncAutoApply { get; set; }
 
     /// <summary>
+    /// 播报时是否在屏幕顶部显示「正在播报」小条（r264）。
+    /// <para>★ 可空的理由同 <see cref="BoardSyncTeacherPolling"/>：老发布端没有这个字段，
+    /// 反序列化后是 <c>null</c>，必须<b>保留本机原值</b> —— 否则老版本一次下发
+    /// 就会把全校教室机的播报条悄悄关掉，而现场只会觉得"新功能没生效"。</para>
+    /// </summary>
+    public bool? VoiceBarEnabled { get; set; }
+
+    /// <summary>
+    /// 是否允许本机按「静音到下课」（r264）。可空理由同上。
+    /// <para>默认允许：静音只影响本机出声，内容照样弹窗与上通知条，不丢信息。
+    /// 管理员不希望教室机自行静音时，随本通道关掉即可。</para>
+    /// </summary>
+    public bool? VoiceMuteAllowsAll { get; set; }
+
+    /// <summary>
     /// 教师机是否参与定时轮询。用可空 bool 是为了区分「明确下发 false」与「老包没这个字段」——
     /// 后者必须保留本机原值，否则老版本发布端一次下发就会把全校教师机轮询误关掉。
     /// </summary>
@@ -1391,4 +1461,29 @@ public class PackageSettings
 
     /// <summary>墓碑保留天数（从撤下时间算，0 = 永不自动删）。</summary>
     public int NoticeTombstoneKeepDays { get; set; } = 15;
+
+    // ── 本机认班授权（r263）：谁能改这台机器属于哪个班 ──────────────────
+    // ★ 为什么这组走「下发设置」而不是随包：授权是临时的（限时 / 一次性），
+    //   跟着课表包走会被"一次发布就改回去"，而且随包通道本来就故意不带本机身份类字段。
+
+    /// <summary>本组是否随本次下发（false = 完全不动教室机的授权状态）。</summary>
+    public bool ClassKeyAuthIncluded { get; set; }
+
+    /// <summary>授权形态：off / timed / once / open（含义见 <c>AppSettings.ClassKeyAuthMode</c>）。</summary>
+    public string ClassKeyAuthMode { get; set; } = "off";
+
+    /// <summary>限时授权的截止时刻（yyyy-MM-dd HH:mm）；空 = 未设期限（按未授权处理）。</summary>
+    public string ClassKeyAuthUntil { get; set; } = "";
+
+    /// <summary>授权允许的角色（逗号分隔：admin,teacher,student）。</summary>
+    public string ClassKeyAuthRoles { get; set; } = "";
+
+    /// <summary>授权允许改成哪些班（逗号分隔）；空 = 不限。</summary>
+    public string ClassKeyAuthClasses { get; set; } = "";
+
+    /// <summary>授权代次（下发时自增，界面显示"这是第几次授权"）。</summary>
+    public int ClassKeyAuthRev { get; set; }
+
+    /// <summary>改班时默认清空本机板报（教室机的默认勾选状态；本机改班窗里仍可临时改）。</summary>
+    public bool ClassKeyChangeClearBoard { get; set; } = true;
 }

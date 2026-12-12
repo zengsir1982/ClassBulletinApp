@@ -264,6 +264,20 @@ public static class UserSession
     /// </summary>
     public static bool CanPublishInfo => IsAdmin || _policy.PublishInfo;
 
+    /// <summary>
+    /// 能否改本机「订阅班级」（<b>角色能力</b>这一层，r263）。
+    /// <para>★ 这只是两道闸门里的第一道：最终能不能改，还要看发布端下发的本机授权
+    /// （限时 / 一次性 / 长期），合起来的判定在 <c>ClassKeyService.Evaluate</c>。
+    /// 这里只回答"这个身份有没有资格"，不回答"这台机器现在准不准"。</para>
+    /// </summary>
+    public static bool CanChangeClassKey => IsAdmin || _policy.ChangeClassKey;
+
+    /// <summary>不能改订阅班级时的统一提示（能力层）。</summary>
+    public static string DenyChangeClassKey =>
+        $"当前身份（{RoleDisplay}）不能修改本机所属班级。"
+        + "请让管理员在「用户管理 → 角色权限」里给这个角色开通，"
+        + "或由管理员在「下发设置 → 本机认班授权」里临时授权。";
+
     /// <summary>能否操作本机显示（开关便签、切显示日、全屏、锁定）—— 所有人，含游客。</summary>
     /// <remarks>
     /// ★ 恒为 <c>true</c> 且<b>不可配置</b>：教室机开机自动登录的是电教管理员，

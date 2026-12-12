@@ -177,7 +177,9 @@ public class FolderFeedSource : IFeedSource
             string dir = Path.Combine(_dir, FeedSourceFactory.StatusDir);
             if (!Directory.Exists(dir)) return (names, true);        // 源通的，只是还没人写过回执
 
-            foreach (var f in Directory.GetFiles(dir, "u-*.json"))
+            // r263：u-*（更新回执）与 c-*（认班变更回执）都列出来。
+            // 读侧各按前缀取自己那份，互不影响；这里只负责「有哪些文件」。
+            foreach (var f in Directory.GetFiles(dir, "*.json"))
             {
                 string n = Path.GetFileName(f);
                 if (FeedSourceFactory.ValidStatusName(n)) names.Add(n);
@@ -351,8 +353,9 @@ public class FtpFeedSource : IFeedSource
             {
                 // 有的服务器 NLST 返回带路径的全名，只留最后一段
                 string n = line.Trim().Split('/', '\\').Last();
-                if (n.StartsWith("u-", StringComparison.Ordinal) &&
-                    n.EndsWith(".json", StringComparison.Ordinal) &&
+                if (!n.EndsWith(".json", StringComparison.Ordinal)) continue;
+                // r263：u-*（更新回执）与 c-*（认班变更回执）共处 status/，这里全列出来
+                if ((n.StartsWith("u-", StringComparison.Ordinal) || n.StartsWith("c-", StringComparison.Ordinal)) &&
                     FeedSourceFactory.ValidStatusName(n) && !names.Contains(n))
                     names.Add(n);
             }

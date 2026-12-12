@@ -91,6 +91,38 @@ public partial class SettingsPushWindow : Window
         PnlNoticeCleanup.Opacity = on ? 1.0 : 0.55;
     }
 
+    /// <summary>r263：认班授权组的启用联动；只有「限时窗口」才显示时长输入。</summary>
+    void ChkClassKeyAuth_Changed(object sender, RoutedEventArgs e)
+    {
+        if (PnlClassKeyAuth == null) return;
+        bool on = ChkClassKeyAuth.IsChecked == true;
+        PnlClassKeyAuth.IsEnabled = on;
+        PnlClassKeyAuth.Opacity = on ? 1.0 : 0.55;
+        CmbAuthMode_Changed(null!, null!);
+    }
+
+    void CmbAuthMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (PnlAuthMinutes == null || CmbAuthMode == null) return;
+        string mode = (CmbAuthMode.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "off";
+        PnlAuthMinutes.Visibility = mode == "timed" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>--shot settingspushauth：勾上认班授权并滚到底，供版式截图。</summary>
+    internal void DiagShowAuthGroup()
+    {
+        try
+        {
+            ChkClassKeyAuth.IsChecked = true;
+            CmbAuthMode.SelectedIndex = 1;          // 限时窗口
+            ChkClassKeyAuth_Changed(null!, null!);
+            UpdateLayout();
+            Scroller.ScrollToEnd();
+            UpdateLayout();
+        }
+        catch { }
+    }
+
     /// <summary>--shot settingspushcleanup：勾上清理组并滚到底，否则截图只拍得到前几组。</summary>
     internal void DiagShowCleanupGroup()
     {
@@ -137,6 +169,9 @@ public partial class SettingsPushWindow : Window
         ChkSyncVoice.IsChecked = _s.BoardSyncVoiceReminder;
         ChkSyncAutoApply.IsChecked = _s.BoardSyncAutoApply;
         ChkSyncTeacherPolling.IsChecked = _s.BoardSyncTeacherPolling;
+        // r264 播报打断：默认取本机值作模板（本机默认两项都开）
+        ChkSyncVoiceBar.IsChecked = _s.VoiceBarEnabled;
+        ChkSyncVoiceMute.IsChecked = _s.VoiceMuteAllowsAll;
 
         ChkIncludeSource.IsChecked = false;
         ChkAutoUpdate.IsChecked = _s.AutoUpdateEnabled;
@@ -290,7 +325,10 @@ public partial class SettingsPushWindow : Window
             BoardSyncFullScreenReminder = ChkSyncFullScreen.IsChecked == true,
             BoardSyncVoiceReminder = ChkSyncVoice.IsChecked == true,
             BoardSyncAutoApply = ChkSyncAutoApply.IsChecked == true,
-            BoardSyncTeacherPolling = ChkSyncTeacherPolling.IsChecked == true
+            BoardSyncTeacherPolling = ChkSyncTeacherPolling.IsChecked == true,
+            // r264：两项都显式给值（不是 null）—— 下发窗是"要什么就说什么"的通道
+            VoiceBarEnabled = ChkSyncVoiceBar.IsChecked == true,
+            VoiceMuteAllowsAll = ChkSyncVoiceMute.IsChecked == true
         };
 
         if (ChkIncludeSource.IsChecked == true)
@@ -314,10 +352,44 @@ public partial class SettingsPushWindow : Window
             ps.NoticePurgeBefore = DtpPurgeBefore.SelectedDate is DateTime d ? d.ToString("yyyy-MM-dd") : "";
         }
 
+        // r263 认班授权组：勾了才带。限时形态在这里换算成「此刻 + N 分钟」的截止时刻 ——
+        // 教室机只认时刻、不认时长：断电重启 / 时钟被拨都不会把窗口又续上。
+        if (ChkClassKeyAuth.IsChecked == true)
+        {
+            string mode = ClassKeyService.NormalizeMode(
+                (CmbAuthMode.SelectedItem as ComboBoxItem)?.Tag?.ToString());
+            ps.ClassKeyAuthIncluded = true;
+            ps.ClassKeyAuthMode = mode;
+            if (mode == ClassKeyService.ModeTimed)
+            {
+                int mins = Math.Clamp(ParseInt(TxtAuthMinutes.Text, 60), 5, 24 * 60);
+                ps.ClassKeyAuthUntil = DateTime.Now.AddMinutes(mins).ToString("yyyy-MM-dd HH:mm");
+            }
+            else ps.ClassKeyAuthUntil = "";
+
+            var roles = new List<string>();
+            if (ChkAuthAdmin.IsChecked == true) roles.Add(UserRole.Admin);
+            if (ChkAuthTeacher.IsChecked == true) roles.Add(UserRole.Teacher);
+            if (ChkAuthStudent.IsChecked == true) roles.Add(UserRole.Student);
+            ps.ClassKeyAuthRoles = string.Join(",", roles);
+            ps.ClassKeyAuthClasses = TxtAuthClasses.Text.Trim();
+            ps.ClassKeyChangeClearBoard = ChkClearBoardOnChange.IsChecked == true;
+
+            // 代次只在本机留档：下发出去的是 ps（manifest），发布机自己不应用这一组，
+            // 但要让下次打开面板看到「已经发到第几次」，否则每次都从 1 开始、看着像没发。
+            int rev = Math.Max(1, _s.ClassKeyAuthRev + 1);
+            ps.ClassKeyAuthRev = rev;
+            if (saveCalendarRev)
+            {
+                var st = Store.LoadSettings();
+                st.ClassKeyAuthRev = rev;
+                Store.SaveSettings(st);
+            }
+        }
+
         // r143 教学日历：开学日 + 校历整组。代次按内容指纹算，内容没变就不涨 ——
         // 否则每次下发都把代次推高，教室机就得跟着重刷一遍校历。
-        if (ChkCalendar.IsChecked == true)
-        {
+        if (ChkCalendar.IsChecked == true)        {
             var st = Store.LoadSettings();               // 用最新那份算代次，算完写回，代次才连续
             SchedulePackage.IncludeCalendarGroup(ps, st, Store.LoadSchedule());
             if (saveCalendarRev) Store.SaveSettings(st);
@@ -359,6 +431,16 @@ public partial class SettingsPushWindow : Window
                 : $"通知清理：教室机上截止时间早于 {ps.NoticePurgeBefore} 的公告会被彻底删除"
                   + "（置顶的除外），不可恢复；保留期同步为 "
                   + (ps.NoticeTombstoneKeepDays <= 0 ? "永不自动删" : $"{ps.NoticeTombstoneKeepDays} 天") + "。");
+        if (ps.ClassKeyAuthIncluded && ClassKeyService.NormalizeMode(ps.ClassKeyAuthMode) != ClassKeyService.ModeOff)
+        {
+            string roles = string.IsNullOrWhiteSpace(ps.ClassKeyAuthRoles) ? "（一个都没有）" : ps.ClassKeyAuthRoles;
+            list.Add($"认班授权：{ClassKeyService.ModeDisplay(ps.ClassKeyAuthMode)}，"
+                     + $"允许「{roles}」改教室机的本机所属班级"
+                     + (string.IsNullOrWhiteSpace(ps.ClassKeyAuthUntil) ? "" : $"，{ps.ClassKeyAuthUntil} 到期")
+                     + (string.IsNullOrWhiteSpace(ps.ClassKeyAuthClasses) ? "" : $"，只能改成 {ps.ClassKeyAuthClasses}")
+                     + "。授权期间，凡是登录到那台机器且身份在名单里的人都能改，改完会按「"
+                     + (ps.ClassKeyChangeClearBoard ? "清空旧班板报（先备份）" : "保留旧班内容") + "」处理。");
+        }
         return list;
     }
 

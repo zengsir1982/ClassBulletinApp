@@ -4,8 +4,16 @@
         Title="提醒" SizeToContent="WidthAndHeight"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowActivated="False" ShowInTaskbar="False" Topmost="True"
-        ResizeMode="NoResize" IsHitTestVisible="False"
+        ResizeMode="NoResize"
         PreviewKeyDown="Window_PreviewKeyDown">
+    <!--
+        ★ r264：这里原来写 IsHitTestVisible="False"（整窗穿透，故意不挡老师操作）。
+        现在卡头右侧要放一颗「停止播报」小胶囊，整窗穿透会让它一起点不动。
+        改成「整窗可命中 + 局部白名单穿透」：由 FloatingHelper.SetClickThrough(this, true, chip)
+        在 WM_NCHITTEST 里答「小胶囊以外一律 HTTRANSPARENT」——
+        鼠标 / 触摸落在这张卡的任何其它地方，仍然原样穿到底下的窗口，手感与改造前一致。
+        ★ 只有运行期才知道小胶囊在哪儿，所以这一层不能靠 XAML 表达。
+    -->
     <Grid>
         <Border x:Name="Card" Background="{DynamicResource PrimaryBrush}" CornerRadius="16" Padding="20,14" Margin="10"
                 BorderBrush="#8FB4EE" BorderThickness="1" MouseLeftButtonDown="Card_MouseLeftButtonDown">
@@ -18,10 +26,19 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <StackPanel Grid.Row="0">
-                    <TextBlock x:Name="TxtTitle" FontSize="24" FontWeight="Bold" Foreground="White" TextWrapping="Wrap"/>
-                    <TextBlock x:Name="TxtDetail" FontSize="15" Foreground="#DCE8FB" Margin="0,6,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
+                <DockPanel Grid.Row="0" LastChildFill="True">
+                    <!-- ★ 停止播报小胶囊（r264）：卡头右侧。提醒常常一到就开始念，
+                         卡上若一处可点的都没有，人只能干等它念完（旧行为是 3 秒后卡自己消失、
+                         声音还在继续）。这里给唯一的可点物，其余区域仍穿透（见文件头的说明）。
+                         本体由代码 new（Controls/VoiceStopChip），这里只占一个坑。 -->
+                    <Grid x:Name="ChipHost" DockPanel.Dock="Right" VerticalAlignment="Top"
+                          Margin="10,0,0,0"/>
+
+                    <StackPanel>
+                        <TextBlock x:Name="TxtTitle" FontSize="24" FontWeight="Bold" Foreground="White" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="TxtDetail" FontSize="15" Foreground="#DCE8FB" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
 
                 <!-- 仅「调整位置与大小」时出现：提示 + 保存 / 取消 -->
                 <Border x:Name="EditBar" Grid.Row="1" Visibility="Collapsed" Margin="0,12,0,0"

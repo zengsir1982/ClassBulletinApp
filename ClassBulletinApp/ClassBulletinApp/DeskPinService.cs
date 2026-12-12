@@ -324,7 +324,19 @@ public sealed class DeskPinService : IDisposable
         OnIdleTick(this, EventArgs.Empty);
     }
 
-    public DeskPinService(Window w) => _w = w ?? throw new ArgumentNullException(nameof(w));
+    public DeskPinService(Window w)
+    {
+        _w = w ?? throw new ArgumentNullException(nameof(w));
+        Current = this;
+    }
+
+    /// <summary>
+    /// 当前实例（一条进程只有一个）。
+    /// <para>★ 给「与贴桌面形态冲突的浮层」用：顶部播报条在贴桌面沉底时不能悬浮
+    /// （那套界面的规矩是桌面上只留工作台），而它拿不到 <c>MainWindow._deskPin</c> 这个私有字段。
+    /// 走静态引用比加一圈事件更省事，也不引入窗口之间的生命周期耦合。</para>
+    /// </summary>
+    internal static DeskPinService? Current { get; private set; }
 
     /// <summary>
     /// 进入贴桌面。★ 必须等窗口句柄创建出来（OnSourceInitialized 之后）才能调用。
@@ -633,5 +645,6 @@ public sealed class DeskPinService : IDisposable
         if (_disposed) return;
         if (_active) Exit();
         _disposed = true;
+        if (ReferenceEquals(Current, this)) Current = null;
     }
 }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
@@ -70,6 +70,10 @@ public partial class MainWindow : Window
     private DutyWindow? _dutyWin;
     private NoticeWindow? _noticeWin;
     private bool _schOn, _notOn, _hwOn, _msOn, _cdOn, _dutyOn, _noticeOn;
+
+    /// <summary>状态栏右端的「停止播报」小胶囊（r264）。同时进贴桌面穿透白名单。</summary>
+    private Controls.VoiceStopChip? _voiceChip;
+
     private System.Windows.Forms.NotifyIcon? _tray;
 
     // r147：待办角标。_lastTodo 只用来判断「从 0 变正」才闪，不做永久闪。
@@ -125,6 +129,17 @@ public partial class MainWindow : Window
         ApplyShellChromeMode();
         FitToWorkArea();
 
+        // r264：状态栏右端那颗「停止播报」小胶囊（没有播报时自己收起，不占位）。
+        // ★ 它是「贴桌面沉底 + 通知条已关」那种形态下的最后一处入口：顶部播报条刻意不悬浮，
+        //   全屏裁决窗 / 提醒卡又都不在，只剩这里。没有播报时 Collapsed，白名单自动跳过。
+        try
+        {
+            // r265：状态栏用 30 高紧凑版——播报时不能把常驻底栏撑高一截；红色实心照样显眼。
+            _voiceChip = new Controls.VoiceStopChip(false, true) { VerticalAlignment = VerticalAlignment.Center };
+            VoiceChipHost.Children.Add(_voiceChip);
+        }
+        catch { }
+
         // 便签编辑窗的「显示 / 隐藏」按钮：主窗是唯一知道各便签窗口活没活着的人，
         // 把查询与切换挂到桥上，编辑窗不用各自去抓主窗实例。
         NoteVisibilityHub.Query = IsNoteVisible;
@@ -135,7 +150,7 @@ public partial class MainWindow : Window
         // ★ 四个都要在：浮动按钮 + 确认条底板 + 条上两个按钮。
         //   底板漏了的话，点确认条空白处会穿到桌面，看着像「确认条坏了」。
         _deskPin.Interactive = new FrameworkElement[]
-            { BtnDeskPinAction, DeskPinConfirm, BtnDeskPinConfirmUnlock, BtnDeskPinConfirmCancel };
+            { BtnDeskPinAction, DeskPinConfirm, BtnDeskPinConfirmUnlock, BtnDeskPinConfirmCancel, BtnEditLock, _voiceChip };
 
         // 触摸中继：贴桌面穿透态下，手指点白名单按钮由窗口消息层直接派发 Click。
         // ★ 为什么必须自己来：穿透窗口（WS_EX_TRANSPARENT + NOACTIVATE）上 WPF 的
@@ -159,6 +174,17 @@ public partial class MainWindow : Window
         BtnDeskPinAction.PreviewMouseLeftButtonDown += (_, _) => BeginHoldRing();
         BtnDeskPinAction.PreviewMouseLeftButtonUp += (_, _) => EndHoldRing();
         BtnDeskPinAction.MouseLeave += (_, _) => EndHoldRing();
+        // r258：这套东西（按钮 + 环 + 确认条 + 编辑态胶囊）共用一个可拖动的锚点。
+        // ★ 挂在 Preview 上且不吞事件：拖动靠移动量判定，单击/长按的主路径一切照旧。
+        BtnDeskPinAction.PreviewMouseLeftButtonDown += Dock_PreviewMouseDown;
+        BtnDeskPinAction.PreviewMouseMove += Dock_PreviewMouseMove;
+        BtnDeskPinAction.PreviewMouseLeftButtonUp += Dock_PreviewMouseUp;
+        BtnDeskPinAction.LostMouseCapture += Dock_LostCapture;
+        BtnEditLock.PreviewMouseLeftButtonDown += Dock_PreviewMouseDown;
+        BtnEditLock.PreviewMouseMove += Dock_PreviewMouseMove;
+        BtnEditLock.PreviewMouseLeftButtonUp += Dock_PreviewMouseUp;
+        BtnEditLock.LostMouseCapture += Dock_LostCapture;
+        ApplyDockLayout();
         _deskPin.StateChanged += (_, active) =>
         {
             if (active) ApplyWindowRegion(0);     // 贴桌面时收掉圆角，别看成一张浮窗
@@ -170,20 +196,29 @@ public partial class MainWindow : Window
         // ★ 角标平时 Opacity=0，必须同步关掉命中测试，否则透明按钮仍会挡住下面内容。
         BtnEditLock.Click += (_, _) =>
         {
+            // r258：拖完松手会补一次 Click —— 那一下是「没拖到位」，不是「我要锁定」
+            if (Environment.TickCount64 - _dockDragEndTick < DockClickSwallowMs) return;   // r258：拖动松手补的那次 Click
             if (!_locked) ToggleLock();
             _deskPin?.LeaveEdit();
+            // r260：LeaveEdit() 已经在编辑态时会同步抛 EditStateChanged(false)，那里会收；
+            // 但它「本来就不在编辑态」时什么都不做（空闲自动沉回后再点一次胶囊），
+            // 这里必须自己再收一次 —— 幂等，重复调用无害。
+            HideEditBadge();
             TxtStatus.Text = "已锁定并沉回桌面展示";
+        };
+        // 窗口尺寸变了要重算锚点：坞记的是「离右/下边缘多少」，换分辨率后可能把按钮推到窗外
+        SizeChanged += (_, _) =>
+        {
+            if (_deskPin?.IsActive == true || _dockOverrideRight != null) ApplyDockLayout();
         };
 
         _deskPin.EditIdleWarning += (_, seconds) =>
         {
-            var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
-            if (title == null) return;
             bool willRelock = seconds > 0 && !_locked && !_relockSuppressedForThisEdit
                 && (_diagRelockOnIdle ?? ShouldRelockOnIdle(BoardSyncService.IsClassroomMachine, Store.LoadSettings()));
-            title.Text = seconds > 0
-                ? (willRelock ? "即将沉回并自动锁定 · 5 秒" : "即将沉回 · 5 秒")
-                : "编辑中 · 30 秒无操作自动沉回";
+            SetEditHint(seconds > 0
+                ? (willRelock ? "编辑中：即将沉回并自动锁定 · 5 秒" : "编辑中：即将沉回 · 5 秒")
+                : EditHintDefault);
         };
         _deskPin.EditStateChanged += (_, editing) =>
         {
@@ -191,16 +226,16 @@ public partial class MainWindow : Window
             {
                 // 新一次编辑：显式解锁标记清零，5 秒预告也从头算
                 _relockSuppressedForThisEdit = false;
-                var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
-                if (title != null) title.Text = "编辑中 · 30 秒无操作自动沉回";
                 if (_locked)
                 {
                     _lockSuspendedByEdit = true;
                     LockOverlay.Visibility = Visibility.Collapsed;
                     Cursor = System.Windows.Input.Cursors.Arrow;
                 }
-                EditBadge.Opacity = 1;
-                EditBadge.IsHitTestVisible = true;
+                // r259：提示写在状态栏（原来那块右上角角标会挡住按钮和卡片标题）。
+                //   ★ 真正的显示放到 RefreshDeskPinChrome() 之后 —— 还原外壳会用 _chromeHides
+                //     把 TxtEditHint 打回收窄前的 Collapsed，先设了也会被覆盖。
+                ShowEditLockButton(show: true);
             }
             else
             {
@@ -217,10 +252,17 @@ public partial class MainWindow : Window
                     ToggleLock();   // 内部会刷新 LockOverlay 与右下角白名单按钮
                     TxtStatus.Text = "编辑空闲已沉回桌面，并自动锁定";
                 }
-                HideEditBadge();
+                // ★ 收起放在下面 RefreshDeskPinChrome() 之后：先收的话 ApplyCompactChrome 会把
+                //   TxtEditHint 的 Collapsed 记成「原始状态」，退出贴桌面时又按 Collapsed 还原，
+                //   看着像提示自己坏了。更关键的是「胶囊」当初只在这里没被收 —— 见 HideEditBadge。
             }
             // r250：编辑态必须把完整外壳还回来 —— 老师浮起来就是为了切页、改设置、改通知
             RefreshDeskPinChrome();
+            if (editing) SetEditHint(EditHintDefault);
+            // r260：编辑态结束 = 编辑态那一套（状态栏提示 / 「锁定并沉回」胶囊 / 长按环）一次收干净。
+            //   此前只在 StopDeskPin 里收，于是「点胶囊沉回」这条路把胶囊一路留在屏上，
+            //   和刚露出来的挂锁（+ 它的环）叠在同一个角。
+            else HideEditBadge();
         };
         // 编辑态里的任何操作都把「30 秒自动沉回」重新计时
         PreviewMouseDown += (_, _) => _deskPin?.NoteEditActivity();
@@ -942,16 +984,37 @@ public partial class MainWindow : Window
     private bool? _diagRelockOnIdle;
     internal void DiagSetRelockOnIdle(bool? v) => _diagRelockOnIdle = v;
     internal bool DiagRelockSuppressed => _relockSuppressedForThisEdit;
-    /// <summary>截图用：不进贴桌面，直接摆出编辑态角标（含「锁定并沉回」按钮）。</summary>
+    /// <summary>截图用：不进贴桌面，直接摆出编辑态（状态栏提示 + 右下角「锁定并沉回」）。</summary>
     internal void DiagShowEditBadge()
     {
-        EditBadge.Opacity = 1;
-        EditBadge.IsHitTestVisible = true;
-        var title = FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
-        if (title != null) title.Text = "编辑中 · 30 秒无操作自动沉回";
+        SetEditHint(EditHintDefault);
+        ShowEditLockButton(show: true);
     }
-    /// <summary>r256：编辑态角标（含「锁定并沉回」）是否还露在屏幕上。</summary>
-    internal bool DiagEditBadgeVisible => EditBadge.Opacity > 0 && EditBadge.IsHitTestVisible;
+    /// <summary>r256：编辑态提示（状态栏那行）或右下角「锁定并沉回」是否还露在屏幕上。</summary>
+    internal bool DiagEditBadgeVisible
+        => TxtEditHint?.Visibility == Visibility.Visible || BtnEditLock?.Visibility == Visibility.Visible;
+    /// <summary>r259：右上角那块会挡内容/挡按钮的角标必须已经不存在。</summary>
+    internal bool DiagEditBadgeRemoved => FindName("EditBadge") == null;
+    /// <summary>r259：编辑态提示是否落在状态栏里（而不是浮在内容上的角标）。</summary>
+    internal bool DiagEditHintInStatusBar
+        => TxtEditHint != null && StatusBarHost != null && StatusBarHost.IsAncestorOf(TxtEditHint);
+    /// <summary>r258：「锁定并沉回」按钮是否在右下角（浮起编辑时它才是那枚动作按钮）。</summary>
+    internal bool DiagEditLockInBottomRight
+        => BtnEditLock != null
+           && BtnEditLock.HorizontalAlignment == System.Windows.HorizontalAlignment.Right
+           && BtnEditLock.VerticalAlignment == System.Windows.VerticalAlignment.Bottom;
+    /// <summary>r259：点在胶囊上时，命中链上第一个是不是它（验证「看得见但点不到」）。</summary>
+    internal string DiagHitTestEditLock()
+    {
+        if (BtnEditLock == null || BtnEditLock.Visibility != Visibility.Visible) return "not-visible";
+        if (BtnEditLock.ActualWidth <= 0 || BtnEditLock.ActualHeight <= 0) return "zero-size";
+        var p = BtnEditLock.TransformToVisual(this)
+                            .Transform(new System.Windows.Point(BtnEditLock.ActualWidth / 2, BtnEditLock.ActualHeight / 2));
+        var hit = InputHitTest(p) as System.Windows.DependencyObject;
+        if (hit == null) return "null";
+        if (ReferenceEquals(hit, BtnEditLock) || BtnEditLock.IsAncestorOf(hit)) return "ok";
+        return hit.GetType().Name;
+    }
     internal void DiagToggleLock() => ToggleLock();
     internal void DiagRefreshChrome() => RefreshDeskPinChrome();
 
@@ -985,6 +1048,50 @@ public partial class MainWindow : Window
         UpdateDeskPinActionButton();
         WorkbenchRoot?.SetRelaxBases(true);
     }
+    /// <summary>班级锁定改造后，强制按当前设置刷新顶栏 / 权限口径（诊断用，不写盘）。</summary>
+    internal void DiagRefreshClassLock()
+    {
+        UpdateModeIndicator();
+        ApplyBoardPermissions();
+    }
+
+    /// <summary>
+    /// 验教室机「顶栏干净 + 状态栏可见 + 订阅 / 显示 / 数据归属都认锁定班级」。
+    /// </summary>
+    internal string DiagClassLockProbe()
+    {
+        var s = Store.LoadSettings();
+        string locked = BoardSyncService.LockedClassKey(s);
+        string other = "__诊断别班__";
+        var subs = BoardSyncService.SubscribedClasses();
+
+        bool topClean = LblClass?.Visibility == Visibility.Collapsed
+                        && CbClass?.Visibility == Visibility.Collapsed
+                        && TxtCurrentMode?.Visibility == Visibility.Collapsed
+                        // r258：教师下拉也收起了 —— 查老师课表走周课表页的「临时看」
+                        && LblTeacher?.Visibility == Visibility.Collapsed
+                        && CbTeacher?.Visibility == Visibility.Collapsed;
+        bool statusOk = TxtClassBinding?.Visibility == Visibility.Visible
+                        && (TxtClassBinding.Text ?? "").Contains(locked)
+                        && (TxtClassBinding.Text ?? "").Contains("本机锁定");
+        bool displayOk = string.Equals(CurrentDisplayClass(), locked, StringComparison.Ordinal);
+        bool subscribeOk = subs.Length == 1 && string.Equals(subs[0], locked, StringComparison.Ordinal);
+        bool orderOk = BoardSyncService.OrderMatchesThisMachine(locked)
+                       && !BoardSyncService.OrderMatchesThisMachine(other);
+        bool boardOk = BoardSyncService.CanEditLocalBoard(locked)
+                       && !BoardSyncService.CanEditLocalBoard(other);
+        bool classOk = BoardSyncService.CanEditLocalClass(locked)
+                       && !BoardSyncService.CanEditLocalClass(other);
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"locked={locked} selected={s.SelectedClass} topClean={topClean} status={TxtClassBinding?.Text}");
+        sb.AppendLine($"display={CurrentDisplayClass()} subs=[{string.Join(",", subs)}] orderGate={orderOk}");
+        sb.AppendLine($"localBoardGate={boardOk} localClassGate={classOk}");
+        sb.AppendLine("RESULT=" + (topClean && statusOk && displayOk && subscribeOk && orderOk && boardOk && classOk
+            ? "OK" : "FAIL"));
+        return sb.ToString();
+    }
+
     /// <summary>r255：一级导航的分组号（0 工作台 / 1 课程表 / 2 内容 / 3 消息 / 4 外观 / 5 设置）。</summary>
     internal static int DiagNavGroupOf(int tabIndex) => GroupOfTab(tabIndex);
 
@@ -1355,6 +1462,80 @@ public partial class MainWindow : Window
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(IntPtr hObject);
 
+    // r259：诊断专用 —— 用真鼠标消息点一下某个元素。RaiseEvent(Click) 绕过命中测试与
+    // ButtonBase 的按下/松手判定，测不出「看得见但点不到」这类 bug（r258 就是这么漏掉的）。
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void AllowSetForegroundWindow(uint dwProcessId);
+
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+
+    /// <summary>诊断用：真鼠标落点实际命中的是谁（排查「点了没反应」是坐标错还是被别的元素挡住）。</summary>
+    internal static string DiagLastRealClickHit = "";
+
+    /// <summary>诊断用：把光标移到元素中心并真按一下左键（会短暂动到真实光标）。</summary>
+    internal static bool DiagRealClick(FrameworkElement? el)
+    {
+        try
+        {
+            if (el == null || !el.IsVisible) return false;
+            var w = Window.GetWindow(el);
+            if (w == null || el.ActualWidth <= 0 || el.ActualHeight <= 0) return false;
+            // ★ 真鼠标消息按屏幕坐标投递，若此刻别的窗口抢着前台，点击会落到那扇窗上，
+            //   表现为「元素看得见、Click 没发出来」的假红。先把目标窗提到前台。
+            try
+            {
+                var hw = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                if (hw != IntPtr.Zero)
+                {
+                    AllowSetForegroundWindow(uint.MaxValue);
+                    BringWindowToTop(hw);
+                    SetForegroundWindow(hw);
+                }
+                w.Activate();
+                System.Threading.Thread.Sleep(80);
+            }
+            catch { }
+            var p = el.TransformToVisual(w)
+                      .Transform(new System.Windows.Point(el.ActualWidth / 2, el.ActualHeight / 2));
+            var sp = w.PointToScreen(p);
+            try
+            {
+                var hit = w.InputHitTest(p) as DependencyObject;
+                string who = "null";
+                while (hit != null)
+                {
+                    string n = (hit as FrameworkElement)?.Name ?? "";
+                    if (n.Length > 0) { who = n; break; }
+                    who = hit.GetType().Name;
+                    hit = VisualTreeHelper.GetParent(hit);
+                }
+                DiagLastRealClickHit = who + " @ " + sp.X.ToString("0") + "," + sp.Y.ToString("0")
+                    + " (target " + el.Name + ")";
+            }
+            catch { DiagLastRealClickHit = "<hit-test 失败>"; }
+            SetCursorPos((int)Math.Round(sp.X), (int)Math.Round(sp.Y));
+            System.Threading.Thread.Sleep(150);      // 让 WPF 先把鼠标位置/悬停态吃完
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            System.Threading.Thread.Sleep(60);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            return true;
+        }
+        catch { return false; }
+    }
+
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const int WM_WINDOWPOSCHANGING = 0x0046;
@@ -1367,6 +1548,10 @@ public partial class MainWindow : Window
         {
             var src = PresentationSource.FromVisual(this) as HwndSource;
             src?.AddHook(MaximizeBoundsHook);
+            // r264：播报打断的全局热键挂在主窗自己的句柄上（消息钩子收 WM_HOTKEY）。
+            // ★ 不挂 DeskPinService 那套：它跟随贴桌面态反复注册 / 注销，会与这里互相覆盖。
+            src?.AddHook(VoiceHotkeyMessageHook);
+            if (src != null) VoiceHotkey.Attach(src.Handle);
         }
         catch { /* 拿不到句柄就退回系统默认边界，最坏是最大化时差几个像素 */ }
 
@@ -1399,11 +1584,44 @@ public partial class MainWindow : Window
         return true;
     }
 
-    /// <summary>收起编辑态角标（含「锁定并沉回」按钮）。必须连命中测试一起关，否则透明按钮还会挡点击。</summary>
+    /// <summary>编辑态提示（r259 起写在状态栏，不再有右上角角标）。</summary>
+    private const string EditHintDefault = "编辑中：30 秒无操作自动沉回 · Esc 沉回 · 右下角「锁定并沉回」";
+
+    /// <summary>写 / 改编辑态提示；<c>null</c> 或空串表示收起。</summary>
+    private void SetEditHint(string? text)
+    {
+        if (TxtEditHint == null) return;
+        if (string.IsNullOrEmpty(text)) { TxtEditHint.Visibility = Visibility.Collapsed; return; }
+        TxtEditHint.Text = text;
+        TxtEditHint.Visibility = Visibility.Visible;
+    }
+
+    private void HideEditHint() => SetEditHint(null);
+
+    /// <summary>
+    /// 收起编辑态那一套：状态栏提示 + 右下角「锁定并沉回」胶囊 + 还在转/没退干净的长按环。
+    /// <para>★ 三样必须一起收：它们和展示态的挂锁/铅笔共用同一个锚点，只要漏掉一样，
+    /// 那个角上就会同时叠着「锁定并沉回」和挂锁（用户实测就是这么看到的）。</para>
+    /// </summary>
     private void HideEditBadge()
     {
-        EditBadge.Opacity = 0;
-        EditBadge.IsHitTestVisible = false;
+        HideEditHint();
+        ShowEditLockButton(show: false);
+        // 环是「按住」的视觉反馈，不是状态灯：编辑态一结束它就不该还挂在屏上
+        if (DeskPinHoldRingHost != null && DeskPinHoldRingHost.Visibility == Visibility.Visible)
+            HideHoldRing();
+    }
+
+    /// <summary>
+    /// r258：「锁定并沉回」按钮只在编辑态出现，位置是贴桌面右下角那枚浮动按钮的原位。
+    /// <para>★ 两个按钮同一个角：编辑态出它，展示态（收窄）出挂锁/铅笔，互斥，
+    /// 所以不用做左右避让，也不会互相盖住。</para>
+    /// </summary>
+    private void ShowEditLockButton(bool show)
+    {
+        if (BtnEditLock == null) return;
+        BtnEditLock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) ApplyDockLayout();   // 和铅笔/挂锁/解锁环共用锚点
     }
 
     /// <summary>r249：退出贴桌面。save=false 用于设置窗已经写过 DeskPinEnabled 的情况。</summary>
@@ -1512,6 +1730,10 @@ public partial class MainWindow : Window
             HideForCompact(BtnMySchedule);
             HideForCompact(BtnShowClassCombo);
             HideForCompact(TxtCurrentMode);
+            // 状态栏右侧的本班提示在贴桌面收窄态一并藏起，避免和状态文字 / 浮动按钮挤在一起。
+            HideForCompact(TxtClassBinding);
+            // r259：编辑态提示同样只在完整外壳下有意义（收窄态本来就不在编辑）
+            HideForCompact(TxtEditHint);
             HideForCompact(LblSemester);
             HideForCompact(DpSemester);
             HideForCompact(ChkAutoStartTitle);
@@ -1585,6 +1807,183 @@ public partial class MainWindow : Window
         }
     }
 
+    // ---------- r258：贴桌面「操作坞」——右下角那一整套东西整体可拖动 ----------
+
+    /// <summary>默认锚点：离右/下各 12（留出系统边缘手势区，又是触屏够得到的角）。</summary>
+    private const double DockDefaultOffset = 12;
+
+    /// <summary>拖动时至少留 8：和既有判据「离屏幕边缘 ≥ 8」同一个口径，拖不出屏幕外。</summary>
+    private const double DockMinOffset = 8;
+
+    private bool _dockDragging;
+    private bool _dockDragMoved;
+    /// <summary>拖完松手的时刻：系统还会补一次 Click，必须吞掉。
+    /// <para>★ 用时刻而不是布尔标记：拖到窗口外松手时 Click 可能根本不来，
+    /// 布尔标记就会一直挂着，把下一次真正的点击也吃掉（用户表现为「要点两下」）。</para></summary>
+    private long _dockDragEndTick = -100000;
+    private const int DockClickSwallowMs = 400;
+
+    /// <summary>拖动死区（DIP）。触摸屏上手指的抖动实测常在 6px 以上，取 12 才分得清「点」和「拖」。</summary>
+    private const double DockDragSlop = 12;
+    private System.Windows.Point _dockDragStart;
+    private double _dockGrabRight, _dockGrabBottom;
+    private double? _dockOverrideRight, _dockOverrideBottom;
+
+    private static bool DockOffsetValid(double? v) => v is double d && double.IsFinite(d) && d >= 0;
+
+    /// <summary>
+    /// 当前锚点（离窗口右 / 下边缘的 DIP）。
+    /// <para>★ 拖动中是 <c>_dockOverride*</c>，平时是设置里存的值，都没存过就是默认 12。</para>
+    /// </summary>
+    private (double R, double B) DockAnchor()
+    {
+        var s = Store.LoadSettings();
+        double r = _dockOverrideRight
+                   ?? (DockOffsetValid(s.DeskPinDockRight) ? s.DeskPinDockRight!.Value : DockDefaultOffset);
+        double b = _dockOverrideBottom
+                   ?? (DockOffsetValid(s.DeskPinDockBottom) ? s.DeskPinDockBottom!.Value : DockDefaultOffset);
+        return (r, b);
+    }
+
+    private static double ClampDock(double v, double extent)
+    {
+        double max = extent > 160 ? extent - 80 : DockMinOffset;
+        if (max < DockMinOffset) max = DockMinOffset;
+        return Math.Max(DockMinOffset, Math.Min(v, max));
+    }
+
+    /// <summary>
+    /// 把「操作坞」的四个成员摆到同一锚点：
+    /// 铅笔/挂锁按钮、套在它外面的长按进度环、按钮上方的解锁确认条、编辑态的「锁定并沉回」胶囊。
+    /// <para>★ 为什么必须一起动：用户拖动的是「这里有个按钮」这件事，环和确认条是它的附件；
+    /// 只挪按钮会留下一个孤零零转圈的空环，看着像坏了。</para>
+    /// </summary>
+    private void ApplyDockLayout()
+    {
+        // ★ 优先用显式 Width/Height：FitToWorkArea 在构造里按屏幕工作区收小窗口后，
+        //   还没 Show 过的窗口 ActualWidth 仍是 XAML 旧值；拿旧值夹锚点会把坞摆到屏幕外。
+        double w = double.IsFinite(Width) && Width > 0 ? Width : (ActualWidth > 0 ? ActualWidth : 1180);
+        double h = double.IsFinite(Height) && Height > 0 ? Height : (ActualHeight > 0 ? ActualHeight : 900);
+        var (r0, b0) = DockAnchor();
+        double r = ClampDock(r0, w), b = ClampDock(b0, h);
+
+        if (BtnDeskPinAction != null) BtnDeskPinAction.Margin = new Thickness(0, 0, r, b);
+        // 环比按钮大 18（66 vs 48）：各退 9 才同心
+        if (DeskPinHoldRingHost != null)
+            DeskPinHoldRingHost.Margin = new Thickness(0, 0, Math.Max(0, r - 9), Math.Max(0, b - 9));
+        // 确认条挂在按钮正上方，留 8 的间隙
+        if (DeskPinConfirm != null) DeskPinConfirm.Margin = new Thickness(0, 0, r, b + 56);
+        // 编辑态胶囊在同一个角，但抬高 34 让开底栏那行「本班信息：X（本机锁定）」
+        if (BtnEditLock != null) BtnEditLock.Margin = new Thickness(0, 0, r, b + 34);
+    }
+
+    private void MoveDock(double right, double bottom)
+    {
+        double w = double.IsFinite(Width) && Width > 0 ? Width : (ActualWidth > 0 ? ActualWidth : 1180);
+        double h = double.IsFinite(Height) && Height > 0 ? Height : (ActualHeight > 0 ? ActualHeight : 900);
+        _dockOverrideRight = ClampDock(right, w);
+        _dockOverrideBottom = ClampDock(bottom, h);
+        ApplyDockLayout();
+    }
+
+    /// <summary>松手才落盘：拖动过程中每帧写 settings.json 会把盘写穿。</summary>
+    private void PersistDockAnchor()
+    {
+        var (r, b) = DockAnchor();
+        double w = ActualWidth > 0 ? ActualWidth : 1180;
+        double h = ActualHeight > 0 ? ActualHeight : 900;
+        r = ClampDock(r, w); b = ClampDock(b, h);
+        _dockOverrideRight = r;
+        _dockOverrideBottom = b;
+        ApplyDockLayout();
+
+        var s = Store.LoadSettings();
+        bool same = Math.Abs((s.DeskPinDockRight ?? DockDefaultOffset) - r) < 0.5
+                    && Math.Abs((s.DeskPinDockBottom ?? DockDefaultOffset) - b) < 0.5;
+        if (same) return;
+        s.DeskPinDockRight = r;
+        s.DeskPinDockBottom = b;
+        Store.SaveSettings(s);
+    }
+
+    /// <summary>
+    /// 按下：只记起点，<b>完全不碰鼠标捕获</b>。
+    /// <para>★ 为什么一点都不碰：按钮类（<c>ButtonBase</c>）自己会在按下时捕获鼠标，
+    /// 我们再 <c>CaptureMouse()/ReleaseMouseCapture()</c> 插一手，就会改写它判定「这次算不算点击」
+    /// 的依据 —— 表现就是「看得见、点下去没反应」，而且 <c>RaiseEvent(Click)</c> 式的诊断查不出来。</para>
+    /// <para>★ 不捕获也能拖：按下后鼠标本来就被按钮捕获着，移动事件照样会送到这里。</para>
+    /// </summary>
+    private void Dock_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (_deskPin?.IsActive != true) return;          // 只有贴桌面态的坞才拖得动
+        if (sender is not FrameworkElement) return;
+        var (r, b) = DockAnchor();
+        _dockDragging = true;
+        _dockDragMoved = false;
+        _dockDragStart = e.GetPosition(this);
+        _dockGrabRight = r;
+        _dockGrabBottom = b;
+    }
+
+    private void Dock_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_dockDragging) return;
+        // 松手事件在窗口外丢了（换焦点 / 拖到别的屏）：别把跟踪状态挂在那儿
+        if (e.LeftButton != MouseButtonState.Pressed) { _dockDragging = false; return; }
+        var cur = e.GetPosition(this);
+        double dx = cur.X - _dockDragStart.X;
+        double dy = cur.Y - _dockDragStart.Y;
+        // 死区 12：手指按住时的抖动（实测 6px 以内很常见）不能算拖，
+        // 否则「点一下」会被当成拖动，Click 被吞掉 —— 用户看到的就是「点了没反应」。
+        if (!_dockDragMoved && Math.Abs(dx) + Math.Abs(dy) < DockDragSlop) return;
+        if (!_dockDragMoved)
+        {
+            _dockDragMoved = true;
+            EndHoldRing();          // 一旦开始拖，这次按下就不是「长按解锁」
+            HideDeskPinConfirm();
+        }
+        MoveDock(_dockGrabRight - dx, _dockGrabBottom - dy);
+    }
+
+    private void Dock_PreviewMouseUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!_dockDragging) return;
+        bool moved = _dockDragMoved;
+        if (!moved)
+        {
+            // ★ 没拖动：只把跟踪状态收掉。捕获（按钮自己那把）和 Click 一律不碰。
+            _dockDragging = false;
+            return;
+        }
+        EndDockDrag(sender as FrameworkElement, persist: true);
+        _dockDragEndTick = Environment.TickCount64;
+    }
+
+    private void EndDockDrag(FrameworkElement? fe, bool persist)
+    {
+        _dockDragging = false;
+        _dockDragMoved = false;
+        if (persist) PersistDockAnchor();
+        else ApplyDockLayout();
+    }
+
+    private void Dock_LostCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        // 拖到窗口外松手 / 被别的窗抢走捕获：按「已经停在这里」收尾，别留个半吊子状态
+        if (_dockDragging) EndDockDrag(sender as FrameworkElement, persist: true);
+    }
+
+    /// <summary>诊断用：当前锚点（离右/下边缘）。</summary>
+    internal (double R, double B) DiagDockAnchor => DockAnchor();
+    /// <summary>诊断用：不写盘地挪一次坞（验证环 / 确认条 / 胶囊是否跟着走）。</summary>
+    internal void DiagMoveDock(double right, double bottom) => MoveDock(right, bottom);
+    /// <summary>诊断用：恢复默认 12/12（不写盘）。</summary>
+    internal void DiagResetDock()
+    {
+        _dockOverrideRight = _dockOverrideBottom = null;
+        ApplyDockLayout();
+    }
+
     // ---------- r250c：贴桌面态右下角那枚浮动按钮 ----------
 
     private DispatcherTimer? _confirmTimer;
@@ -1603,6 +2002,7 @@ public partial class MainWindow : Window
     private void UpdateDeskPinActionButton()
     {
         if (BtnDeskPinAction == null) return;
+        ApplyDockLayout();      // r258：锚点可能在设置页 / 上次拖动里变过
         bool show = _chromeCollapsed;
         BtnDeskPinAction.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
 
@@ -1616,9 +2016,9 @@ public partial class MainWindow : Window
                 : (System.Windows.Media.Brush)FindResource("PrimaryBrush");
         }
         BtnDeskPinAction.ToolTip = !locked
-            ? "进入编辑（同 Ctrl+Alt+E）"
-            : HoldMode ? "已锁定：按住约 1 秒解锁（进度环转满）"
-                       : "已锁定：点这里可解锁并进入编辑";
+            ? "进入编辑（同 Ctrl+Alt+E）· 按住可拖到别处"
+            : HoldMode ? "已锁定：按住约 1 秒解锁（进度环转满）· 按住可拖到别处"
+                       : "已锁定：点这里可解锁并进入编辑 · 按住可拖到别处";
 
         // 确认条只在「收窄 + 锁定」时有意义；其它状态一律收起
         if (!show || !locked) HideDeskPinConfirm();
@@ -1644,6 +2044,7 @@ public partial class MainWindow : Window
     private void BtnDeskPinAction_Click(object sender, RoutedEventArgs e)
     {
         if (_deskPin?.IsActive != true) return;
+        if (Environment.TickCount64 - _dockDragEndTick < DockClickSwallowMs) return;   // r258：拖动松手补的那次 Click
         if (_holdJustCompleted) { _holdJustCompleted = false; return; }
         if (!_locked)
         {
@@ -1917,6 +2318,51 @@ public partial class MainWindow : Window
         return IntPtr.Zero;
     }
     /// <summary>
+    /// r264：播报打断热键的消息入口（<c>WM_HOTKEY</c>）。
+    /// <para>★ 全局热键只在「有播报在念 / 处于静音」时才注册（见 <see cref="SyncVoiceHotkeys"/>），
+    /// 因为 <c>RegisterHotKey</c> 是全系统抢占，常驻会把别的软件的 Ctrl+M 一起吃掉。</para>
+    /// </summary>
+    private IntPtr VoiceHotkeyMessageHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != VoiceHotkey.WM_HOTKEY) return IntPtr.Zero;
+        if (!VoiceHotkey.Handle(wParam)) return IntPtr.Zero;
+
+        handled = true;
+        try
+        {
+            TxtStatus.Text = VoiceSpeaker.IsMuted
+                ? "已静音：" + VoiceMute.Describe(VoiceSpeaker.MuteUntil) + "（内容仍会弹窗提示）"
+                : "已停止语音播报";
+        }
+        catch { }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>已经提示过「热键被占用」（只在第一次提示，别每句播报都刷一遍状态栏）。</summary>
+    private bool _voiceHotkeyWarned;
+
+    /// <summary>
+    /// 按会话状态开 / 关全局热键：有播报或有静音才注册，念完立刻还键。
+    /// <para>★ 注册失败必须说出来：否则老师按 Ctrl+M 没反应，会以为程序卡死了。
+    /// 挂不上时窗口级 <c>KeyDown</c> 仍然是兜底（主窗有焦点时有效），托盘菜单永远可用。</para>
+    /// </summary>
+    private void SyncVoiceHotkeys()
+    {
+        try
+        {
+            bool want = VoiceSpeaker.Current != null || VoiceSpeaker.IsMuted;
+            VoiceHotkey.Sync(want);
+            if (want && (!VoiceHotkey.StopOk || !VoiceHotkey.MuteOk) && !_voiceHotkeyWarned)
+            {
+                _voiceHotkeyWarned = true;
+                string who = !VoiceHotkey.StopOk ? "Ctrl+M" : "Ctrl+Shift+M";
+                TxtStatus.Text = $"⚠ 全局热键 {who} 被别的软件占用，播报时请用托盘「停止播报」或屏幕上的停止按钮";
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>
     /// 手指输入要不要由 <see cref="DeskPinTouchRelay"/> 接管：贴桌面 + 非编辑态 + 窗口确实挂着穿透钩子。
     /// <para>★ 最后一条用钩子实际状态判（<see cref="FloatingHelper.IsClickThrough"/>），不读设置缓存：
     /// 设置里临时改了穿透、还没重进贴桌面时，缓存位是旧的，接管/不接管都会错。</para>
@@ -1975,7 +2421,8 @@ public partial class MainWindow : Window
             bool ownApplied = ApplyOwnClassDefault();
 
             // F5：用户名为班级名时，默认显示该班课表（在已导入班级中匹配）
-            if (!ownApplied && !string.IsNullOrEmpty(settings.Username) && ClassNames.Contains(settings.Username))
+            if (!BoardSyncService.IsClassroomMachine && !ownApplied
+                && !string.IsNullOrEmpty(settings.Username) && ClassNames.Contains(settings.Username))
             {
                 settings.SelectedClass = settings.Username;
                 settings.ScheduleKind = "Class";
@@ -2070,6 +2517,20 @@ public partial class MainWindow : Window
         // 课表内容变化监视（手动调课 / 导入临时表 / 更新课表后主动提示）
         try { ScheduleChangeWatcher.Start(); }
         catch (Exception ex) { TxtStatus.Text += " [变化提醒启动失败：" + ex.Message + "]"; }
+
+        // r264 全局播报条：播报会话还在，屏幕上就总有一处能按停（托盘 / 热键之外的就地入口）
+        try { VoiceBar.Attach(); }
+        catch (Exception ex) { TxtStatus.Text += " [播报条启动失败：" + ex.Message + "]"; }
+
+        // r264：Ctrl+M / Ctrl+Shift+M 只在有播报（或静音中）时注册为全局热键 ——
+        // 常驻注册会把别的软件的 Ctrl+M 一起吃掉。
+        try
+        {
+            AppEvents.VoiceStateChanged -= SyncVoiceHotkeys;
+            AppEvents.VoiceStateChanged += SyncVoiceHotkeys;
+            SyncVoiceHotkeys();
+        }
+        catch (Exception ex) { TxtStatus.Text += " [播报热键启动失败：" + ex.Message + "]"; }
 
         // 桌面背景：课表 / 作业变化、跨天时自动重绘（仅在已应用时）
         try
@@ -2250,10 +2711,30 @@ public partial class MainWindow : Window
                 new AppSettingsSnapshot(st.WeekStartDay, st.OverridesMigratedAt),
                 st.UpgradeNoticeShownFor);
 
-            new UpgradeNoticeWindow(cur, items) { Owner = this }.ShowDialog();
+            // ★ 没有可说的就别弹空白窗：从 1.0.25 起没有新说明，老机器从 1.0.44 跳上来
+            //   本来就没有内容，过去却还是弹一个"已更新到 1.0.44.0 / 只会出现一次"，
+            //   用户每次启动都能看见，等于噪音。这里直接把版本标记追平。
+            if (items.Count == 0)
+            {
+                st.UpgradeNoticeShownFor = cur;
+                Store.SaveSettings(st);
+                return;
+            }
 
+            // ★ 标记先落盘再弹窗：万一窗口被强制关掉 / 后续流程改了设置，
+            //   下次启动也不该把同一份说明再念一遍。
             st.UpgradeNoticeShownFor = cur;
             Store.SaveSettings(st);
+
+            new UpgradeNoticeWindow(cur, items) { Owner = this }.ShowDialog();
+
+            // 弹窗期间可能有其它流程写过设置，用最新对象再确认一次标记，防止被旧值覆盖回来。
+            st = Store.LoadSettings();
+            if (!string.Equals(st.UpgradeNoticeShownFor, cur, StringComparison.Ordinal))
+            {
+                st.UpgradeNoticeShownFor = cur;
+                Store.SaveSettings(st);
+            }
         }
         catch (Exception ex)
         {
@@ -2991,11 +3472,19 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 当前真正在显示的班级。★ 以界面下拉为准、设置文件为兜底：
-    /// 诊断 / 游客模式下 SaveSettings 不落盘，只读文件会拿到上一次的旧班级。
+    /// 当前业务口径的班级（作业 / 缺交 / 今日页 / 工作台 / 快照目标）。
+    /// <para>★ 教室机只认本机锁定班级，顶栏下拉、账号班级、临时浏览班级都不参与；
+    /// 教师机保持"下拉优先、设置兜底"的旧口径（诊断 / 游客模式不落盘时尤其重要）。</para>
     /// </summary>
     private string CurrentDisplayClass()
-        => (CbClass?.SelectedItem as string) ?? Store.LoadSettings().SelectedClass ?? "";
+    {
+        if (BoardSyncService.IsClassroomMachine)
+        {
+            string locked = BoardSyncService.LockedClassKey();
+            if (!string.IsNullOrWhiteSpace(locked)) return locked;
+        }
+        return (CbClass?.SelectedItem as string) ?? Store.LoadSettings().SelectedClass ?? "";
+    }
 
     /// <summary>
     /// 作业公示 / 缺交名单的入口开关。
@@ -3005,7 +3494,7 @@ public partial class MainWindow : Window
     private void ApplyBoardPermissions()
     {
         string cur = CurrentDisplayClass();
-        bool ok = UserSession.CanEditBoardFor(cur);
+        bool ok = BoardSyncService.CanEditLocalBoard(cur);
         string deny = UserSession.DenyEditBoard(cur);
 
         if (BtnEditHw != null)
@@ -3022,42 +3511,185 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>状态栏常驻显示教室机的本机锁定班级；教师机不显示。</summary>
+    private void UpdateClassBindingHint()
+    {
+        // 贴桌面收窄态由 ApplyCompactChrome 统一藏 / 还原，这里不要抢着把提示放回来。
+        if (TxtClassBinding == null || _chromeHides.ContainsKey(TxtClassBinding)) return;
+        if (!BoardSyncService.IsClassroomMachine)
+        {
+            TxtClassBinding.Visibility = Visibility.Collapsed;
+            TxtClassBinding.Text = "";
+            return;
+        }
+        string locked = BoardSyncService.LockedClassKey();
+        TxtClassBinding.Visibility = Visibility.Visible;
+        TxtClassBinding.Text = string.IsNullOrWhiteSpace(locked)
+            ? "本班信息：还没认班（点这里设置）"
+            : $"本班信息：{locked}（本机锁定）";
+
+        // r263：这行本身就是「修改本机所属班级」的入口之一（另两个：用户中心 / 信息管理）。
+        // 没权限时也照样可点 —— 打开那个窗会写明为什么不能改，比"点了没反应"清楚得多。
+        var d = ClassKeyService.Evaluate(null);
+        TxtClassBinding.Cursor = d.Allowed ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
+        TxtClassBinding.ToolTip = d.Allowed
+            ? "点这里可以改这台机器属于哪个班（只影响本机）"
+            : "本机所属班级由管理员设置。" + d.Deny;
+
+        UpdateClassKeyCards();
+    }
+
+    /// <summary>
+    /// r263：用户中心 / 信息管理两处「本机所属班级」卡片的文字与可用性。
+    /// <para>三处入口共用这一份口径，避免一个地方说"能改"、另一个地方按钮是灰的。</para>
+    /// </summary>
+    private void UpdateClassKeyCards()
+    {
+        try
+        {
+            bool classroom = BoardSyncService.IsClassroomMachine;
+            string locked = BoardSyncService.LockedClassKey();
+            var d = ClassKeyService.Evaluate(null);
+
+            string value = string.IsNullOrWhiteSpace(locked)
+                ? "还没认班（收不到任何班的作业 / 通知，也不会发布快照）"
+                : locked;
+            string auth = d.Allowed
+                ? (string.Equals(d.Source, "ability", StringComparison.Ordinal)
+                    ? "当前身份可以直接修改；改完只影响这台机器。"
+                    : "已授权：" + d.Describe() + "。")
+                : d.Deny;
+
+            if (PnlClassKeyCard != null)
+            {
+                PnlClassKeyCard.Visibility = classroom ? Visibility.Visible : Visibility.Collapsed;
+                if (TxtClassKeyValueUser != null) TxtClassKeyValueUser.Text = value;
+                if (TxtClassKeyAuthUser != null) TxtClassKeyAuthUser.Text = auth;
+                if (BtnChangeClassKeyUser != null)
+                    BtnChangeClassKeyUser.ToolTip = d.Allowed ? "修改这台机器属于哪个班" : d.Deny;
+            }
+
+            if (PnlClassKeyCardInfo != null)
+            {
+                PnlClassKeyCardInfo.Visibility = classroom ? Visibility.Visible : Visibility.Collapsed;
+                if (TxtClassKeyValueInfo != null) TxtClassKeyValueInfo.Text = value;
+                if (TxtClassKeyAuthInfo != null) TxtClassKeyAuthInfo.Text = auth;
+                if (BtnChangeClassKeyInfo != null)
+                    BtnChangeClassKeyInfo.ToolTip = d.Allowed ? "修改这台机器属于哪个班" : d.Deny;
+            }
+        }
+        catch { /* 卡片刷新失败不能影响主流程 */ }
+    }
+
+    /// <summary>状态栏「本班信息」点击 —— 三处入口同一个动作。</summary>
+    private void TxtClassBinding_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        OpenChangeClassKey();
+    }
+
+    /// <summary>用户中心 / 信息管理的「修改」按钮 —— 同一个动作。</summary>
+    private void BtnChangeClassKey_Click(object sender, RoutedEventArgs e) => OpenChangeClassKey();
+
+    /// <summary>
+    /// 打开「修改本机所属班级」窗（r263）。三个入口都走这里，
+    /// 权限判定、清空策略、审计与拉取全在 <see cref="ClassKeyService"/> 里做，这里只负责刷新界面。
+    /// </summary>
+    private void OpenChangeClassKey()
+    {
+        try
+        {
+            if (!BoardSyncService.IsClassroomMachine)
+            {
+                TxtStatus.Text = "这台机器是教师机（按任教班订阅多个班），没有「本机所属班级」这一项。";
+                return;
+            }
+
+            var w = new ChangeClassKeyWindow { Owner = this };
+            w.ShowDialog();
+            if (!w.Changed) return;
+
+            UpdateClassBindingHint();
+            UpdateClassKeyCards();
+            try { LoadInfoSettings(); } catch { }
+            // 班级锚点换了：大屏 / 悬浮课表 / 周视图 / 三类板报都得按新班重读
+            try
+            {
+                AppEvents.RaiseScheduleChanged();
+                AppEvents.RaiseHomeworkChanged();
+                AppEvents.RaiseMissingChanged();
+                AppEvents.RaiseNotificationChanged();
+            }
+            catch { }
+            try { RefreshTodayPage(); } catch { }
+
+            TxtStatus.Text = "已修改本机所属班级：" + BoardSyncService.LockedClassKey();
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "打不开「修改本机所属班级」：" + ex.Message;
+        }
+    }
+
     /// <summary>顶栏提示当前悬浮课表显示的是班级课表还是教师个人课表。</summary>
     private void UpdateModeIndicator()
     {
         var s = Store.LoadSettings();
         bool teacher = string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
-        TxtCurrentMode.Text = teacher
-            ? $"我的课表 · {s.SelectedTeacher}"
-            : $"当前显示：{s.SelectedClass}";
+        bool classroom = BoardSyncService.IsClassroomMachine;
+        UpdateClassBindingHint();
 
-        // r157：教师模式下收起班级下拉。顶栏只回答「我在看谁」一个问题：
-        // 班级下拉亮着，老师随手点一下就丢了自己的课表，上下课提醒也跟着变 —— 那是最容易出的错。
+        // ★ 教室机顶栏不放班级下拉，也不放「当前显示：X」替代文本：
+        //   顶栏要作为透明通知条的干净背景，任何残留控件都会从通知条后面透出来。
+        //   本班信息统一写在底部状态栏；查别班课表去周课表页的临时选择器。
+        if (classroom)
+        {
+            TxtCurrentMode.Text = "";
+            TxtCurrentMode.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            TxtCurrentMode.Visibility = Visibility.Visible;
+            TxtCurrentMode.Text = teacher
+                ? $"我的课表 · {s.SelectedTeacher}"
+                : $"当前显示：{s.SelectedClass}";
+        }
+
         try
         {
-            var hide = teacher ? Visibility.Collapsed : Visibility.Visible;
-            var show = teacher ? Visibility.Visible : Visibility.Collapsed;
+            var hide = classroom || teacher ? Visibility.Collapsed : Visibility.Visible;
             if (LblClass != null) LblClass.Visibility = hide;
             if (CbClass != null) CbClass.Visibility = hide;
 
+            // r258：「教师」下拉在教室机上也收起 —— 查某位老师的课表改到周课表页的「临时看」，
+            //   顶栏才能整条交给透明通知条当干净背景。教师机照旧显示（那是它的主入口）。
+            var hideTeacher = classroom ? Visibility.Collapsed : Visibility.Visible;
+            if (LblTeacher != null) LblTeacher.Visibility = hideTeacher;
+            if (CbTeacher != null) CbTeacher.Visibility = hideTeacher;
+
             // 顶栏快捷入口：教师模式也要能一键回班级（班级下拉此刻是收起的）。
-            // 账号有班主任班 / 任教班就叫「我的班级」；没有就退回原来的「改看班级课表」。
-            bool hasOwnClass = (UserSession.Current?.HeadClassNames?.Count ?? 0) > 0
-                               || UserSession.SessionClassNames.Count > 0;
+            // 教室机不需要这个按钮：本班是机器身份，不在账号里切。
+            bool hasOwnClass = !classroom
+                               && ((UserSession.Current?.HeadClassNames?.Count ?? 0) > 0
+                                   || UserSession.SessionClassNames.Count > 0);
             if (BtnShowClassCombo != null)
             {
-                BtnShowClassCombo.Visibility = (teacher || hasOwnClass) ? Visibility.Visible : Visibility.Collapsed;
+                BtnShowClassCombo.Visibility = !classroom && (teacher || hasOwnClass)
+                    ? Visibility.Visible : Visibility.Collapsed;
                 BtnShowClassCombo.Content = hasOwnClass ? "我的班级" : "改看班级课表";
             }
             // 「我的课表」：与登录时切自己课表同一个认人判据，认不出人就不摆这个按钮
             if (BtnMySchedule != null)
             {
-                string? me = ResolveOwnTeacherName(UserSession.Current, Store.LoadTeacherSchedule(), false);
+                string? me = ResolveOwnTeacherName(UserSession.Current, Store.LoadTeacherSchedule(), classroom);
                 BtnMySchedule.Visibility = string.IsNullOrWhiteSpace(me) ? Visibility.Collapsed : Visibility.Visible;
             }
         }
-        catch { }
+        catch (Exception ex) { DiagModeIndicatorError = ex.GetType().Name + ": " + ex.Message; }
     }
+
+    /// <summary>诊断用：顶栏模式刷新里被吞掉的异常（正常情况下应为空串）。</summary>
+    internal static string DiagModeIndicatorError = "";
 
     /// <summary>把开学周 / 开机自启同步到标题栏控件。</summary>
     private void LoadTitleBarSettings()
@@ -3451,8 +4083,19 @@ public partial class MainWindow : Window
 
     private void BtnVoiceTest_Click(object sender, RoutedEventArgs e)
     {
-        VoiceSpeaker.Speak("第3节 语文 即将上课，请回座位准备", SelectedVoiceName(), (int)SlVoiceRate.Value, (int)SlVoiceVolume.Value);
+        VoiceSpeaker.Speak("第3节 语文 即将上课，请回座位准备", SelectedVoiceName(), (int)SlVoiceRate.Value, (int)SlVoiceVolume.Value, VoiceSource.Preview);
         TxtStatus.Text = "已试听语音播报（若没听到声音，请检查系统音量或安装中文语音包）。";
+    }
+
+    /// <summary>
+    /// r265：播报条只在真有播报会话时在屏，平时"什么都没有"是正常现象。
+    /// 这里就地念一句例句，让管理员不用等真实变更单就能看到那条子、试单击与长按。
+    /// </summary>
+    private void BtnVoiceBarPreview_Click(object sender, RoutedEventArgs e)
+    {
+        VoiceSpeaker.Speak("这是一次播报预览。屏幕顶部这条小条会在播报期间一直显示，单击停这一句，长按静音到下课。",
+            SelectedVoiceName(), (int)SlVoiceRate.Value, (int)SlVoiceVolume.Value, VoiceSource.Preview);
+        TxtStatus.Text = "已开始播报预览：屏幕顶部应出现「正在播报」小条，点一下停这一句、按住 600ms 静音到下课。若没出现，检查「播报时显示顶部播报条」是否已保存勾选，以及是否正处于贴桌面沉底 / 全屏裁决窗。";
     }
 
     private string SelectedVoiceName()
@@ -3767,7 +4410,7 @@ public partial class MainWindow : Window
     private void EditMissingLocal()
     {
         string showClass = CurrentDisplayClass();
-        if (!UserSession.CanEditBoardFor(showClass))
+        if (!BoardSyncService.CanEditLocalBoard(showClass))
         {
             TxtStatus.Text = UserSession.DenyEditBoard(showClass);
             return;
@@ -5069,6 +5712,19 @@ public partial class MainWindow : Window
         TxtStatus.Text = "已停止语音播报";
     }
 
+    /// <summary>
+    /// r264：长按语义的「静音到下课」（热键 Ctrl+Shift+M / 托盘菜单 / 播报条长按都走这里）。
+    /// <para>★ 本机被管理员关掉静音时降级成「只停这一句」，不弹对话框 ——
+    /// 老师只是想让声音停下，为这件事打断他手上的活不值当。</para>
+    /// </summary>
+    private void MuteVoiceNow()
+    {
+        VoiceMute.MuteNow(out bool active, out _);
+        TxtStatus.Text = active
+            ? "已静音：" + VoiceMute.Describe(VoiceSpeaker.MuteUntil) + "（内容仍会弹窗提示）"
+            : "已停止语音播报（本机已关闭静音功能）";
+    }
+
     /// <summary>打开「任务栏菜单」编辑器；保存后立刻重建（不必重启程序）。</summary>
     private void BtnTrayMenu_Click(object sender, RoutedEventArgs e)
     {
@@ -5493,6 +6149,15 @@ public partial class MainWindow : Window
 
         AppEvents.RaiseScheduleChanged();
         TxtStatus.Text = $"当前身份：{UserSession.Caption}";
+        if (BoardSyncService.IsClassroomMachine)
+        {
+            string locked = BoardSyncService.LockedClassKey();
+            TxtStatus.Text += string.IsNullOrWhiteSpace(locked)
+                ? "　｜　这台机器还没锁定班级，请运行写配置.ps1。"
+                : $"　｜　这台机器仍属于{locked}，仍接收{locked}公告；操作权限按当前账号计算。";
+            if (!Store.LoadSettings().AutoLogin)
+                TxtStatus.Text += "　｜　下次开机可能显示登录窗，请确认自动登录设置。";
+        }
     }
 
     // ---------- 关于（独立标签页：简介 + 版本 + 软件更新 + 运行信息） ----------
@@ -7856,6 +8521,9 @@ public partial class MainWindow : Window
     private bool ApplyOwnClassDefault()
     {
         var u = UserSession.Current;
+        // ★ 教室机的班级是机器身份，不是账号身份：切到 S823 也不能把本机的 SelectedClass 带走。
+        //   返回 true 表示"已经处理过"，顺便挡住后面那条「用户名=班级名」的旧回退规则。
+        if (BoardSyncService.IsClassroomMachine) return true;
         if (u == null || UserSession.IsAdmin) return false;
         if (ClassNames.Count == 0) return false;
 
@@ -8022,6 +8690,8 @@ public partial class MainWindow : Window
     private void CbClass_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_classGuard) return;   // 从设置反向同步时跳过，避免递归保存
+        // 教室机已经没有班级入口：即便旧代码路径改了隐藏下拉，也不能让它再动全局显示对象。
+        if (BoardSyncService.IsClassroomMachine) return;
         var cls = CbClass.SelectedItem as string;
         if (cls != null)
         {
@@ -10456,6 +11126,14 @@ public partial class MainWindow : Window
         TxtInfoPoll.Text = Math.Max(15, s.BoardSyncPollSeconds).ToString();
         TxtInfoKeepDays.Text = Math.Max(0, s.BoardSyncLedgerKeepDays).ToString();
 
+        // r264 播报打断三件（含本机最近一次静音的审计回显）
+        ChkVoiceBar.IsChecked = s.VoiceBarEnabled;
+        ChkVoiceMute.IsChecked = s.VoiceMuteAllowsAll;
+        TxtVoiceMuteMinutes.Text = Math.Max(0, s.VoiceMuteMinutes).ToString();
+        TxtVoiceMuteAudit.Text = string.IsNullOrWhiteSpace(s.LastVoiceMuteAt)
+            ? "本机最近一次静音：无"
+            : $"本机最近一次静音：{s.LastVoiceMuteAt}　由 {s.LastVoiceMuteBy} 按下（只影响本机出声，不改任何内容）";
+
         var list = TeachingClasses();
         foreach (var dead in _pickedInfoClasses.Where(x => !list.Contains(x, StringComparer.Ordinal)).ToList())
             _pickedInfoClasses.Remove(dead);
@@ -10756,8 +11434,19 @@ public partial class MainWindow : Window
             s.BoardSyncLedgerKeepDays = int.TryParse((TxtInfoKeepDays.Text ?? "").Trim(), out var keepDays)
                 ? Math.Clamp(keepDays, 0, 365) : 7;
             TxtInfoKeepDays.Text = s.BoardSyncLedgerKeepDays.ToString();
+
+            // r264 播报打断：静音时长 0 = 到下课；上限 720 分钟（12 小时），别让人填出个「静音三天」
+            s.VoiceBarEnabled = ChkVoiceBar.IsChecked == true;
+            s.VoiceMuteAllowsAll = ChkVoiceMute.IsChecked == true;
+            s.VoiceMuteMinutes = int.TryParse((TxtVoiceMuteMinutes.Text ?? "").Trim(), out var muteMin)
+                ? Math.Clamp(muteMin, 0, 720) : 0;
+            TxtVoiceMuteMinutes.Text = s.VoiceMuteMinutes.ToString();
+
             Store.SaveSettings(s);
             BoardSyncNotifier.RefreshInterval();
+
+            // 关掉播报条要立刻收回 —— 不能等下一次播报才生效（那正好是「关不掉」的观感）
+            if (!s.VoiceBarEnabled) VoiceBar.Close();
 
             // 发布快照 / 连通性测试都要碰共享盘：后台做，按钮置灰防连点，界面照旧能操作
             BtnInfoSaveSettings.IsEnabled = false;
@@ -10784,7 +11473,7 @@ public partial class MainWindow : Window
     {
         // 按钮虽然会被禁灰，但快捷键 / 自动化仍可能触发，这里再兜一次
         string showClass = CurrentDisplayClass();
-        if (!UserSession.CanEditBoardFor(showClass))
+        if (!BoardSyncService.CanEditLocalBoard(showClass))
         {
             TxtStatus.Text = UserSession.DenyEditBoard(showClass);
             return;
@@ -10859,9 +11548,12 @@ public partial class MainWindow : Window
             e.Handled = true;
         }
         // Ctrl+M：人工打断当前播报（M = mute）；所有登录方式都响应，和悬浮按钮 / 托盘同口径
+        // r264：Ctrl+Shift+M 是「静音到下课」。贴桌面 / 无焦点时这两个键由全局热键
+        //       VoiceHotkey 接（窗口级 KeyDown 收不到），这里只是热键没注册上时的本地兜底。
         else if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && e.Key == Key.M)
         {
-            StopVoiceNow();
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) MuteVoiceNow();
+            else StopVoiceNow();
             e.Handled = true;
         }
         else if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && e.Key == Key.L)

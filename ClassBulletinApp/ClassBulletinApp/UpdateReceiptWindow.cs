@@ -34,6 +34,15 @@ public class UpdateReceiptWindow : Window
 
     List<UpdateReceiptService.DeviceStatus> _devices = new();
 
+    /// <summary>
+    /// r263：认班变更回执（status/c-*.json）。只有真的改过班的机器才有，
+    /// 一般 0~十几份，所以单独一遍读取不会把打开这个窗口变慢。
+    /// </summary>
+    List<ClassKeyReceiptService.DeviceEntry> _ckList = new();
+    Dictionary<string, ClassKeyReceiptService.DeviceEntry> _ckByActor = new();
+    bool _ckReachable = true;
+    int _ckBad;
+
     static readonly Color Ink = Color.FromRgb(0x23, 0x3A, 0x52);
     static readonly Color Muted = Color.FromRgb(0x77, 0x88, 0x9A);
     static readonly Color Green = Color.FromRgb(0x1F, 0x7A, 0x45);
@@ -47,6 +56,10 @@ public class UpdateReceiptWindow : Window
     public string DiagNames => string.Join(",", _devices.Select(d => d.Name));
     public string DiagSummaryText => _summary.Text;
     public string DiagDetailText => _detailText;
+
+    /// <summary>诊断用：认班回执的台数与第一行摘要。</summary>
+    public int DiagClassKeyCount => _ckList.Count;
+    public string DiagClassKeyText => string.Join(" | ", _ckList.Select(e => e.Name + "：" + e.OneLine()));
     string _detailText = "";
 
     /// <summary>
@@ -83,6 +96,8 @@ public class UpdateReceiptWindow : Window
     void ShowEmptyState()
     {
         _devices = new List<UpdateReceiptService.DeviceStatus>();
+        _ckList = new List<ClassKeyReceiptService.DeviceEntry>();
+        _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>();
         _list.Items.Clear();
         _summary.Text = "未配置更新数据源 —— 没有可读取的回执。";
         _status.Text = "回执不进数据包、不改代次；每台教室机在更新数据源根目录的 status/ 下写自己那份。";
@@ -109,20 +124,23 @@ public class UpdateReceiptWindow : Window
 
         try
         {
-            var (sha, sum, devs) = await Task.Run(() =>
+            var (sha, sum, devs, ck) = await Task.Run(() =>
             {
                 string s = seed;
                 if (string.IsNullOrWhiteSpace(s))
                     s = SchedulePackage.ParseManifest(src.ReadManifest())?.DataSha256 ?? "";
                 var r = UpdateReceiptService.Collect(src, s, interval);
-                return (s, r.Summary, r.Devices);
+                var c = ClassKeyReceiptService.Collect(src);   // r263：只读 c-* 那几份
+                return (s, r.Summary, r.Devices, c);
             });
             _currentSha = sha;
-            Render(sum, devs);
+            Render(sum, devs, ck);
         }
         catch (Exception ex)
         {
             _devices = new List<UpdateReceiptService.DeviceStatus>();
+            _ckList = new List<ClassKeyReceiptService.DeviceEntry>();
+            _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>();
             _list.Items.Clear();
             _summary.Text = "读取回执失败 —— 现在拿不到各机状态。";
             _status.Text = "读取失败：" + UpdateReceiptService.SafeReason(ex.Message);
@@ -144,20 +162,32 @@ public class UpdateReceiptWindow : Window
             if (string.IsNullOrWhiteSpace(_currentSha))
                 _currentSha = SchedulePackage.ParseManifest(_src.ReadManifest())?.DataSha256 ?? "";
             var result = UpdateReceiptService.Collect(_src, _currentSha, _intervalMinutes);
-            Render(result.Summary, result.Devices);
+            var ck = ClassKeyReceiptService.Collect(_src);
+            Render(result.Summary, result.Devices, ck);
         }
         catch (Exception ex)
         {
             _devices = new List<UpdateReceiptService.DeviceStatus>();
+            _ckList = new List<ClassKeyReceiptService.DeviceEntry>();
+            _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>();
             _list.Items.Clear();
             _summary.Text = "读取回执失败 —— 现在拿不到各机状态。";
             _status.Text = "读取失败：" + UpdateReceiptService.SafeReason(ex.Message);
+            _detail.Children.Clear();
+            _detailText = "";
         }
     }
 
-    void Render(UpdateReceiptService.Summary sum, List<UpdateReceiptService.DeviceStatus> devs)
+    void Render(UpdateReceiptService.Summary sum, List<UpdateReceiptService.DeviceStatus> devs,
+                (List<ClassKeyReceiptService.DeviceEntry> Items, bool Reachable, int Bad) ck)
     {
         _devices = devs;
+        _ckList = ck.Items ?? new List<ClassKeyReceiptService.DeviceEntry>();
+        _ckReachable = ck.Reachable;
+        _ckBad = ck.Bad;
+        _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>(StringComparer.Ordinal);
+        foreach (var e in _ckList) _ckByActor[e.ActorId] = e;
+
         _list.Items.Clear();
         foreach (var d in devs) _list.Items.Add(BuildRow(d));
 
@@ -171,13 +201,26 @@ public class UpdateReceiptWindow : Window
         else
         {
             _summary.Text = $"共 {sum.Total} 台　✅ 最新 {sum.Latest}　⏳ 版本落后 {sum.Behind}　" +
-                            $"⚠ 失败/异常 {sum.Failed}　💤 失联 {sum.Stale}";
+                            $"⚠ 失败/异常 {sum.Failed}　💤 失联 {sum.Stale}"
+                            + (_ckList.Count > 0 ? $"　🔄 改过班 {_ckList.Count} 台" : "");
             _status.Text = $"数据源：{_src!.Describe}　当前包摘要：{(string.IsNullOrWhiteSpace(_currentSha) ? "未发布基线" : _currentSha[..Math.Min(12, _currentSha.Length)] + "…")}" +
                            "　｜　「最新」是回执里的包摘要和当前包一致；「失联」只代表超过两个检查周期没上报，不等于没更新。";
+
+            // r263：认班回执与更新回执是两份文件，可能出现「改了班但没有更新回执」的机器
+            int ckOnly = _ckList.Count(e => devs.All(d => !string.Equals(d.ActorId, e.ActorId, StringComparison.Ordinal)));
+            if (ckOnly > 0)
+                _status.Text += $"　｜　另有 {ckOnly} 台只有改班回执、没有更新回执（没开自动检查更新，或更新回执被删）。";
+            if (_ckBad > 0)
+                _status.Text += $"　｜　{_ckBad} 份认班回执无法解析，已忽略。";
+            if (_ckBad == 0 && !_ckReachable)
+                _status.Text += "　｜　认班回执目录这次没读到。";
         }
 
-        if (_list.Items.Count > 0) _list.SelectedIndex = 0;
-        else { _detail.Children.Clear(); _detailText = ""; }
+        if (_diagPinActor.Length == 0 || !SelectActorNow(_diagPinActor))
+        {
+            if (_list.Items.Count > 0) _list.SelectedIndex = 0;
+            else { _detail.Children.Clear(); _detailText = ""; }
+        }
     }
 
     void BuildUi()
@@ -237,6 +280,9 @@ public class UpdateReceiptWindow : Window
 
         _list.Background = Brushes.Transparent;
         _list.BorderThickness = new Thickness(0);
+        // ★ 行内容必须撑满列表宽度：默认 HorizontalContentAlignment=Left 时
+        //   StackPanel 拿到的是无限宽 —— TextWrapping 形同虚设，长句会被右边界直接切掉。
+        _list.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch;
         _list.SelectionChanged += (_, _) => ShowDetail();
         Wpf.Grid.SetColumn(_list, 0);
         body.Children.Add(_list);
@@ -273,7 +319,9 @@ public class UpdateReceiptWindow : Window
             _ => Red
         };
 
-        var sp = new Wpf.StackPanel { Margin = new Thickness(2, 4, 2, 4) };
+        // ★ 显式限宽：ListBoxItem 默认 Left 对齐时，行面板量到的是「无限宽」，
+        //   TextWrapping 不生效、长句被右边界切掉；左栏宽度固定 430，这里给个安全上限。
+        var sp = new Wpf.StackPanel { Margin = new Thickness(2, 4, 2, 4), MaxWidth = 384 };
         var line1 = new Wpf.Grid();
         line1.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         line1.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = GridLength.Auto });
@@ -301,6 +349,15 @@ public class UpdateReceiptWindow : Window
             sp.Children.Add(new Wpf.TextBlock
             {
                 Text = "⚠ " + d.Reason, FontSize = 12, Foreground = new SolidColorBrush(Red),
+                Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
+            });
+
+        // r263：这台机被人改过班 —— 与其埋在详情里，不如在列表上就直接标出来
+        if (_ckByActor.TryGetValue(d.ActorId, out var ckEntry))
+            sp.Children.Add(new Wpf.TextBlock
+            {
+                Text = (ckEntry.Recent ? "🔄 刚改过本班：" : "🔄 改过本班：") + ckEntry.OneLine(),
+                FontSize = 12, Foreground = new SolidColorBrush(ckEntry.Recent ? Amber : Blue),
                 Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
             });
 
@@ -405,7 +462,87 @@ public class UpdateReceiptWindow : Window
         _detail.Children.Add(tbl);
 
         _detailText = string.Join("\n", fields.Select(f => f.Item1 + "=" + f.Item2));
+
+        // r263：认班变更历史（只有改过班的机器才有）
+        if (_ckByActor.TryGetValue(d.ActorId, out var ck)) AppendClassKeySection(ck);
     }
+
+    /// <summary>
+    /// 详情里的「最近认班变更」一节。<b>不管是谁、走哪条闸门改的，都在这张表里</b> ——
+    /// 管理者只关心「这台机被谁动过、从哪班到哪班」，不关心内部是 ability 还是 timed。
+    /// </summary>
+    void AppendClassKeySection(ClassKeyReceiptService.DeviceEntry e)
+    {
+        var r = e.Receipt;
+        var head = new Wpf.TextBlock
+        {
+            Text = "最近认班变更（本机所属班级）", FontSize = 14, FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Ink), Margin = new Thickness(0, 10, 0, 6)
+        };
+        _detail.Children.Add(head);
+
+        _detail.Children.Add(new Wpf.TextBlock
+        {
+            Text = $"回执序号 Seq {r.Seq}　写入 {r.CreatedAt:yyyy-MM-dd HH:mm:ss}"
+                 + (string.IsNullOrWhiteSpace(r.AppVersion) ? "" : "　版本 " + r.AppVersion)
+                 + $"　共 {r.History.Count} 条记录（最多留 {ClassKeyReceiptService.MaxHistory} 条）",
+            FontSize = 12, Foreground = new SolidColorBrush(Muted),
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+        });
+
+        var tbl = new Wpf.Grid { Margin = new Thickness(0, 0, 0, 6) };
+        tbl.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(52) });
+        tbl.ColumnDefinitions.Add(new Wpf.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        int row = 0;
+
+        void AddRow(string k, string v, Color tone, bool bold)
+        {
+            tbl.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto });
+            var key = new Wpf.TextBlock
+            {
+                Text = k, FontSize = 12.5, Foreground = new SolidColorBrush(Muted),
+                VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 0, 4)
+            };
+            var val = new Wpf.TextBlock
+            {
+                Text = v, FontSize = 12.5, Foreground = new SolidColorBrush(tone),
+                FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4)
+            };
+            Wpf.Grid.SetRow(key, row); Wpf.Grid.SetColumn(key, 0);
+            Wpf.Grid.SetRow(val, row); Wpf.Grid.SetColumn(val, 1);
+            tbl.Children.Add(key); tbl.Children.Add(val);
+            row++;
+        }
+
+        int idx = 0;
+        foreach (var h in r.History)
+        {
+            string from = string.IsNullOrWhiteSpace(h.From) ? "未认班" : h.From;
+            // ① 谁在什么时候改的 ② 从哪班到哪班；两行分开排 —— 挤一行会被列宽切掉
+            AddRow(idx == 0 ? "最新" : "#" + (idx + 1),
+                   (h.At ?? "") + $"　{from} → {h.To}",
+                   idx == 0 ? Ink : Muted, idx == 0);
+            AddRow("", $"{h.By}（{h.Role}）　走的是：{SourceDisplay(h.Source)}　"
+                     + (h.ClearedBoard ? "清空了旧班板报" : "旧班板报保留"), Muted, false);
+            idx++;
+        }
+        _detail.Children.Add(tbl);
+
+        _detailText += "\n-- 认班变更 --\n"
+            + string.Join("\n", r.History.Select(h => $"{h.At} {h.From}->{h.To} by {h.By} via {h.Source}"));
+    }
+
+    /// <summary>把内部路径名翻成人话（ability / timed / once / open）。</summary>
+    static string SourceDisplay(string? source) => (source ?? "").Trim().ToLowerInvariant() switch
+    {
+        "ability" => "角色权限",
+        "timed" => "限时授权",
+        "once" => "一次性授权",
+        "open" => "长期授权",
+        "" => "（未记录）",
+        _ => source!
+    };
 
     void SaveAliasNow()
     {
@@ -426,6 +563,26 @@ public class UpdateReceiptWindow : Window
     public void DiagSelect(int index)
     {
         if (index >= 0 && index < _list.Items.Count) _list.SelectedIndex = index;
+    }
+
+    /// <summary>诊断 / 截图用：按设备 Id 选中那一行（列表顺序会随判定变化，不能按序号挑）。</summary>
+    public bool DiagSelectActor(string actorId)
+    {
+        // ★ 要记住：截图时窗口一 Show 就会触发 Loaded → RefreshAsync → Render，
+        //   那里会无条件把选中项重置成第 0 行。不钉住的话，截图永远拍到第一行。
+        _diagPinActor = actorId ?? "";
+        return SelectActorNow(actorId);
+    }
+
+    string _diagPinActor = "";
+
+    bool SelectActorNow(string? actorId)
+    {
+        if (string.IsNullOrWhiteSpace(actorId)) return false;
+        int i = _devices.FindIndex(d => string.Equals(d.ActorId, actorId, StringComparison.Ordinal));
+        if (i < 0) return false;
+        DiagSelect(i);
+        return true;
     }
     public bool DiagSetAlias(string actorId, string alias)
     {

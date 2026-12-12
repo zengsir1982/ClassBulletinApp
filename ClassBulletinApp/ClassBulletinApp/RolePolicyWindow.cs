@@ -19,7 +19,7 @@ namespace ClassBulletinApp;
 /// <summary>
 /// 角色权限配置（仅管理员可打开）。
 ///
-/// <para>九项能力 × 三个可配角色（班主任 / 科任老师 / 电教管理员）。管理员列<b>恒全权且不可改</b>；
+/// <para>十项能力 × 三个可配角色（班主任 / 科任老师 / 电教管理员）。管理员列<b>恒全权且不可改</b>；
 /// 「发布到数据源」与「管理用户」两项<b>刻意不出现</b>（下放会整套失效，详见 <see cref="RolePolicy"/> 注释）。
 /// 「发布信息」＝发作业 / 缺交 / 通知变更单，可配但电教管理员默认关。</para>
 ///
@@ -101,6 +101,14 @@ public class RolePolicyWindow : Window
             Hint = "教师机发作业 / 缺交 / 通知变更单；电教管理员默认关（不能自己发自己批）",
             Get = p => p.PublishInfo,
             Set = (p, v) => p.PublishInfo = v
+        },
+        new()
+        {
+            Name = "改本机订阅班级",
+            Hint = "教室机改「本机属于哪个班」；管理员恒开、班主任默认开（限自己当班主任的班），"
+                 + "电教管理员默认关 —— 他要改，用「下发设置 → 本机认班授权」临时授权",
+            Get = p => p.ChangeClassKey,
+            Set = (p, v) => p.ChangeClassKey = v
         }
     };
 

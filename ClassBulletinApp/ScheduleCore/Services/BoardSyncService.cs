@@ -481,6 +481,14 @@ public static class BoardSyncService
                     continue;      // 大声失败但绝不让它拖垮整轮轮询
                 }
 
+                // ★ 教室机兜底：正常流程只订阅本班目录，读不到别班单；这里只处理
+                //   手工放错目录 / 老版本残留 / 迁移期异常文件，绝不写进本机台账。
+                if (!OrderMatchesThisMachine(o.ClassKey))
+                {
+                    notes.Add("已拒收班级不匹配的变更单 " + name + "（" + (o.ClassKey ?? "空") + "）");
+                    continue;
+                }
+
                 if (o.ActorId == known.ActorId) continue;   // 自己发的，不当收件
                 if (!knownIds.Add(o.MsgId)) continue;       // 文件名与内容不一致时兜底幂等
                 incoming.Add((cf, o));
@@ -1183,6 +1191,11 @@ public static class BoardSyncService
         var st = LoadState();
         var rec = st.Records.FirstOrDefault(r => r.MsgId == msgId);
         if (rec == null) return (false, "找不到这条变更单。", null);
+        // ★ 最后一道兜底：即使旧台账里残留别班单，也绝不允许写进本机单份板报数据。
+        //   正常流程在 PullCore 入档前已经拒收；这里防的是手工导入 / 迁移期遗留。
+        if (!OrderMatchesThisMachine(rec.Order.ClassKey))
+            return (false, "这条变更单属于「" + (rec.Order.ClassKey ?? "空") +
+                           "」，不是本机锁定的「" + LockedClassKey() + "」，未应用。", null);
         // 自动增加只认「还没处理过的新收件」，绝不覆盖人工裁决 / 已终结 / 已撤回的单
         if (auto)
         {
@@ -2158,6 +2171,55 @@ public static class BoardSyncService
         => Store.LoadSettings().BoardSyncIsClassroom || UserSession.IsStudent;
 
     /// <summary>
+    /// 教室机的本机锁定班级。订阅、快照、变更单校验都认这个值，绝不再读顶栏下拉 / `SelectedClass` / 账号班级。
+    /// <para>诊断可以传显式 classKey；正常运行这里为空就表示"还没认班"，宁可不订阅也不猜。</para>
+    /// </summary>
+    public static string LockedClassKey(ScheduleCore.Models.AppSettings? s = null)
+        => ((s ?? Store.LoadSettings()).BoardSyncClassKey ?? "").Trim();
+
+    /// <summary>
+    /// 变更单是否属于这台教室机。教师机不做这道校验（它按任教班订阅多班）。
+    /// </summary>
+    public static bool OrderMatchesThisMachine(string? classKey)
+    {
+        if (!IsClassroomMachine) return true;
+        string locked = LockedClassKey();
+        if (locked.Length == 0) return false;
+        return string.Equals((classKey ?? "").Trim(), locked, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 教室机本机的「电教管理员通道」：账号本身没有班级（local / Student）时，
+    /// 仍允许改这台机器锁定的本班内容。教师账号切到别的班不能靠这条通道越权。
+    /// </summary>
+    static bool IsLocalClassroomOperator()
+    {
+        var u = UserSession.Current;
+        if (u == null) return false;                 // 游客不写盘
+        if (UserSession.IsAdmin) return true;
+        return UserSession.IsStudent ||
+               string.Equals(u.Username, Store.LocalUserName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool IsLockedOwnClass(string? className)
+        => !string.IsNullOrWhiteSpace(className)
+           && OrderMatchesThisMachine(className);
+
+    /// <summary>本机板报（作业 / 缺交）编辑权限：账号权限优先，教室机电教管理员对锁定班级开白名单。</summary>
+    public static bool CanEditLocalBoard(string? className)
+        => UserSession.CanEditBoardFor(className)
+           || (IsClassroomMachine && IsLockedOwnClass(className) && IsLocalClassroomOperator());
+
+    /// <summary>本机周课表编辑权限：账号权限优先，教室机电教管理员对锁定班级开白名单。</summary>
+    public static bool CanEditLocalClass(string? className)
+        => UserSession.CanEditClass(className)
+           || (IsClassroomMachine && IsLockedOwnClass(className) && IsLocalClassroomOperator());
+
+    /// <summary>白名单不生效时的统一提示（沿用 UserSession 的权限文案，避免两套口径）。</summary>
+    public static string DenyEditLocalClass(string? className)
+        => UserSession.DenyEditClass(className);
+
+    /// <summary>
     /// 把本机四类内容（作业 / 缺交 / 值日 / 本班通知）收成一份快照。
     /// 只读，不写盘；actorId 由调用方给，避免只读场景触发 EnsureActorId 的落盘副作用。
     /// </summary>
@@ -2231,8 +2293,11 @@ public static class BoardSyncService
         var t = GetTransport();
         if (t == null || !IsEnabled) return (false, "未启用同步或没配数据源，跳过快照发布。");
 
-        string ck = (classKey ?? Store.LoadSettings().SelectedClass ?? "").Trim();
-        if (ck.Length == 0) return (false, "没有选定班级，跳过快照发布。");
+        var settings = Store.LoadSettings();
+        string ck = classKey != null ? classKey.Trim()
+                  : IsClassroomMachine ? LockedClassKey(settings)
+                  : (settings.SelectedClass ?? "").Trim();
+        if (ck.Length == 0) return (false, "这台机器还没有锁定班级，跳过快照发布（请运行写配置.ps1）。");
 
         BoardSnapshot snap;
         try { snap = BuildLocalSnapshot(ck, EnsureActorId()); }
@@ -2353,28 +2418,31 @@ public static class BoardSyncService
            .OrderByDescending(r => r.Order.CreatedAt).ToList();
 
     /// <summary>
-    /// 本机订阅的班级：当前显示班级 + 设置里额外填的（逗号 / 顿号分隔）
-    /// + 账号自带的任教班（r157，只读派生，不写盘）。
-    /// <para>★ 账号那部分只给教师机：教室机只关心本班，多订阅几个班等于每轮轮询多读几个目录。</para>
-    /// <para>★ 上限 12 个班：年级组长能带十几个班，再多订阅只会让轮询变慢，没有实际收益。</para>
+    /// 本机订阅的班级。
+    /// <para>★ 教室机只认本机锁定字段 <see cref="AppSettings.BoardSyncClassKey"/>：不看下拉
+    /// <c>SelectedClass</c>、不看额外班级、不看账号班级。这样换账号 / 误改显示都不会把别班单子拉进来。</para>
+    /// <para>教师机仍是「本机选中班 + 任教班列表」，上限 12 个班，逻辑不变。</para>
     /// </summary>
     public static string[] SubscribedClasses()
     {
         var s = Store.LoadSettings();
+        if (IsClassroomMachine)
+        {
+            string locked = LockedClassKey(s);
+            return locked.Length == 0 ? Array.Empty<string>() : new[] { locked };
+        }
+
         var list = new List<string>();
         if (!string.IsNullOrWhiteSpace(s.SelectedClass)) list.Add(s.SelectedClass.Trim());
         string extra = s.BoardSyncExtraClasses ?? "";
         foreach (var p in extra.Split(new[] { ',', '，', '、', ';' }, StringSplitOptions.RemoveEmptyEntries))
             if (!string.IsNullOrWhiteSpace(p)) list.Add(p.Trim());
 
-        if (!IsClassroomMachine)
+        foreach (var c in UserSession.SessionClassNames)
         {
-            foreach (var c in UserSession.SessionClassNames)
-            {
-                string v = (c ?? "").Trim();
-                if (v.Length > 0 && !list.Contains(v, StringComparer.Ordinal)) list.Add(v);
-                if (list.Count >= 12) break;
-            }
+            string v = (c ?? "").Trim();
+            if (v.Length > 0 && !list.Contains(v, StringComparer.Ordinal)) list.Add(v);
+            if (list.Count >= 12) break;
         }
         return list.Distinct(StringComparer.Ordinal).ToArray();
     }

@@ -12,6 +12,7 @@ using System.Windows.Threading;
 using Wpf = System.Windows.Controls;
 using ScheduleCore.Models;
 using ScheduleCore.Services;
+using ClassBulletinApp.Controls;
 
 namespace ClassBulletinApp;
 
@@ -284,23 +285,80 @@ public static class BoardSyncNotifier
             // 发送方要求「强提醒」→ 先整屏大字提示一次（比右下角小卡片显眼得多）。
             // 上课期间只显示明确放行的那几条，别把课间排队的单一起端上课堂。
             var shownForces = inClass ? allow : forces;
-            if (shownForces.Count > 0 && s.BoardSyncFullScreenReminder) ShowFullScreen(shownForces, s);
+            bool decisionFull = false;
+            if (shownForces.Count > 0 && s.BoardSyncFullScreenReminder)
+                decisionFull = ShowFullScreen(shownForces, s);
+
+            // ★ r258：全屏裁决窗在屏幕上时不再弹右下角小卡。
+            //   两个窗同时出现是「一条单问两遍」：老师在其中一个裁了，另一个还挂着同一条，
+            //   再点就永远失败（记录已是终态）—— 大屏收不掉、小窗也收不掉，只能重启。
+            //   没裁完就退出全屏时，由 OnDecisionFullScreenClosed() 补弹小卡。
+            if (decisionFull) return;
 
             // 「不提醒」的单只静默入档，不进右下角合并卡片；剩下的待确认条数由卡片按台账现算。
             int visibleAdded = Math.Max(0, added - Math.Max(0, silent));
             if (visibleAdded <= 0 && autoApplied <= 0) return;
-            if (_popup != null && _popup.IsVisible) { _popup.Bump(autoApplied); return; }
-            var popup = new BoardSyncPopup();
-            // 台账里已经没有待裁决收件（例如这一批刚到就被别处裁掉了）—— 白弹一张只会打扰
-            if (!popup.Bump(autoApplied)) return;
-            popup.Closed += (_, _) => { if (ReferenceEquals(_popup, popup)) _popup = null; };
-            _popup = popup;
-            popup.Show();          // 非模态，不会像 ShowDialog 那样禁用其它顶层窗口
+            ShowPopup(autoApplied);
         }
         catch (Exception ex)
         {
             Debug.WriteLine("[BoardSync popup] " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 弹（或叫醒）右下角提示卡；台账里已经没有待裁决收件时不弹 —— 白弹一张只会打扰。
+    /// </summary>
+    static void ShowPopup(int autoApplied = 0)
+    {
+        if (_popup != null && _popup.IsVisible) { _popup.Bump(autoApplied); return; }
+        var popup = new BoardSyncPopup();
+        if (!popup.Bump(autoApplied)) return;
+        popup.Closed += (_, _) => { if (ReferenceEquals(_popup, popup)) _popup = null; };
+        _popup = popup;
+        popup.Show();          // 非模态，不会像 ShowDialog 那样禁用其它顶层窗口
+    }
+
+    /// <summary>全屏裁决窗当前是否占着屏幕（它 Topmost + 无边框，挡在所有窗前面）。</summary>
+    internal static bool HasDecisionFullScreen => _decisionFull != null && _decisionFull.IsVisible;
+
+    /// <summary>
+    /// 从消息台账那边进来时把全屏裁决让开。
+    /// <para>★ 全屏裁决窗是 Topmost + 无边框铺满，不放它走的话台账、管理器全在它底下，
+    /// 用户会以为「快捷键失效了」。让开不等于裁决：单子还在，收起后小卡会继续提醒。</para>
+    /// </summary>
+    internal static void CloseDecisionFullScreen()
+    {
+        try
+        {
+            var w = _decisionFull;
+            if (w == null) { return; }
+            w.Close();
+        }
+        catch (Exception ex) { Debug.WriteLine("[BoardSync fullscreen close] " + ex.Message); }
+    }
+
+    /// <summary>
+    /// 全屏裁决窗收起之后：还有没裁的单就回到右下角小卡（用户拍板的口径 —— 全屏里点了
+    /// 「稍后处理」或者干脆退出全屏，小窗才出现）。
+    /// </summary>
+    internal static void OnDecisionFullScreenClosed()
+    {
+        Dispatch(() =>
+        {
+            try
+            {
+                if (HasDecisionFullScreen) return;                 // 又开起来了一张，别抢
+                if (!UserSession.IsStudent) return;
+                var s = LightModeService.Effective(Store.LoadSettings());
+                if (!s.BoardSyncPopupDuringBreak) return;
+                // 前台教学软件全屏时不打扰（和普通弹窗同一条口径）
+                if (LightModeService.ShouldPauseUiOnFullscreen() && TeachingBusyService.IsBusy) return;
+                if (BoardSyncService.PendingDecisionRecords() is not { Count: > 0 }) return;
+                ShowPopup();
+            }
+            catch (Exception ex) { Debug.WriteLine("[BoardSync popup after fullscreen] " + ex.Message); }
+        });
     }
 
     /// <summary>用系统语音念一句。音色 / 语速 / 音量沿用「提醒设置」；任何失败都静默（绝不挡住弹窗）。</summary>
@@ -309,7 +367,7 @@ public static class BoardSyncNotifier
         try
         {
             var r = s.Reminder ?? new ReminderSettings();
-            VoiceSpeaker.Speak(text, r.VoiceName, r.VoiceRate, r.VoiceVolume);
+            VoiceSpeaker.Speak(text, r.VoiceName, r.VoiceRate, r.VoiceVolume, VoiceSource.Board);
         }
         catch (Exception ex)
         {
@@ -320,14 +378,16 @@ public static class BoardSyncNotifier
     /// <summary>
     /// 课间全屏提醒分流：带 WaitDecision 的新单走专用裁决窗；老单仍走原「课表变化提醒」窗。
     /// </summary>
-    static void ShowFullScreen(List<BoardForcePrompt> forces, AppSettings s)
+    /// <returns>true = 屏幕上留下了需要人处理的裁决窗（调用方据此不再弹右下角小卡）。</returns>
+    static bool ShowFullScreen(List<BoardForcePrompt> forces, AppSettings s)
     {
+        bool decisionShown = false;
         try
         {
             var wait = forces.Where(p => p.WaitDecision).ToList();
             var legacy = forces.Where(p => !p.WaitDecision).Select(p => p.Text).ToList();
 
-            if (wait.Count > 0) ShowDecision(wait, s);
+            if (wait.Count > 0) decisionShown = ShowDecision(wait, s);
             if (legacy.Count > 0) ShowLegacyFullScreen(legacy, s);
         }
         catch (Exception ex)
@@ -336,19 +396,29 @@ public static class BoardSyncNotifier
             _decisionFull = null;
             Debug.WriteLine("[BoardSync fullscreen] " + ex.Message);
         }
+        return decisionShown;
     }
 
     /// <summary>新单：打开 / 追加专用全屏裁决窗，不自动关闭。</summary>
-    static void ShowDecision(List<BoardForcePrompt> prompts, AppSettings s)
+    static bool ShowDecision(List<BoardForcePrompt> prompts, AppSettings s)
     {
-        if (!UserSession.IsStudent) return;
+        if (!UserSession.IsStudent) return false;
         if (_decisionFull == null)
         {
             _decisionFull = new BoardDecisionFullScreenWindow();
-            _decisionFull.Closed += (_, _) => _decisionFull = null;
+            _decisionFull.Closed += (_, _) =>
+            {
+                _decisionFull = null;
+                // 收起后如果还有没裁的单，交回右下角小卡（否则老师再也看不到它）
+                OnDecisionFullScreenClosed();
+            };
         }
-        if (_decisionFull.IsVisible) _decisionFull.Append(prompts);
-        else _decisionFull.ShowDecision(prompts, s.Reminder, "班级信息 · 等待处理");
+        var win = _decisionFull;
+        if (win == null) return false;
+        if (win.IsVisible) win.Append(prompts);
+        else win.ShowDecision(prompts, s.Reminder, "班级信息 · 等待处理");
+        // ShowDecision 在一条可显示的提示都没有时会立刻 Close()，那时的不能算「留在屏幕上」
+        return _decisionFull != null && _decisionFull.IsVisible;
     }
 
     /// <summary>老单：复用「课表变化提醒」的整屏窗与外观，15 秒自动关闭。</summary>
@@ -453,6 +523,17 @@ public class BoardSyncPopup : Window
         close.MouseLeftButtonUp += (_, _) => Close();
         Wpf.DockPanel.SetDock(close, Wpf.Dock.Right);
         head.Children.Add(close);
+
+        // ★ 停止播报小胶囊（r264）：摆在 × 的左边。播报常常在卡片弹出来之前就开始了，
+        //   老师看着卡上的「收到班级内容变更单」，耳边还在念 —— 必须就地能按停，
+        //   不能要求他先去悬浮课表上找那个没人认识的小喇叭。
+        var stopVoice = new VoiceStopChip
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+        };
+        Wpf.DockPanel.SetDock(stopVoice, Wpf.Dock.Right);
+        head.Children.Add(stopVoice);
 
         Wpf.DockPanel.SetDock(_badge, Wpf.Dock.Right);
         head.Children.Add(_badge);

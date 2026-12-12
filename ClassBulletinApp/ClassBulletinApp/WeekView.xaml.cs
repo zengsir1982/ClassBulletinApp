@@ -49,6 +49,17 @@ public partial class WeekView : System.Windows.Controls.UserControl
 
     private string? _selectedName;     // 当前显示的班级名或教师名
     private bool _isTeacher;           // true = 显示教师个人课表（只读）
+    // 会话级「临时看别班」：只活在内存里，重启复原；绝写不进 settings.json。
+    // static 是为了同一进程里主控制面板与独立周窗口口径一致（独立窗口本身不显示选择器）。
+    private static string? _sessionBrowseClass;
+    /// <summary>
+    /// 会话级「临时看某位教师的个人课表」：教室机顶栏的教师下拉已收起，这里是唯一入口。
+    /// <para>★ 只用内存，绝不写 <c>ScheduleKind</c> / <c>SelectedTeacher</c> ——
+    /// 那是「这台机器现在显示什么」的持久口径，临时看一眼不能把它改掉。</para>
+    /// </summary>
+    private static string? _sessionBrowseTeacher;
+    private bool _browseGuard;
+    private bool _browseUnlocked;      // 显式解除只读，只在当前会话有效
     private string _semesterStart = "";
     private DateTime _monday;          // 这一周的「第一天」（跟着周起始日设置，默认周日）
     /// <summary>第一次构建前，_monday 是构造函数用默认周起始日算的，不能拿来对齐（r133）。</summary>
@@ -172,12 +183,190 @@ public partial class WeekView : System.Windows.Controls.UserControl
 
     private void ApplyModeHint()
     {
+        RefreshBrowseUi();
         if (!IsLoaded || TxtHint == null) return;
         TxtHint.Text = Mode == WeekViewMode.Manage
-            ? (_isTeacher
-                ? "当前显示的是教师个人周课表（只读）：格子中的第二行为所教班级，双击班级名称可切换到该班级的周课表。要安排调课 / 代课，请先到顶栏「班级」下拉切换到对应班级。"
-                : "操作：鼠标按住课卡直接拖；手指按住课卡 0.5 秒（浮起）再拖 —— 目标有课则互换，为空则移动并清空原格。手指原地按住松手 = 右键（打开调课安排）；快速划动 / 双指划动 = 滚动。双击教师姓名 = 切换到该教师的个人周课表。橙色=调课，蓝色=代课。")
+            ? (ViewIsTeacherMode
+                ? "当前显示的是教师个人周课表（只读）：格子第二行为所教班级，双击班级名称可切回该班级的周课表。要安排调课 / 代课，请先切到对应班级。"
+                : BoardSyncService.IsClassroomMachine
+                  ? $"本班课表固定在「{LockedClass}」。要看其它班或某位老师的课表，用上方「临时看」（班级 / 教师），也可以双击格子里的姓名；只换这张课表、重启复原。浏览别班默认只读（可「解除只读」），教师课表恒只读。"
+                  : "操作：鼠标按住课卡直接拖；手指按住课卡 0.5 秒（浮起）再拖 —— 目标有课则互换，为空则移动并清空原格。手指原地按住松手 = 右键（打开调课安排）；快速划动 / 双指划动 = 滚动。双击教师姓名 = 切换到该教师的个人周课表。橙色=调课，蓝色=代课。")
             : "操作：鼠标按住直接拖；手指按住 0.5 秒浮起再拖 —— 目标有课则互换，为空则移动并清空原格。手指原地按住松手 = 右键（清除本格调课）；快速划动 / 双指划动 = 滚动。";
+    }
+
+    // ---------- 教室机临时查课表（会话级，不落盘） ----------
+
+    private bool CanBrowseClassHere
+        => BoardSyncService.IsClassroomMachine && Mode == WeekViewMode.Manage && !_isTeacher;
+
+    private string LockedClass => BoardSyncService.LockedClassKey();
+
+    /// <summary>现在看的是教师个人课表（可能是设置里的持久状态，也可能是「临时看」选出来的）。</summary>
+    private bool ViewIsTeacherMode
+        => _isTeacher || (CanBrowseClassHere && !string.IsNullOrWhiteSpace(_sessionBrowseTeacher));
+
+    /// <summary>
+    /// 当前渲染用的名字：教师视图 = 教师名；否则 = 临时看别班 / 本班。
+    /// <para>★ 全文件里「拿数据、写调代课、标标题」都用它，别再用 <c>_selectedName</c>，
+    /// 否则临时看的名字和取数的名字会分叉。</para>
+    /// </summary>
+    private string ViewClassName
+    {
+        get
+        {
+            if (CanBrowseClassHere)
+            {
+                if (!string.IsNullOrWhiteSpace(_sessionBrowseTeacher)) return _sessionBrowseTeacher!;
+                if (!string.IsNullOrWhiteSpace(_sessionBrowseClass)) return _sessionBrowseClass!;
+            }
+            return _selectedName ?? "";
+        }
+    }
+
+    private bool IsBrowsingOtherClass()
+        => CanBrowseClassHere && string.IsNullOrWhiteSpace(_sessionBrowseTeacher)
+           && !string.IsNullOrWhiteSpace(_sessionBrowseClass)
+           && !string.Equals(_sessionBrowseClass, LockedClass, StringComparison.Ordinal);
+
+    /// <summary>临时看的是某位教师（不是本班课表）：一律只读，不提供「解除只读」。</summary>
+    private bool IsBrowsingOtherTeacher()
+        => CanBrowseClassHere && !string.IsNullOrWhiteSpace(_sessionBrowseTeacher);
+
+    private void PopulateBrowseCombo()
+    {
+        if (CbBrowseClass == null) return;
+        var sf = Store.LoadSchedule();
+        var names = sf?.Classes.Select(c => c.ClassName)
+                        .Where(n => !string.IsNullOrWhiteSpace(n))
+                        .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList()
+                    ?? new List<string>();
+        string? cur = IsBrowsingOtherClass() ? _sessionBrowseClass : LockedClass;
+        if (string.IsNullOrWhiteSpace(cur)) cur = _selectedName;
+
+        // 教师名单：优先用教师课表里整理出来的教师（和「教师」下拉同一口径）
+        var tNames = new List<string>();
+        try
+        {
+            var ts = Store.LoadTeacherSchedule();
+            if (ts != null)
+                tNames = ts.Classes.Select(c => c.ClassName).Where(n => !string.IsNullOrWhiteSpace(n))
+                          .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        }
+        catch { }
+        string? tCur = _sessionBrowseTeacher;
+
+        _browseGuard = true;
+        try
+        {
+            CbBrowseClass.ItemsSource = names;
+            CbBrowseClass.SelectedItem = !string.IsNullOrWhiteSpace(cur) && names.Contains(cur!) ? cur : null;
+            if (CbBrowseClass.SelectedItem == null && names.Count > 0 && string.IsNullOrWhiteSpace(_sessionBrowseClass))
+                CbBrowseClass.SelectedItem = names.Contains(LockedClass) ? LockedClass : null;
+
+            if (CbBrowseTeacher != null)
+            {
+                CbBrowseTeacher.ItemsSource = tNames;
+                CbBrowseTeacher.IsEnabled = tNames.Count > 0;
+                CbBrowseTeacher.SelectedItem = !string.IsNullOrWhiteSpace(tCur) && tNames.Contains(tCur!) ? tCur : null;
+                if (CbBrowseTeacher.SelectedItem == null && tNames.Count == 0)
+                    CbBrowseTeacher.ToolTip = "还没有教师个人课表：请先在「数据管理」导入全校课表。";
+                else CbBrowseTeacher.ToolTip = "看某位教师的个人周课表（只读，会话级，重启复原）。";
+            }
+        }
+        finally { _browseGuard = false; }
+    }
+
+    private void RefreshBrowseUi()
+    {
+        bool show = CanBrowseClassHere;
+        if (BrowseClassPanel != null) BrowseClassPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        // 教师视图一律只读：不给「解除只读」，免得以为能改别班/别人的课表
+        bool other = IsBrowsingOtherClass();
+        if (BtnUnlockBrowse != null)
+        {
+            BtnUnlockBrowse.Visibility = show && other && !IsBrowsingOtherTeacher()
+                ? Visibility.Visible : Visibility.Collapsed;
+            BtnUnlockBrowse.Content = _browseUnlocked ? "恢复只读" : "解除只读";
+        }
+        if (CbBrowseClass != null) CbBrowseClass.IsEnabled = show;
+        if (CbBrowseTeacher != null) CbBrowseTeacher.IsEnabled = show && CbBrowseTeacher.Items.Count > 0;
+        // 只要不在本班（看别班或看老师）就给「回本班」：下拉停在同一个选项上不会再触发选择事件，
+        // 没有这枚按钮就得先选别的班再选回来
+        if (BtnBackOwn != null)
+            BtnBackOwn.Visibility = show && (IsBrowsingOtherClass() || IsBrowsingOtherTeacher())
+                ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>结束临时看，回到本机锁定班级。</summary>
+    private void BtnBackOwn_Click(object sender, RoutedEventArgs e)
+    {
+        _sessionBrowseClass = null;
+        _sessionBrowseTeacher = null;
+        _browseUnlocked = false;
+        PopulateBrowseCombo();
+        RefreshBrowseUi();
+        Rebuild();
+        TxtStatus.Text = $"已回到本班「{LockedClass}」的周课表。";
+    }
+
+    private void CbBrowseClass_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_browseGuard || !CanBrowseClassHere) return;
+        var cls = CbBrowseClass.SelectedItem as string;
+        _sessionBrowseClass = string.IsNullOrWhiteSpace(cls)
+                              || string.Equals(cls, LockedClass, StringComparison.Ordinal)
+            ? null : cls!.Trim();
+        _sessionBrowseTeacher = null;  // 选班级就退出教师视图
+        _browseUnlocked = false;       // 换一个班就重新上锁，不能把解除状态带过去
+        RefreshBrowseUi();
+        Rebuild();
+        TxtStatus.Text = IsBrowsingOtherClass()
+            ? $"正在临时查看「{ViewClassName}」的周课表：默认只读，不影响本班公告数据；重启后复原。"
+            : $"已回到本班「{LockedClass}」的周课表。";
+    }
+
+    private void CbBrowseTeacher_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_browseGuard || !CanBrowseClassHere) return;
+        var t = CbBrowseTeacher?.SelectedItem as string;
+        _sessionBrowseTeacher = string.IsNullOrWhiteSpace(t) ? null : t!.Trim();
+        if (_sessionBrowseTeacher != null) _sessionBrowseClass = null;   // 教师视图和班级视图二选一
+        _browseUnlocked = false;
+        RefreshBrowseUi();
+        Rebuild();
+        TxtStatus.Text = IsBrowsingOtherTeacher()
+            ? $"正在临时查看教师「{ViewClassName}」的个人周课表（只读）。要看班级课表请把「教师」一栏清空。"
+            : $"已回到本班「{LockedClass}」的周课表。";
+    }
+
+    private void BtnUnlockBrowse_Click(object sender, RoutedEventArgs e)
+    {
+        if (!IsBrowsingOtherClass()) return;
+        _browseUnlocked = !_browseUnlocked;
+        RefreshBrowseUi();
+        TxtStatus.Text = _browseUnlocked
+            ? $"已临时解除只读：你正在查看「{ViewClassName}」的周课表。此处修改只写入本机，不会同步给「{ViewClassName}」教室机。"
+            : "已恢复只读：临时浏览其它班课表时不会改到别班数据。";
+    }
+
+    /// <summary>当前周课表是否可编辑：默认只读闸 + 账号权限闸，两道都要过。</summary>
+    private bool CanEditCurrentWeek()
+    {
+        // 教师个人课表恒只读（临时看他人课表更不可能改）
+        if (ViewIsTeacherMode) return false;
+        if (IsBrowsingOtherClass() && !_browseUnlocked) return false;
+        return BoardSyncService.CanEditLocalClass(ViewClassName);
+    }
+
+    private string DenyCurrentWeek()
+    {
+        if (ViewIsTeacherMode)
+            return BoardSyncService.IsClassroomMachine && !_isTeacher
+                ? $"正在临时查看教师「{ViewClassName}」的个人周课表，只读；要改课请把「临时看」的教师一栏清空，回到本班课表。"
+                : "教师个人周课表为只读：如需安排调课 / 代课，请先切换到对应班级。";
+        if (IsBrowsingOtherClass() && !_browseUnlocked)
+            return $"正在临时查看「{ViewClassName}」的周课表，默认只读；确需修改请点工具条「解除只读」。修改只写入本机，不会同步给该班教室机。";
+        return BoardSyncService.DenyEditLocalClass(ViewClassName);
     }
 
     // ---------- 构建 ----------
@@ -199,8 +388,14 @@ public partial class WeekView : System.Windows.Controls.UserControl
     {
         var s = Store.LoadSettings();
         _isTeacher = string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
-        _selectedName = _isTeacher ? s.SelectedTeacher : s.SelectedClass;
+        // ★ 教室机的班级课表恒按本机锁定班级，不让兼容字段 SelectedClass 把显示带偏。
+        string locked = LockedClass;
+        _selectedName = _isTeacher ? s.SelectedTeacher
+                       : BoardSyncService.IsClassroomMachine && !string.IsNullOrWhiteSpace(locked)
+                         ? locked : s.SelectedClass;
         _semesterStart = s.SemesterStartMonday;
+        PopulateBrowseCombo();
+        RefreshBrowseUi();
 
         // 周起始日可能在「显示设置」里被改过：重新对齐当前显示周的第一天
         // （对齐是幂等的：本来就是该周首日时不会移动）
@@ -221,27 +416,29 @@ public partial class WeekView : System.Windows.Controls.UserControl
         ApplyModeHint();   // 依赖 _isTeacher 提供正确的操作提示
 
         // 教师个人课表与班级课表分别取自各自的存储
+        // ★ r258：这里的「教师视图」= 设置里的持久状态，或「临时看」选中的某位教师。
+        bool teacherView = ViewIsTeacherMode;
         var rawOverrides = Store.LoadOverrides();
-        var schedule = _isTeacher ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
+        var schedule = teacherView ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
         // 教师模式：把班级层面的调课/代课记录（含临时课表导入的）换算到这位教师身上，
         // 使周视图优先反映临时课表的最新安排
-        var overrides = _isTeacher
-            ? TeacherOverrideApplier.BuildTeacherOverrides(schedule, _selectedName, rawOverrides)
+        var overrides = teacherView
+            ? TeacherOverrideApplier.BuildTeacherOverrides(schedule, ViewClassName, rawOverrides)
             : rawOverrides;
 
-        string targetLabel = _isTeacher ? "教师" : "班级";
+        string targetLabel = teacherView ? "教师" : "班级";
         if (schedule == null || schedule.Classes.Count == 0)
         {
-            TxtStatus.Text = _isTeacher
+            TxtStatus.Text = teacherView
                 ? "尚无教师个人课表：请先在「数据管理」导入全校课表（会自动整理出教师课表）或导入单个教师课表。"
                 : "尚未导入课表，请先在控制面板「数据管理」导入课表。";
             WeekGrid.Children.Clear();
             TxtWeekRange.Text = "";
             return;
         }
-        if (string.IsNullOrEmpty(_selectedName))
+        if (string.IsNullOrEmpty(ViewClassName))
         {
-            TxtStatus.Text = _isTeacher
+            TxtStatus.Text = teacherView
                 ? "请先在控制面板顶栏的「教师」下拉中选择一位教师。"
                 : "请先在控制面板选择班级。";
             WeekGrid.Children.Clear();
@@ -249,15 +446,19 @@ public partial class WeekView : System.Windows.Controls.UserControl
             return;
         }
 
-        var data = WeekBuilder.BuildWeek(_selectedName, _semesterStart, schedule, overrides, _monday);
+        var data = WeekBuilder.BuildWeek(ViewClassName, _semesterStart, schedule, overrides, _monday);
         BuildGrid(data);
         // 教学周序号按"这一周里占多数的那一周"算：取中间那天（周起始日不同时，
         // 直接用第一天会落到上一教学周，例如周日开头时周日属于上一个教学周）
         int weekNo = WeekHelper.TeachingWeek(_monday.AddDays(3), _semesterStart);
-        TxtWeekRange.Text = $"第{weekNo}周　{_monday:MM月dd日} - {_monday.AddDays(6):MM月dd日}　{_selectedName}（{targetLabel}）";
-        TxtStatus.Text = _isTeacher
-            ? $"当前显示教师「{_selectedName}」的周课表（只读；如需查看某班请到顶栏「班级」下拉切换）。"
-            : "";
+        TxtWeekRange.Text = $"第{weekNo}周　{_monday:MM月dd日} - {_monday.AddDays(6):MM月dd日}　{ViewClassName}（{targetLabel}）";
+        TxtStatus.Text = teacherView
+            ? (IsBrowsingOtherTeacher()
+                ? $"正在临时查看教师「{ViewClassName}」的个人周课表（只读，重启后复原）。"
+                : $"当前显示教师「{ViewClassName}」的周课表（只读）。")
+            : IsBrowsingOtherClass()
+              ? $"正在临时查看「{ViewClassName}」的周课表（默认只读，重启后复原）。"
+              : "";
 
     }
 
@@ -408,7 +609,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
             //       同一格会同时出现在周三和周六两列，语义混乱，所以只读。
             Cursor = (cell.IsMakeupColumn || cell.IsOffColumn)
                 ? WpfCursors.Arrow
-                : ((cell.HasLesson || (Mode == WeekViewMode.Manage && !_isTeacher))
+                : ((cell.HasLesson || (Mode == WeekViewMode.Manage && !ViewIsTeacherMode))
                     ? WpfCursors.Hand : WpfCursors.Arrow)
         };
 
@@ -452,7 +653,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
                     Background = WpfBrushes.Transparent,
                     Cursor = WpfCursors.Hand,
                     Margin = new System.Windows.Thickness(0, 2, 0, 0),
-                    ToolTip = "双击切换到该" + (_isTeacher ? "班级" : "教师") + "的周课表"
+                    ToolTip = "双击切换到该" + (ViewIsTeacherMode ? "班级" : "教师") + "的周课表"
                 };
                 tbName.MouseLeftButtonDown += (s, e) =>
                 {
@@ -502,9 +703,9 @@ public partial class WeekView : System.Windows.Controls.UserControl
                     ? "这一天在校历里设为「放假」，不排课。要上课请先在「校历 / 调休」里改掉。"
                     : "调休补课列是只读的：这天本来就是按别的星期的课表上课，调课请到对应那一列（或「校历 / 调休」里取消沿用调课）。";
             }
-            else if (_isTeacher)
+            else if (ViewIsTeacherMode)
             {
-                TxtStatus.Text = "教师个人周课表为只读：如需安排调课 / 代课，请先到顶栏「班级」下拉切换到对应班级。";
+                TxtStatus.Text = DenyCurrentWeek();
             }
             else if (Mode == WeekViewMode.Manage) OpenArrangeEditor(cell);
             else ClearCell(cell);
@@ -518,10 +719,21 @@ public partial class WeekView : System.Windows.Controls.UserControl
     private void SwitchFromCell(WeekCell cell)
     {
         if (string.IsNullOrEmpty(cell.Teacher)) return;
-        string fromLabel = _isTeacher ? "班级" : "教师";
+
+        // ★ r258：教室机不再「拒绝」，改成切到「临时看」。
+        //   拒绝的理由本来是对的（本机班级身份不能被课表格子改掉），但用户要的是「还能点」——
+        //   那就在这里把会话级临时视图切过去：不写 SelectedClass / ScheduleKind，重启照旧复原。
+        if (BoardSyncService.IsClassroomMachine)
+        {
+            SwitchBrowseTarget(cell);
+            return;
+        }
+
+        bool teacherView = ViewIsTeacherMode;
+        string fromLabel = teacherView ? "班级" : "教师";
 
         // 切到教师前先确认该教师有个人课表数据
-        if (!_isTeacher)
+        if (!teacherView)
         {
             var ts = Store.LoadTeacherSchedule();
             if (ts == null || !ts.Classes.Any(c => c.ClassName == cell.Teacher))
@@ -532,25 +744,66 @@ public partial class WeekView : System.Windows.Controls.UserControl
         }
 
         var s = Store.LoadSettings();
-        if (_isTeacher) { s.ScheduleKind = "Class"; s.SelectedClass = cell.Teacher; }
+        if (teacherView) { s.ScheduleKind = "Class"; s.SelectedClass = cell.Teacher; }
         else { s.ScheduleKind = "Teacher"; s.SelectedTeacher = cell.Teacher; }
         Store.SaveSettings(s);
         AppEvents.RaiseScheduleChanged();   // Rebuild 同步执行，_isTeacher 已是新状态
 
-        TxtStatus.Text = _isTeacher
+        TxtStatus.Text = teacherView
             ? $"已从{fromLabel}课表切换到教师「{cell.Teacher}」的个人周课表。"
             : $"已从{fromLabel}课表切换到班级「{cell.Teacher}」的周课表。";
+    }
+
+    /// <summary>
+    /// 教室机里双击格子第二行（教师名 / 班级名）：切「临时看」，不碰任何落盘设置。
+    /// <para>★ 教师课表那一路恒只读 —— 别人的课表不该在这台机器上被改；
+    /// 班级那一路沿用「默认只读 + 显式解除」。</para>
+    /// </summary>
+    private void SwitchBrowseTarget(WeekCell cell)
+    {
+        string name = cell.Teacher.Trim();
+        if (name.Length == 0) return;
+
+        if (ViewIsTeacherMode && !_isTeacher)
+        {
+            // 教师课表里双击的是班级名 → 回到看那个班
+            _sessionBrowseTeacher = null;
+            _sessionBrowseClass = string.Equals(name, LockedClass, StringComparison.Ordinal) ? null : name;
+            _browseUnlocked = false;
+            PopulateBrowseCombo();
+            RefreshBrowseUi();
+            Rebuild();
+            TxtStatus.Text = IsBrowsingOtherClass()
+                ? $"已切到「{name}」的周课表（临时看，默认只读）。要看回本班请把「班级」一栏选回「{LockedClass}」。"
+                : $"已回到本班「{LockedClass}」的周课表。";
+            return;
+        }
+
+        // 班级课表里双击的是教师名 → 看这位教师的个人课表（只读）
+        var ts = Store.LoadTeacherSchedule();
+        if (ts == null || !ts.Classes.Any(c => c.ClassName == name))
+        {
+            TxtStatus.Text = $"教师「{name}」暂无个人课表数据（可在「数据管理」导入全校课表自动整理）。";
+            return;
+        }
+        _sessionBrowseTeacher = name;
+        _sessionBrowseClass = null;
+        _browseUnlocked = false;
+        PopulateBrowseCombo();
+        RefreshBrowseUi();
+        Rebuild();
+        TxtStatus.Text = $"已切到教师「{name}」的个人周课表（临时看，只读）。清空「教师」一栏即可回到本班课表。";
     }
 
     // ---------- 安排调课/代课（右键，Manage 模式） ----------
     private void OpenArrangeEditor(WeekCell cell)
     {
-        if (string.IsNullOrEmpty(_selectedName)) return;
+        if (string.IsNullOrEmpty(ViewClassName)) return;
 
-        // 班主任只能改自己班；电教管理员 / 游客不能改任何班
-        if (!_isTeacher && !UserSession.CanEditClass(_selectedName))
+        // 默认只读闸（临时浏览别班）+ 账号权限闸；失败必须明说原因，不能静默 return
+        if (!CanEditCurrentWeek())
         {
-            TxtStatus.Text = UserSession.DenyEditClass(_selectedName);
+            TxtStatus.Text = DenyCurrentWeek();
             return;
         }
 
@@ -565,7 +818,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
             IsOverridden = cell.IsOverridden,
             OverrideType = cell.Type
         };
-        var w = new LessonOverrideWindow(_selectedName, cell.DayIdx, cell.Period, current, schedule, _monday)
+        var w = new LessonOverrideWindow(ViewClassName, cell.DayIdx, cell.Period, current, schedule, _monday)
         {
             Owner = Window.GetWindow(this),
             Topmost = true
@@ -581,18 +834,18 @@ public partial class WeekView : System.Windows.Controls.UserControl
     // ---------- 清除单格（Float 右键） ----------
     private void ClearCell(WeekCell cell)
     {
-        if (string.IsNullOrEmpty(_selectedName)) return;
+        if (string.IsNullOrEmpty(ViewClassName)) return;
 
-        if (!UserSession.CanEditClass(_selectedName))
+        if (!CanEditCurrentWeek())
         {
-            TxtStatus.Text = UserSession.DenyEditClass(_selectedName);
+            TxtStatus.Text = DenyCurrentWeek();
             return;
         }
 
         var list = Store.LoadOverrides();
         // ★ 只清「当前显示周」这一格：以前按班级+节次无条件删，会把其他周同一格的记录一起删掉
         var (ws, we) = WeekHelper.WeekWindowOf(_monday);
-        int n = list.RemoveAll(o => o.ClassName == _selectedName && o.DayIdx == cell.DayIdx
+        int n = list.RemoveAll(o => o.ClassName == ViewClassName && o.DayIdx == cell.DayIdx
                                     && o.Period == cell.Period && o.OverlapsRange(ws, we));
         if (n > 0) Store.SaveOverrides(list);
         AppEvents.RaiseScheduleChanged();
@@ -1267,6 +1520,81 @@ public partial class WeekView : System.Windows.Controls.UserControl
         Drive(new System.Windows.Point(center.X + 70, center.Y + 55), null);
     }
 
+    /// <summary>诊断用：设一个会话级临时班级，不写盘、重启即失。</summary>
+    internal void DiagSetBrowseClass(string? className)
+    {
+        _sessionBrowseClass = string.IsNullOrWhiteSpace(className) ? null : className.Trim();
+        _sessionBrowseTeacher = null;          // 班级视图和教师视图二选一
+        _browseUnlocked = false;
+        Rebuild();
+        RefreshBrowseUi();
+    }
+
+    /// <summary>诊断用：模拟「临时看某位教师」。</summary>
+    internal void DiagSetBrowseTeacher(string? teacher)
+    {
+        _sessionBrowseTeacher = string.IsNullOrWhiteSpace(teacher) ? null : teacher.Trim();
+        if (_sessionBrowseTeacher != null) _sessionBrowseClass = null;
+        _browseUnlocked = false;
+        Rebuild();
+        RefreshBrowseUi();
+    }
+
+    /// <summary>诊断用：模拟「解除只读 / 恢复只读」按钮。</summary>
+    internal void DiagSetBrowseUnlock(bool on)
+    {
+        _browseUnlocked = on && IsBrowsingOtherClass();
+        RefreshBrowseUi();
+    }
+
+    /// <summary>验「临时看别班只换课表、默认只读、显式解除后仍过账号闸」。</summary>
+    internal string DiagBrowseProbe()
+    {
+        Rebuild();
+        bool panel = BrowseClassPanel?.Visibility == Visibility.Visible;
+        bool other = IsBrowsingOtherClass();
+        bool lockedView = string.Equals(ViewClassName, LockedClass, StringComparison.Ordinal);
+        bool defaultReadOnly = !CanEditCurrentWeek();
+        bool unlockVisible = BtnUnlockBrowse?.Visibility == Visibility.Visible;
+
+        DiagSetBrowseUnlock(true);
+        // 解除只读不是绕过账号权限：解除后仍要过 UserSession / 本机电教管理员白名单。
+        bool unlockFollowsAccount = CanEditCurrentWeek() == BoardSyncService.CanEditLocalClass(ViewClassName);
+        DiagSetBrowseUnlock(false);
+
+        // r258：临时看「教师」—— 教师视图必须恒只读、且不摆「解除只读」
+        bool teacherOk = true;
+        try
+        {
+            var ts = Store.LoadTeacherSchedule();
+            string? t = ts?.Classes.Select(c => c.ClassName)
+                             .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+            if (!string.IsNullOrWhiteSpace(t))
+            {
+                DiagSetBrowseTeacher(t);
+                teacherOk = IsBrowsingOtherTeacher()
+                            && ViewIsTeacherMode
+                            && string.Equals(ViewClassName, t, StringComparison.Ordinal)
+                            && !CanEditCurrentWeek()
+                            && BtnUnlockBrowse?.Visibility != Visibility.Visible;
+                DiagSetBrowseTeacher(null);
+            }
+        }
+        catch { teacherOk = false; }
+
+        DiagSetBrowseClass(null);
+        bool backToOwn = string.Equals(ViewClassName, LockedClass, StringComparison.Ordinal)
+                         && CanEditCurrentWeek();
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"locked={LockedClass} panel={panel} other={other} defaultReadOnly={defaultReadOnly} unlockBtn={unlockVisible}");
+        sb.AppendLine($"unlockFollowsAccount={unlockFollowsAccount} teacherReadOnly={teacherOk} backToOwn={backToOwn}");
+        sb.AppendLine("RESULT=" + (panel && other && defaultReadOnly && unlockVisible && unlockFollowsAccount
+                                   && teacherOk && backToOwn
+            ? "OK" : "FAIL"));
+        return sb.ToString();
+    }
+
     /// <summary>
     /// 诊断用（<c>--week-check</c>）：验证周课表的手势改造是否成立。
     /// 纯内存演练，不写任何调代课数据。重点看五件事：
@@ -1405,12 +1733,13 @@ public partial class WeekView : System.Windows.Controls.UserControl
     private void ApplyDrag(WeekCell src, WeekCell tgt)    {
         if (_isTeacher) return;   // 教师课表只读
         if (src.DayIdx == tgt.DayIdx && src.Period == tgt.Period) return;
-        if (string.IsNullOrEmpty(_selectedName)) return;
+        if (string.IsNullOrEmpty(ViewClassName)) return;
 
-        if (!UserSession.CanEditClass(_selectedName))
+        if (!CanEditCurrentWeek())
         {
-            TxtStatus.Text = UserSession.DenyEditClass(_selectedName);
-            Rebuild();    // 把拖到一半的视觉状态复原
+            string why = DenyCurrentWeek();
+            Rebuild();              // 把拖到一半的视觉状态复原
+            TxtStatus.Text = why;   // Rebuild 会清状态栏，提示必须补在它后面
             return;
         }
 
@@ -1451,29 +1780,29 @@ public partial class WeekView : System.Windows.Controls.UserControl
             TxtStatus.Text = "教师个人周课表不含调课记录；请使用顶栏「班级」下拉切换到班级后再清除。";
             return;
         }
-        if (string.IsNullOrEmpty(_selectedName)) return;
+        if (string.IsNullOrEmpty(ViewClassName)) return;
 
-        if (!UserSession.CanEditClass(_selectedName))
+        if (!CanEditCurrentWeek())
         {
-            TxtStatus.Text = UserSession.DenyEditClass(_selectedName);
+            TxtStatus.Text = DenyCurrentWeek();
             return;
         }
 
         var (ws, we) = WeekHelper.WeekWindowOf(_monday);
         var targets = Store.LoadOverrides()
-                           .Where(o => o.ClassName == _selectedName && o.OverlapsRange(ws, we)).ToList();
+                           .Where(o => o.ClassName == ViewClassName && o.OverlapsRange(ws, we)).ToList();
         if (targets.Count == 0)
         {
             TxtStatus.Text = $"本周（{ws:M/d}–{we:M/d}）没有调课记录。";
             return;
         }
         var r = WpfMessageBox.Show(
-            $"确定清除「{_selectedName}」在 {ws:M/d}–{we:M/d} 这一周的 {targets.Count} 条调课 / 代课 / 调空记录吗？\n" +
+            $"确定清除「{ViewClassName}」在 {ws:M/d}–{we:M/d} 这一周的 {targets.Count} 条调课 / 代课 / 调空记录吗？\n" +
             "其他周的记录不受影响；此操作不可撤销。",
             "清除本周调课", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
         if (r != MessageBoxResult.OK) return;
         var list = Store.LoadOverrides();
-        int n = list.RemoveAll(o => o.ClassName == _selectedName && o.OverlapsRange(ws, we));
+        int n = list.RemoveAll(o => o.ClassName == ViewClassName && o.OverlapsRange(ws, we));
         Store.SaveOverrides(list);
         AppEvents.RaiseScheduleChanged();
         Rebuild();
@@ -1483,29 +1812,29 @@ public partial class WeekView : System.Windows.Controls.UserControl
     private void Upsert(List<LessonOverride> list, ScheduleFile? schedule,
                         int dayIdx, int period, string subject, string teacher, string location, string type, bool isEmpty)
     {
-        if (string.IsNullOrEmpty(_selectedName)) return;
+        if (string.IsNullOrEmpty(ViewClassName)) return;
 
         // ★ 周视图里改的是「当前显示的这一周」（设计 D13：临时层带生效区间）
         var (ws, we) = WeekHelper.WeekWindowOf(_monday);
 
         // ★ 拖回原位 = 取消调代：与底表该格完全一致时，这条记录不该留下标记
         //   （以前会留一条"内容是原课"的覆盖，格子上一直挂着「已调课」角标）
-        if (IsSameAsBase(schedule, _selectedName, dayIdx, period, subject, teacher, location, isEmpty))
+        if (IsSameAsBase(schedule, ViewClassName, dayIdx, period, subject, teacher, location, isEmpty))
         {
-            list.RemoveAll(o => o.ClassName == _selectedName && o.DayIdx == dayIdx && o.Period == period
+            list.RemoveAll(o => o.ClassName == ViewClassName && o.DayIdx == dayIdx && o.Period == period
                                 && o.Source == "manual" && o.OverlapsRange(ws, we));
             return;
         }
 
         // 只清本周该格的手工记录；其他周、以及远程/导入来源不动
-        list.RemoveAll(o => o.ClassName == _selectedName && o.DayIdx == dayIdx && o.Period == period
+        list.RemoveAll(o => o.ClassName == ViewClassName && o.DayIdx == dayIdx && o.Period == period
                             && o.Source == "manual" && o.OverlapsRange(ws, we));
 
         if (isEmpty)
         {
             list.Add(new LessonOverride
             {
-                ClassName = _selectedName, DayIdx = dayIdx, Period = period,
+                ClassName = ViewClassName, DayIdx = dayIdx, Period = period,
                 IsEmpty = true, Type = "调", Source = "manual",
                 ValidFrom = DateOnly.FromDateTime(ws), ValidTo = DateOnly.FromDateTime(we),
                 UpdatedAt = DateTime.Now
@@ -1515,7 +1844,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
         {
             list.Add(new LessonOverride
             {
-                ClassName = _selectedName, DayIdx = dayIdx, Period = period,
+                ClassName = ViewClassName, DayIdx = dayIdx, Period = period,
                 Subject = subject, Teacher = teacher, Location = location,
                 Type = string.IsNullOrEmpty(type) ? "调" : type, Source = "manual",
                 ValidFrom = DateOnly.FromDateTime(ws), ValidTo = DateOnly.FromDateTime(we),

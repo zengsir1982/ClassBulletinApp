@@ -243,7 +243,7 @@ public static class ScheduleChangeWatcher
         {
             if (r.PlaySound) System.Media.SystemSounds.Exclamation.Play();
             if (r.ChangeVoice)
-                VoiceSpeaker.Speak("课表有变化，" + summary, r.VoiceName, r.VoiceRate, r.VoiceVolume);
+                VoiceSpeaker.Speak("课表有变化，" + summary, r.VoiceName, r.VoiceRate, r.VoiceVolume, VoiceSource.Schedule);
 
             if (r.ChangeFullScreen)
             {

@@ -214,6 +214,15 @@ public class RolePolicy
     /// </summary>
     public bool PublishInfo { get; set; }
 
+    /// <summary>
+    /// 改本机的「订阅班级」（<c>BoardSyncClassKey</c> + <c>SelectedClass</c>，r263）。
+    /// <para>★ 这是<b>改这台机器属于哪个班</b>，不是改账号信息：教室机开机自动登录的是电教管理员，
+    /// 一个人点错，坏的不只是这块屏 —— 错班的内容会被当成本班快照写回，污染别班的数据流。
+    /// 所以出厂默认：<b>管理员恒开、班主任开（且只能改成自己当班主任的班）、科任老师与电教管理员关</b>；
+    /// 电教要能改，走发布端「下发设置」里的限时 / 一次性授权，不必给他长期能力。</para>
+    /// </summary>
+    public bool ChangeClassKey { get; set; }
+
     public RolePolicy Clone() => new()
     {
         EditSchedule = EditSchedule,
@@ -224,7 +233,8 @@ public class RolePolicy
         ManagePackage = ManagePackage,
         SendSchoolNotice = SendSchoolNotice,
         ManageUpdate = ManageUpdate,
-        PublishInfo = PublishInfo
+        PublishInfo = PublishInfo,
+        ChangeClassKey = ChangeClassKey
     };
 
     /// <summary>管理员用的全权策略（实际判定会先判 <c>IsAdmin</c>，这里只作双保险）。</summary>
@@ -238,7 +248,8 @@ public class RolePolicy
         ManagePackage = true,
         SendSchoolNotice = true,
         ManageUpdate = true,
-        PublishInfo = true
+        PublishInfo = true,
+        ChangeClassKey = true
     };
 
     /// <summary>
@@ -259,7 +270,8 @@ public class RolePolicy
             ManagePackage = true,
             SendSchoolNotice = false,
             ManageUpdate = true,
-            PublishInfo = true
+            PublishInfo = true,
+            ChangeClassKey = true
         },
         // 科任老师：默认只能查看课表 + 编辑所任教班级的作业公示与缺交名单；不能改课表、不能导数据
         // 自动更新设置默认开（与「所有账号都能改本机更新来源」一致，防止教室机变成信息孤岛）
@@ -306,6 +318,7 @@ public class RolePolicy
         if (SendSchoolNotice) on.Add("发全校通知");
         if (ManageUpdate) on.Add("自动更新设置");
         if (PublishInfo) on.Add("发布信息");
+        if (ChangeClassKey) on.Add("改本机订阅班级");
         return on.Count == 0 ? "无（只能查看/控显示）" : string.Join("、", on);
     }
 }
@@ -318,7 +331,8 @@ public class UserBook
     /// <summary>
     /// 1 = 首个多账号版本（无 <see cref="Policies"/>）；2 = 带角色权限配置；
     /// 3 = 新增「发全校通知」「自动更新设置」；4 = 新增「科任老师」角色与「数据包 / 备份恢复」能力；
-    /// 5 = 新增「发布信息」（发变更单）能力，班主任 / 科任老师默认开、电教管理员默认关。
+    /// 5 = 新增「发布信息」（发变更单）能力，班主任 / 科任老师默认开、电教管理员默认关；
+    /// 6 = 新增「改本机订阅班级」能力，管理员恒开、班主任默认开、科任 / 电教默认关。
     /// <para>★ 这个号决定"Policies 缺失"怎么解释，见 <see cref="PolicyFor"/>；
     /// 也决定升级时缺字段怎么补齐，见 <see cref="EnsurePolicyDefaults"/>。</para>
     /// </summary>
@@ -388,10 +402,14 @@ public class UserBook
         //   4→5：新增「发布信息」能力。★ 老策略里没有这个字段，反序列化得到 false；
         //         班主任 / 科任老师必须显式补成 true，否则升级后突然不能发信息（升级不该让人少权限）。
         //         电教管理员保持 false（这正是本次需求：默认没有发布权限）。
+        //   5→6：新增「改本机订阅班级」能力。★ 同上：老策略里没有这个字段，反序列化是 false，
+        //         班主任必须显式补开，否则升级后突然改不了自己班的机器（升级不该让人少权限）。
+        //         电教管理员保持 false —— 他要改，走发布端的限时 / 一次性授权。
         // 之后 Schema 已是最新，不会再进这些分支，管理员在界面上的显式关闭不会被覆盖。
         bool preV3 = Schema < 3;
         bool preV4 = Schema < 4;
         bool preV5 = Schema < 5;
+        bool preV6 = Schema < 6;
         foreach (var role in new[] { UserRole.Teacher, UserRole.SubjectTeacher, UserRole.Student })
         {
             var existing = FindPolicy(role);
@@ -412,9 +430,15 @@ public class UserBook
                     existing.PublishInfo = true;
                     changed = true;
                 }
+                // 5→6：只补班主任（管理员恒开，科任 / 电教按设计保持关）
+                if (preV6 && role == UserRole.Teacher && !existing.ChangeClassKey)
+                {
+                    existing.ChangeClassKey = true;
+                    changed = true;
+                }
             }
         }
-        if (Schema < 5) { Schema = 5; changed = true; }
+        if (Schema < 6) { Schema = 6; changed = true; }
         return changed;
     }
 

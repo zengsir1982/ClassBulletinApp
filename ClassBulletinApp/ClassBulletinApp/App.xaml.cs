@@ -26,6 +26,13 @@ public partial class App : System.Windows.Application
     /// </summary>
     internal static bool StartupLoginWasManual { get; private set; }
 
+    /// <summary>
+    /// 诊断副本目录（CB_DATA_DIR）。★ 诊断项里临时 SetAppDir(tmp) 之后必须还原到这里，
+    /// 不能写 SetAppDir(null) —— null 会退回真实 %APPDATA%，之后的诊断读写就打到老师真数据上了，
+    /// 表现为"副本里课表突然没了 / r163 旧教师表升级写盘失败"这种莫名其妙的假红。
+    /// </summary>
+    internal static string? DiagDataDir { get; private set; }
+
     /// <summary>诊断用：某个窗口句柄当前是否处于"可用"状态（被 ShowDialog 禁用就是 false）。</summary>
     [DllImport("user32.dll")]
     private static extern bool IsWindowEnabled(IntPtr hWnd);
@@ -40,7 +47,11 @@ public partial class App : System.Windows.Application
         try
         {
             var dataDir = Environment.GetEnvironmentVariable("CB_DATA_DIR");
-            if (!string.IsNullOrWhiteSpace(dataDir)) Store.SetAppDir(dataDir!.Trim().Trim('"'));
+            if (!string.IsNullOrWhiteSpace(dataDir))
+            {
+                DiagDataDir = dataDir!.Trim().Trim('"');
+                Store.SetAppDir(DiagDataDir);
+            }
         }
         catch { }
 
@@ -421,6 +432,21 @@ public partial class App : System.Windows.Application
                     "deskpinhold" => DiagDeskPinCompactShot(locked: true, hold: 0.62),
                     "deskpinholdfull" => DiagDeskPinCompactShot(locked: true, hold: 0.97),
                     "deskpineditlock" => DiagDeskPinEditShot(),
+                    "weekbrowse" => DiagWeekBrowseShot(),
+                    // r261：全屏裁决窗新版式（作业 / 通知两种内容，验「标签列 + 值列」和层次）
+                    "decisionfull" => DiagDecisionFullShot(),
+                    "decisionfullnotice" => DiagDecisionFullShot(notice: true),
+                    "decisionfulldark" => DiagDecisionFullShot(notice: true, dark: true),
+                    // r263：认班——改班窗（教室机管理员视角）与下发面板的授权组
+                    "changeclasskey" => DiagChangeClassKeyShot(),
+                    "settingspushauth" => DiagSettingsPushAuthShot(),
+                    // r263：另外两个入口（用户中心 / 信息管理）在同一台教室机上的样子
+                    "mainclasskeyuser" => DiagClassKeyCardsShot(7),
+                    "mainclasskeyinfo" => DiagClassKeyCardsShot(6),
+                    // r264：顶部播报条的三种状态（正在念 / 已停止 / 静音中）
+                    "voicebar" => DiagVoiceBarShot(),
+                    "voicebarstopped" => DiagVoiceBarShot("stopped"),
+                    "voicebarmuted" => DiagVoiceBarShot("muted"),
                     "workbench" => DiagWorkbenchView(),
                     // r255：「长内容自动换行」打开后的同一屏（与 workbench 对比看被省略号吃掉的内容）
                     "workbenchwrap" => DiagWorkbenchView(autoWrap: true),
@@ -2037,6 +2063,49 @@ public partial class App : System.Windows.Application
             }
 
             Check("MainWindow", () => new MainWindow());
+
+            // 教室机班级锁定：顶栏必须没有班级入口，订阅 / 显示 / 数据归属只认 BoardSyncClassKey；
+            // 周课表临时看别班默认只读，解除只读后仍受账号权限约束。全在内存里改设置，不写盘。
+            Check("教室机班级锁定与临时查课表", () =>
+            {
+                var w = new MainWindow();
+                var prevUser = UserSession.Current;
+                var s = Store.LoadSettings();
+                string prevKey = s.BoardSyncClassKey, prevSelected = s.SelectedClass;
+                string prevKind = s.ScheduleKind;
+                bool prevClassroom = s.BoardSyncIsClassroom;
+                try
+                {
+                    s.BoardSyncIsClassroom = true;
+                    s.BoardSyncClassKey = "八22班";
+                    s.SelectedClass = "八23班";   // 故意不一致，验锁定字段真的压得住兼容字段
+                    s.ScheduleKind = "Class";
+                    UserSession.SignIn(new ScheduleCore.Models.AppUser
+                    {
+                        Username = Store.LocalUserName,
+                        Role = ScheduleCore.Models.UserRole.Student
+                    });
+                    w.DiagRefreshClassLock();
+                    string probe = w.DiagClassLockProbe();
+                    File.AppendAllText(tracePath, probe);
+                    if (!probe.Contains("RESULT=OK")) throw new Exception("班级锁定探针失败：" + probe);
+
+                    w.WeekViewManage.DiagSetBrowseClass("八23班");
+                    string browse = w.WeekViewManage.DiagBrowseProbe();
+                    File.AppendAllText(tracePath, browse);
+                    if (!browse.Contains("RESULT=OK")) throw new Exception("周课表临时浏览探针失败：" + browse);
+                }
+                finally
+                {
+                    s.BoardSyncClassKey = prevKey;
+                    s.SelectedClass = prevSelected;
+                    s.ScheduleKind = prevKind;
+                    s.BoardSyncIsClassroom = prevClassroom;
+                    if (prevUser != null) UserSession.SignIn(prevUser); else UserSession.SignOut();
+                }
+                return w;
+            });
+
             // 控制面板拖动边沿必须有下限：XAML 给了 MinWidth/MinHeight，钩子还得把它写进
             // WM_GETMINMAXINFO 的 ptMinTrackSize（handled=true 会吞掉 WPF 自己那一步）。
             Check("MainWindow 拖动最小尺寸", () =>
@@ -2687,10 +2756,15 @@ public partial class App : System.Windows.Application
                     // ⑧ 跑马灯名额仍为 2，没被徽章挤掉；且 r132 位置已对调（按钮最左、徽章最右）
                     if (NotificationWindow.MarqueeMax != 2)
                         throw new Exception("徽章改动把跑马灯名额改了：" + NotificationWindow.MarqueeMax);
+                    // ★ r264：中间多了一列「停止播报」圆钮，所以这里不能再写死「徽章在第 2 列」——
+                    //   要断的是「按钮在最左、徽章在全部列的最右」，这才是 r132 那句口径本身。
                     var btnHide = (System.Windows.Controls.Button)w.FindName("BtnHide")!;
-                    if (System.Windows.Controls.Grid.GetColumn(btnHide) != 0
-                        || System.Windows.Controls.Grid.GetColumn(badge) != 2)
-                        throw new Exception("徽章与自动隐藏按钮的位置没对调（应为 按钮=左、徽章=右）");
+                    int btnCol = System.Windows.Controls.Grid.GetColumn(btnHide);
+                    int badgeCol = System.Windows.Controls.Grid.GetColumn(badge);
+                    int hostCols = ((System.Windows.Controls.Grid)System.Windows.Media.VisualTreeHelper
+                        .GetParent(badge)).ColumnDefinitions.Count;
+                    if (btnCol != 0 || badgeCol != hostCols - 1)
+                        throw new Exception($"徽章与自动隐藏按钮的位置没对调（按钮列={btnCol}、徽章列={badgeCol}、总列={hostCols}）");
 
                     w.DiagTodayOverrides = null; w.DiagCountdown = null; w.DiagShowCountdownBadge = null;
                     return w;
@@ -3545,11 +3619,15 @@ public partial class App : System.Windows.Application
                 var w = new MainWindow { InitialTabIndex = 0 };
                 var svc = w.DiagDeskPin;
                 if (svc == null) throw new Exception("主窗没有贴桌面服务");
-                // 编辑态角标必须在 XAML 里，且默认隐藏（浮起时才显示）
-                var badge = w.FindName("EditBadge") as System.Windows.FrameworkElement;
-                if (badge == null) throw new Exception("缺「编辑中」角标浮起看不出来");
-                if (badge.Opacity != 0)
-                    throw new Exception("编辑态角标应默认隐藏");
+                // r259：编辑态提示改到状态栏，右上角那块会挡内容的角标必须已经删掉
+                if (!w.DiagEditBadgeRemoved)
+                    throw new Exception("右上角「编辑中」角标还在，它挡着后面的按钮和卡片标题");
+                var hint = w.FindName("TxtEditHint") as System.Windows.FrameworkElement;
+                if (hint == null) throw new Exception("状态栏缺编辑态提示（浮起编辑看不出来）");
+                if (hint.Visibility != System.Windows.Visibility.Collapsed)
+                    throw new Exception("编辑态提示应默认收起");
+                if (!w.DiagEditHintInStatusBar)
+                    throw new Exception("编辑态提示没落在状态栏里");
 
                 bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
                 try
@@ -3557,17 +3635,18 @@ public partial class App : System.Windows.Application
                     Store.EnablePersistence = true;
                     Store.SuppressWrites = false;
                     _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
-                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (!w.StartDeskPin() && svc.IsActive != true)   // Show() 会先跑「开机自动贴桌面」，那一路已经把窗贴上去了
+                        throw new Exception("进贴桌面失败：" + svc.DiagLastError);
                     // 诊断机两个热键都应注册成功；独立标志任意一个为真即证明没被 && 短路吞掉
                     if (!svc.EditHotkeyOk && !svc.ExitHotkeyOk)
                         throw new Exception("两个全局热键都没注册成功");
-                    // 浮起编辑 → 角标应显示；沉回 → 角标隐藏
+                    // 浮起编辑 → 状态栏提示显示；沉回 → 收起
                     if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
-                    if (badge.Opacity != 1)
-                        throw new Exception("浮起后「编辑中」角标没显示");
+                    if (hint.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("浮起后状态栏没写「编辑中」提示");
                     if (!svc.LeaveEdit()) throw new Exception("沉回失败");
-                    if (badge.Opacity != 0)
-                        throw new Exception("沉回后「编辑中」角标没隐藏");
+                    if (hint.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("沉回后状态栏「编辑中」提示没收起");
                     w.StopDeskPin(save: false);
                 }
                 finally
@@ -3596,15 +3675,14 @@ public partial class App : System.Windows.Application
                 var w = new MainWindow { InitialTabIndex = 0 };
                 var svc = w.DiagDeskPin;
                 if (svc == null) throw new Exception("主窗没有贴桌面服务");
-                var title = w.FindName("TxtEditBadgeTitle") as System.Windows.Controls.TextBlock;
+                var title = w.FindName("TxtEditHint") as System.Windows.Controls.TextBlock;
                 var btn = w.FindName("BtnDeskPinAction") as System.Windows.FrameworkElement;
                 var badge = w.FindName("EditBadge") as System.Windows.FrameworkElement;
                 var lockBtn = w.FindName("BtnEditLock") as System.Windows.Controls.Button;
-                if (title == null) throw new Exception("编辑角标缺标题 TextBlock（5 秒预告无处显示）");
+                if (title == null) throw new Exception("状态栏缺编辑态提示（5 秒预告无处显示）");
                 if (btn == null) throw new Exception("缺右下角圆形入口按钮");
-                if (badge == null) throw new Exception("缺编辑态角标");
+                if (badge != null) throw new Exception("右上角「编辑中」角标还在（r259 起改到状态栏）");
                 if (lockBtn == null) throw new Exception("编辑态缺「锁定并沉回」按钮（触屏机上没 Ctrl+L）");
-                if (badge.IsHitTestVisible) throw new Exception("非编辑态角标不该接收点击，会挡住下面内容");
 
                 bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
                 try
@@ -3615,14 +3693,35 @@ public partial class App : System.Windows.Application
                     var s = Store.LoadSettings();
                     s.DeskPinCollapseChromeSet = true;
                     s.DeskPinCollapseChrome = true;
+                    // ★ 先关掉「开机自动贴桌面」再 Show：Show 会跑 Loaded 里的开机自启，
+                    //   它先把窗口贴上去，这里再 StartDeskPin 就会因为 IsActive 直接返回 false，
+                    //   报一句空原因的「进贴桌面失败」。
+                    s.DeskPinEnabled = false;
                     Store.SaveSettings(s);
                     _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    // ★ 必须真 Show：命中测试读的是窗口渲染树，没显示的窗口 ActualWidth 恒 0，
+                    //   胶囊量出来是 0×0，命中测试一律报 zero-size（这条诊断就这么假过了很久）。
+                    w.Show();
+                    w.UpdateLayout();
                     w.DiagSetRelockOnIdle(true);
-                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (!w.StartDeskPin() && svc.IsActive != true)   // Show() 会先跑「开机自动贴桌面」，那一路已经把窗贴上去了
+                        throw new Exception("进贴桌面失败：" + svc.DiagLastError);
                     if (w.DiagLocked) w.DiagToggleLock();   // 强制成「解锁态」
                     if (w.DiagLocked) throw new Exception("没能切到解锁态");
                     if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
-                    if (!badge.IsHitTestVisible) throw new Exception("编辑态角标没放开命中测试，锁定按钮点不到");
+                    // 命中测试读的是已经排好版的渲染树：EnterEdit 会 SetWindowPos / 换扩展样式，
+                    // 这时布局还是脏的，ActualWidth 会是 0（命中测试就报 zero-size）。
+                    w.UpdateLayout();
+                    PumpMs(120);
+                    w.UpdateLayout();
+                    if (lockBtn.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("编辑态「锁定并沉回」没显示");
+                    if (!w.DiagEditLockInBottomRight)
+                        throw new Exception("「锁定并沉回」不在右下角（应该和锁图标同一个位置）");
+                    // ★ 真正点击要先过命中测试：看得见但点不到，是 r258 用户实测的那个 bug
+                    string hit = w.DiagHitTestEditLock();
+                    if (hit != "ok")
+                        throw new Exception("「锁定并沉回」没进命中链（点了没反应）：" + hit);
 
                     // 5 秒预告：把空闲推过 25 秒（30-5），走真实 tick 分支（不是直接触发事件桩）
                     svc.DiagTickIdleAt(25.5);
@@ -3666,6 +3765,541 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r258：用户提出「锁定并沉回挡着按钮」→ 搬去右下角，且整套东西能拖开
+            Check("r258 操作坞可拖动：默认右下角 / 环与确认条与胶囊随动 / 拖完回默认", () =>
+            {
+                var w = new MainWindow();
+                try
+                {
+                    var btn = w.FindName("BtnDeskPinAction") as System.Windows.FrameworkElement;
+                    var ring = w.FindName("DeskPinHoldRingHost") as System.Windows.FrameworkElement;
+                    var confirm = w.FindName("DeskPinConfirm") as System.Windows.FrameworkElement;
+                    var lockBtn = w.FindName("BtnEditLock") as System.Windows.FrameworkElement;
+                    if (btn == null || ring == null || confirm == null || lockBtn == null)
+                        throw new Exception("操作坞元素不全（按钮/环/确认条/锁定胶囊）");
+
+                    // ★ 别拿「这台机器上存着的值」当默认值：老师把坞拖走之后 settings.json 里就是
+                    //   120.8 / 56.8，旧写法会一直报「坞默认不在右下角」（和代码对不上，纯环境噪音）。
+                    //   默认值要从「新装设置」验：两个字段为空 → 落回 12,12。
+                    var fresh = new ScheduleCore.Models.AppSettings();
+                    if (fresh.DeskPinDockRight != null || fresh.DeskPinDockBottom != null)
+                        throw new Exception("新装设置里不该预置坞锚点（应留空，靠默认 12,12）");
+                    var live = Store.LoadSettings();
+                    double expR = live.DeskPinDockRight ?? 12, expB = live.DeskPinDockBottom ?? 12;
+                    var a0 = w.DiagDockAnchor;
+                    if (Math.Abs(a0.R - expR) > 0.5 || Math.Abs(a0.B - expB) > 0.5)
+                        throw new Exception($"坞锚点没按设置落位：{a0.R},{a0.B}（应为 {expR},{expB}）");
+                    if (Math.Abs(btn.Margin.Right - expR) > 0.5 || Math.Abs(btn.Margin.Bottom - expB) > 0.5)
+                        throw new Exception($"浮动按钮边距不对：{btn.Margin.Right},{btn.Margin.Bottom}");
+                    // 环比按钮大 18（66 vs 48）→ 各退 9 才同心
+                    if (Math.Abs(ring.Margin.Right - Math.Max(0, expR - 9)) > 0.6
+                        || Math.Abs(ring.Margin.Bottom - Math.Max(0, expB - 9)) > 0.6)
+                        throw new Exception($"解锁环没和按钮同心：{ring.Margin.Right},{ring.Margin.Bottom}");
+                    if (Math.Abs(confirm.Margin.Bottom - (expB + 56)) > 0.6)
+                        throw new Exception($"确认条没挂在按钮上方：" + confirm.Margin.Bottom);
+                    if (Math.Abs(lockBtn.Margin.Bottom - (expB + 34)) > 0.6)
+                        throw new Exception("「锁定并沉回」没落在同一个角：" + lockBtn.Margin.Bottom);
+
+                    w.DiagMoveDock(120, 90);
+                    if (Math.Abs(btn.Margin.Right - 120) > 0.6 || Math.Abs(btn.Margin.Bottom - 90) > 0.6)
+                        throw new Exception($"拖完按钮没动：{btn.Margin.Right},{btn.Margin.Bottom}");
+                    if (Math.Abs(ring.Margin.Right - 111) > 0.7 || Math.Abs(ring.Margin.Bottom - 81) > 0.7)
+                        throw new Exception($"解锁环没跟着按钮走：{ring.Margin.Right},{ring.Margin.Bottom}");
+                    if (Math.Abs(confirm.Margin.Right - 120) > 0.6 || Math.Abs(confirm.Margin.Bottom - 146) > 0.7)
+                        throw new Exception($"确认条没跟着按钮走：{confirm.Margin.Right},{confirm.Margin.Bottom}");
+                    if (Math.Abs(lockBtn.Margin.Right - 120) > 0.6 || Math.Abs(lockBtn.Margin.Bottom - 124) > 0.7)
+                        throw new Exception($"「锁定并沉回」没跟着按钮走：{lockBtn.Margin.Right},{lockBtn.Margin.Bottom}");
+
+                    // 拖不出屏幕：给了个荒唐的大值必须被夹住
+                    w.DiagMoveDock(99999, 99999);
+                    var aBig = w.DiagDockAnchor;
+                    if (aBig.R > w.Width || aBig.B > w.Height)
+                        throw new Exception($"坞被拖到窗口外：{aBig.R},{aBig.B}（画布 {w.Width},{w.Height}）");
+
+                    w.DiagResetDock();
+                    var aBack = w.DiagDockAnchor;
+                    if (Math.Abs(aBack.R - expR) > 0.5 || Math.Abs(aBack.B - expB) > 0.5)
+                        throw new Exception($"复位没回到设置里的锚点：{aBack.R},{aBack.B}（应为 {expR},{expB}）");
+                }
+                finally { try { w.Close(); } catch { } }
+                return null;
+            });
+
+            // r258：用户实测「全屏和小窗同时弹、小窗里裁完大屏就退不出去，只能重启」
+            Check("r258 全屏裁决窗兜底出口：× 能收起 / 已处理的条目自动跳过", () =>
+            {
+                // ① 兜底出口必须存在且真能关窗（全屏无边框铺满，卡住时屏幕上没有别的可点）
+                var w1 = new BoardDecisionFullScreenWindow();
+                w1.Show();
+                if (!w1.DiagHasEscapeHatch)
+                    throw new Exception("全屏裁决窗没有「× 收起」出口（卡住时只能重启电脑）");
+                w1.DiagClickEscapeHatch();
+                if (w1.IsVisible) throw new Exception("点了「× 收起」窗口没关掉");
+                w1.Close();
+
+                // ② 已经被别处处理掉的条目（这里是查不到的假单子，等价于「已终态」）
+                //    不能再举着不放：否则每颗键都点失败，人被困在全屏里
+                var w2 = new BoardDecisionFullScreenWindow();
+                w2.ShowDecision(new[]
+                {
+                    new ScheduleCore.Models.BoardForcePrompt
+                    { MsgId = "__诊断不存在的单__", Text = "诊断用", WaitDecision = true }
+                }, null, "诊断");
+                if (w2.IsVisible)
+                    throw new Exception("已经处理不了的条目仍占着全屏，用户会卡在里面");
+                w2.Close();
+                return null;
+            });
+
+            // r263：本机认班（订阅班级）授权 —— 「角色能力 + 本机授权」两道闸门。
+            // 默认值、老配置升级、三种形态、下发组白名单，全在这里钉住。
+            Check("r263 认班授权：班主任默认开 / 电教默认关 / 老配置升级补开 / 三种形态 / 下发组", () =>
+            {
+                var tp = ScheduleCore.Models.RolePolicy.DefaultFor(ScheduleCore.Models.UserRole.Teacher);
+                if (!tp.ChangeClassKey) throw new Exception("班主任默认没有改班能力");
+                if (ScheduleCore.Models.RolePolicy.DefaultFor(ScheduleCore.Models.UserRole.Student).ChangeClassKey)
+                    throw new Exception("电教管理员默认不该有改班能力（要改走本机授权）");
+                if (ScheduleCore.Models.RolePolicy.DefaultFor(ScheduleCore.Models.UserRole.SubjectTeacher).ChangeClassKey)
+                    throw new Exception("科任老师默认不该有改班能力");
+                if (!ScheduleCore.Models.RolePolicy.All().ChangeClassKey)
+                    throw new Exception("管理员的全权策略里没有改班能力");
+
+                // 老 users.json（Schema=5）里没有这个字段：升级必须给班主任补开，
+                // 否则升级后突然改不了自己班的机器（升级不该让人少权限）。
+                var book = new ScheduleCore.Models.UserBook { Schema = 5 };
+                book.Policies[ScheduleCore.Models.UserRole.Teacher] =
+                    new ScheduleCore.Models.RolePolicy { PublishInfo = true };
+                book.Policies[ScheduleCore.Models.UserRole.Student] =
+                    new ScheduleCore.Models.RolePolicy { EditBoard = true };
+                book.EnsurePolicyDefaults();
+                if (!book.Policies[ScheduleCore.Models.UserRole.Teacher].ChangeClassKey)
+                    throw new Exception("老配置升级后班主任没补上改班能力");
+                if (book.Policies[ScheduleCore.Models.UserRole.Student].ChangeClassKey)
+                    throw new Exception("升级把电教管理员的改班能力补开了");
+                if (book.Schema < 6) throw new Exception("UserBook.Schema 没升到 6（下次会反复补）");
+
+                // 三种授权形态 + 关闭
+                var st = new ScheduleCore.Models.AppSettings();
+                if (ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("默认（off）不该是已授权状态");
+
+                st.ClassKeyAuthMode = "timed";
+                st.ClassKeyAuthUntil = DateTime.Now.AddMinutes(30).ToString("yyyy-MM-dd HH:mm");
+                if (!ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("限时授权（未到期）被判成无效");
+
+                st.ClassKeyAuthUntil = DateTime.Now.AddMinutes(-1).ToString("yyyy-MM-dd HH:mm");
+                if (ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("限时授权到期了还算有效");
+
+                st.ClassKeyAuthMode = "timed";
+                st.ClassKeyAuthUntil = "";
+                if (ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("限时授权没写截止时间却算有效（等于永不收回）");
+
+                st.ClassKeyAuthMode = "once";
+                if (!ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("一次性授权没用过时必须可用");
+                st.ClassKeyAuthUsedAt = "2026-12-12 10:00:00";
+                if (ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("一次性授权用过了还算有效");
+
+                st.ClassKeyAuthMode = "open";
+                if (!ScheduleCore.Services.ClassKeyService.AuthState(st).Active)
+                    throw new Exception("长期授权被判成无效");
+
+                // 下发组：勾了才带；随包通道永远不带；应用后一次性授权重新可用；指纹要跟着变
+                var st2 = new ScheduleCore.Models.AppSettings();
+                var psA = ScheduleCore.Services.SchedulePackage.BuildPackageSettings(
+                    st2, includeSourceGroup: false, includeClassKeyAuth: true);
+                if (!psA.ClassKeyAuthIncluded) throw new Exception("下发组没带上认班授权");
+                var psB = ScheduleCore.Services.SchedulePackage.BuildPackageSettings(
+                    st2, includeSourceGroup: false);
+                if (psB.ClassKeyAuthIncluded)
+                    throw new Exception("随包通道不该带认班授权（会把临时授权跟着课表包冲掉）");
+
+                psA.ClassKeyAuthMode = "once";
+                psA.ClassKeyAuthRoles = "admin,student";
+                psA.ClassKeyChangeClearBoard = false;
+                ScheduleCore.Services.SchedulePackage.ApplyPackageSettings(st2, psA);
+                if (st2.ClassKeyAuthMode != "once" || st2.ClassKeyAuthRoles != "admin,student"
+                    || st2.ClassKeyChangeClearBoard)
+                    throw new Exception("下发组没写进本机设置");
+
+                st2.ClassKeyAuthUsedAt = "2026-12-12 10:00:00";
+                ScheduleCore.Services.SchedulePackage.ApplyPackageSettings(st2, psA);
+                if (st2.ClassKeyAuthUsedAt.Length != 0)
+                    throw new Exception("重新下发后一次性授权没恢复可用（新授权等于摆设）");
+
+                var fp1 = ScheduleCore.Services.SchedulePackage.SettingsFingerprint(psA);
+                psA.ClassKeyAuthRoles = "admin";
+                var fp2 = ScheduleCore.Services.SchedulePackage.SettingsFingerprint(psA);
+                if (string.Equals(fp1, fp2, StringComparison.Ordinal))
+                    throw new Exception("改了授权名单，内容指纹没变 —— 下发会被判成「无改动」");
+                return null;
+            });
+
+            // r263：改班执行 —— 两字段同改、清空旧班板报（先备份）、一次性授权作废、留审计。
+            // 在临时目录里跑完整流程（Store.SetAppDir），不碰真机数据。
+            Check("r263 改班执行：两字段同改 / 清旧班板报并备份 / 一次性作废 / 目标校验 / 留痕", () =>
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "cb-diag-classkey-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tmp);
+                bool oldP = Store.EnablePersistence, oldS = Store.SuppressWrites;
+                var prevUser = ScheduleCore.Services.UserSession.Current;
+                try
+                {
+                    Store.SetAppDir(tmp);
+                    Store.SuppressWrites = false;
+                    Store.EnablePersistence = true;
+
+                    // 两个班的课表：改班的目标校验要靠它（不在表里一律拒绝）
+                    var sf = new ScheduleCore.Models.ScheduleFile();
+                    sf.Classes.Add(new ScheduleCore.Models.ClassSchedule { ClassName = "八年级(22)班" });
+                    sf.Classes.Add(new ScheduleCore.Models.ClassSchedule { ClassName = "八年级(23)班" });
+                    Store.SaveSchedule(sf);
+
+                    var s = Store.LoadSettings();
+                    s.BoardSyncIsClassroom = true;
+                    s.BoardSyncClassKey = "八年级(22)班";
+                    s.SelectedClass = "八年级(22)班";
+                    s.ClassKeyAuthMode = "once";
+                    s.ClassKeyAuthRoles = "admin,student";
+                    s.ClassKeyChangeClearBoard = true;
+                    s.UpdateSourceKind = "Off";
+                    Store.SaveSettings(s);
+
+                    var hw = new ScheduleCore.Models.HomeworkBoard { ClassKey = "八年级(22)班" };
+                    hw.Items.Add(new ScheduleCore.Models.HomeworkItem { Subject = "语文", Content = "练习册 P32" });
+                    Store.SaveHomework(hw);
+                    var ms = new ScheduleCore.Models.MissingBoard { ClassKey = "八年级(22)班" };
+                    ms.Items.Add(new ScheduleCore.Models.MissingHomeworkItem { Subject = "数学", Students = "张三" });
+                    Store.SaveMissingBoard(ms);
+                    Store.SaveNotifications(new List<ScheduleCore.Models.Notification>
+                    {
+                        new() { Title = "本班通知", Scope = "local" },
+                        new() { Title = "全校通知", Scope = "school" }
+                    });
+
+                    ScheduleCore.Services.UserSession.SignIn(new ScheduleCore.Models.AppUser
+                    {
+                        Username = "diag",
+                        Role = ScheduleCore.Models.UserRole.Admin
+                    });
+
+                    // ① 目标班不在课表里 → 必须拒绝，且一个字段都不能改
+                    var bad = ScheduleCore.Services.ClassKeyService.Change("八年级(99)班", true);
+                    if (bad.Ok) throw new Exception("改成课表里不存在的班竟然成功了");
+                    if (Store.LoadSettings().BoardSyncClassKey != "八年级(22)班")
+                        throw new Exception("被拒绝的改班却动了本机字段");
+
+                    // ② 正常改班
+                    var ok = ScheduleCore.Services.ClassKeyService.Change("八年级(23)班", clearBoard: true);
+                    if (!ok.Ok) throw new Exception("改班失败：" + ok.Message);
+                    if (ok.Message.Length == 0) throw new Exception("改班成功却没有结果说明");
+                    if (ok.BackupDir.Length == 0) throw new Exception("清空板报前没有备份");
+
+                    var s2 = Store.LoadSettings();
+                    if (s2.BoardSyncClassKey != "八年级(23)班" || s2.SelectedClass != "八年级(23)班")
+                        throw new Exception("两个字段没有同值写入（会「显示 A、订阅 B」）");
+                    if (s2.ClassKeyAuthUsedAt.Length == 0)
+                        throw new Exception("一次性授权用完了没作废");
+                    if (s2.ClassKeyChangeHistory.Count == 0)
+                        throw new Exception("没有留下改班审计记录");
+
+                    var hw2 = Store.LoadHomework();
+                    if (hw2 == null || hw2.Items.Count != 0)
+                        throw new Exception("旧班作业没清空（会显示成新班的作业）");
+                    var n2 = Store.LoadNotificationsAll();
+                    if (n2.Any(x => x.Title == "本班通知"))
+                        throw new Exception("旧班的本班通知没清掉");
+                    if (!n2.Any(x => x.Title == "全校通知"))
+                        throw new Exception("全校通知被误删（那是全校口径，不归某个班）");
+                }
+                finally
+                {
+                    if (prevUser != null) ScheduleCore.Services.UserSession.SignIn(prevUser);
+                    else ScheduleCore.Services.UserSession.SignOut();
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldS;
+                    Store.SetAppDir(DiagDataDir);   // ★ 还原到 CB_DATA_DIR，不是真实 %APPDATA%
+                    try { Directory.Delete(tmp, true); } catch { }
+                }
+                return null;
+            });
+
+            // r263：认班变更回执 —— 不管是谁、走哪条闸门改的班，都往 status/c-<设备Id>.json 写一条。
+            // 顺手钉住三件容易退化的事：被拒绝不写、连改要追加、c-* 不能污染更新回执的统计。
+            Check("r263 认班回执：改一次必写一条 / 字段正确 / 连改追加历史 / 拒绝不写 / 不干扰更新回执", () =>
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "cb-diag-ckreceipt-" + Guid.NewGuid().ToString("N"));
+                string feed = Path.Combine(tmp, "feed");
+                Directory.CreateDirectory(tmp);
+                Directory.CreateDirectory(feed);
+                bool oldP = Store.EnablePersistence, oldS = Store.SuppressWrites;
+                var prevUser = ScheduleCore.Services.UserSession.Current;
+                try
+                {
+                    Store.SetAppDir(tmp);
+                    Store.SuppressWrites = false;
+                    Store.EnablePersistence = true;
+
+                    // 三个班的课表：改班的目标校验要靠它（不在表里一律拒绝）
+                    var sf = new ScheduleCore.Models.ScheduleFile();
+                    sf.Classes.Add(new ScheduleCore.Models.ClassSchedule { ClassName = "九年级(01)班" });
+                    sf.Classes.Add(new ScheduleCore.Models.ClassSchedule { ClassName = "九年级(02)班" });
+                    sf.Classes.Add(new ScheduleCore.Models.ClassSchedule { ClassName = "九年级(03)班" });
+                    Store.SaveSchedule(sf);
+
+                    var s = Store.LoadSettings();
+                    s.BoardSyncIsClassroom = true;
+                    s.BoardSyncClassKey = "九年级(01)班";
+                    s.SelectedClass = "九年级(01)班";
+                    s.ClassKeyAuthMode = "off";
+                    s.ClassKeyChangeClearBoard = false;      // 顺便钉住「保留板报」要如实记进回执
+                    s.UpdateSourceKind = "folder";           // 回执要写进这个共享目录
+                    s.UpdateFolderPath = feed;
+                    Store.SaveSettings(s);
+
+                    ScheduleCore.Services.UserSession.SignIn(new ScheduleCore.Models.AppUser
+                    {
+                        Username = "diag",
+                        Role = ScheduleCore.Models.UserRole.Admin
+                    });
+
+                    var src = new ScheduleCore.Services.FolderFeedSource(feed);
+                    string actor = ScheduleCore.Services.BoardSyncService.EnsureActorId();
+
+                    // ① 被拒绝的一次（班不在课表里）不该留下任何回执 —— 否则发布端会以为真改了
+                    var bad = ScheduleCore.Services.ClassKeyService.Change("九年级(99)班", false);
+                    if (bad.Ok) throw new Exception("改成课表里不存在的班竟然成功了");
+                    if (ScheduleCore.Services.ClassKeyReceiptService.ReadOwn(src, actor) != null)
+                        throw new Exception("改班被拒绝了，却写了回执（发布端会以为这台机真换了班）");
+
+                    // ② 正常改一次 → 必有回执，且字段能对上
+                    var ok = ScheduleCore.Services.ClassKeyService.Change("九年级(02)班", false, null, "diag-1.0");
+                    if (!ok.Ok) throw new Exception("改班失败：" + ok.Message);
+                    if (ok.ReceiptNote.Length == 0)
+                        throw new Exception("改班结果里没说回执发没发出去（现场无法判断发布端能不能看到）");
+
+                    var r1 = ScheduleCore.Services.ClassKeyReceiptService.ReadOwn(src, actor);
+                    if (r1 == null) throw new Exception("改班成功了，却没有写认班回执");
+                    if (r1.Seq < 1) throw new Exception("回执序号没有从 1 开始");
+                    if (r1.History.Count != 1)
+                        throw new Exception("第一次改班回执里应只有 1 条，实际 " + r1.History.Count);
+                    var h = r1.History[0];
+                    if (h.From != "九年级(01)班" || h.To != "九年级(02)班")
+                        throw new Exception($"回执里的班级不对：{h.From} → {h.To}");
+                    if (h.By.Length == 0) throw new Exception("回执没有记是谁改的（出问题追不到人）");
+                    if (h.Role.Length == 0) throw new Exception("回执没有记身份");
+                    if (h.Source != "ability")
+                        throw new Exception("管理员按角色权限改班应记为 ability，实际：" + h.Source);
+                    if (h.ClearedBoard)
+                        throw new Exception("这次选的是「保留板报」，回执却记成清空了");
+                    if (r1.DeviceName.Length == 0)
+                        throw new Exception("回执没有机器名（发布端只能看到一串设备 Id）");
+                    if (r1.AppVersion != "diag-1.0")
+                        throw new Exception("回执没有带上程序版本，实际：" + r1.AppVersion);
+
+                    // ③ 再改一次 → 历史追加到前面，序号递增
+                    var ok2 = ScheduleCore.Services.ClassKeyService.Change("九年级(03)班", false);
+                    if (!ok2.Ok) throw new Exception("第二次改班失败：" + ok2.Message);
+                    var r2 = ScheduleCore.Services.ClassKeyReceiptService.ReadOwn(src, actor);
+                    if (r2 == null || r2.History.Count != 2)
+                        throw new Exception("第二次改班没有追加历史（应 2 条，实际 " + (r2?.History.Count ?? 0) + "）");
+                    if (r2.Seq <= r1.Seq) throw new Exception("回执序号没有递增（发布端识别不出新旧）");
+                    if (r2.History[0].To != "九年级(03)班")
+                        throw new Exception("最新一条没排在最前（发布端会显示成旧记录）");
+
+                    // ④ 发布端读取：只挑 c-*，能给出一行摘要
+                    var (items, reachable, ckBad) = ScheduleCore.Services.ClassKeyReceiptService.Collect(src);
+                    if (!reachable) throw new Exception("本机目录被判成连不上");
+                    if (items.Count != 1) throw new Exception("认班回执应该只看到 1 台，实际 " + items.Count);
+                    if (ckBad != 0) throw new Exception("正常的认班回执被判成坏文件");
+                    if (!items[0].OneLine().Contains("九年级(03)班"))
+                        throw new Exception("摘要里看不到最新的目标班：" + items[0].OneLine());
+
+                    // ⑤ c-* 不能污染更新回执的统计（两份文件、两套判定，混起来会显示成「数据异常」）
+                    var (sum0, devs0) = ScheduleCore.Services.UpdateReceiptService.Collect(src, "", 60, false);
+                    if (devs0.Count != 0 || sum0.Total != 0)
+                        throw new Exception("认班回执被当成更新回执列出来了（会显示成「数据异常」）");
+
+                    // ⑥ 两份共存时，各自的台数仍然各自算
+                    ScheduleCore.Services.UpdateReceiptService.Write(src, new ScheduleCore.Models.UpdateReceipt
+                    {
+                        ActorId = actor, DeviceName = "diag", TargetSha = "SHA-DIAG",
+                        State = "applied", AppVersion = "diag"
+                    });
+                    var (items2, _, _) = ScheduleCore.Services.ClassKeyReceiptService.Collect(src);
+                    if (items2.Count != 1) throw new Exception("加了更新回执后，认班回执数量变了");
+                    var (sum1, devs1) = ScheduleCore.Services.UpdateReceiptService.Collect(src, "SHA-DIAG", 60, false);
+                    if (devs1.Count != 1 || sum1.Total != 1)
+                        throw new Exception("更新回执的台数不对（c-* 混进来了？）");
+                    if (sum1.Latest != 1) throw new Exception("更新回执没有被判成「最新」");
+                }
+                finally
+                {
+                    if (prevUser != null) ScheduleCore.Services.UserSession.SignIn(prevUser);
+                    else ScheduleCore.Services.UserSession.SignOut();
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldS;
+                    Store.SetAppDir(DiagDataDir);   // ★ 还原到 CB_DATA_DIR，不是真实 %APPDATA%
+                    try { Directory.Delete(tmp, true); } catch { }
+                }
+                return null;
+            });
+
+            // r261：全屏裁决窗从「全部居中」改成三条带 + 字段表，这里把版式的关键判据钉住
+            Check("r261 全屏裁决窗版式：字段表两列 / 值比标签高一档 / 卡片撑开 / 老消息整段兜底 / 顶底栏无缝", () =>
+            {
+                var o = new ScheduleCore.Models.BoardChangeOrder
+                {
+                    MsgId = "__diag-layout__",
+                    Entity = BoardSyncConsts.EntityHomework,
+                    Op = BoardSyncConsts.OpUpsert,
+                    Sender = "白婵",
+                    SenderRole = "Teacher",
+                    CreatedAt = DateTime.Today.AddHours(9).AddMinutes(41),
+                };
+                var w = new BoardDecisionFullScreenWindow();
+                try
+                {
+                    // ① 真实 ForceText 格式（实体名 + 标签：值）→ 排成两行字段表
+                    w.DiagShowSample(o, "作业公示\n科目：语文\n作业内容：练习册 P32–P34 第 1、2 大题");
+                    if (w.DiagFieldRowCount != 2)
+                        throw new Exception("字段表没按「标签：值」排成两行，实际 " + w.DiagFieldRowCount);
+                    var (kl, kv) = w.DiagFieldFontSizes;
+                    if (kl <= 0 || kv <= 0) throw new Exception("字段表没量到字号");
+                    // 值要比标签明显高一档（原来整窗都是 20 上下，差 2 号就看不出主次）
+                    if (!(kv >= kl * 1.8))
+                        throw new Exception($"值列和标签列字号太接近，层次不分明：{kl} vs {kv}");
+                    // ② 卡片要撑开：只按内容自适应会缩成一小块，教室大屏上像张纸片
+                    if (w.Card == null || w.Card.Width < 1040 || w.Card.Width > 1280)
+                        throw new Exception("卡片宽度不在 1040~1280：" + (w.Card?.Width.ToString() ?? "null"));
+                    // ③ 老消息没有 ForceText（一行摘要）→ 整段 36 号兜底，不能空窗
+                    w.DiagShowSample(o, "【八年级(22)班】新增 作业公示：语文：练习册 P32");
+                    if (!w.DiagUsingPlainFallback || w.DiagFieldRowCount != 0)
+                        throw new Exception("老消息没走整段兜底（会排成一行奇怪的字段）");
+                    // ④ 兜底出口还在（版式重排最容易顺手丢掉它）
+                    if (w.FindName("BtnCloseFullScreen") == null)
+                        throw new Exception("重排后「× 收起」兜底出口丢了");
+                    // ⑤ 顶栏 / 底栏不许画分隔线、不许铺底色（用户实测：白底上一有线和淡填充，
+                    //    就被读成「卡里又压了两块板」，要求彻底无缝）
+                    AssertSeamless("HeadBand", "顶栏");
+                    AssertSeamless("FootBand", "底栏");
+
+                    // 局部函数：找不到 / 有线 / 有可见底色都算失败
+                    void AssertSeamless(string name, string shown)
+                    {
+                        if (w.FindName(name) is not System.Windows.Controls.Border bd)
+                            throw new Exception(shown + "不见了：" + name);
+                        if (bd.BorderThickness != new System.Windows.Thickness(0))
+                            throw new Exception(shown + "又画了分隔线：" + bd.BorderThickness);
+                        if (bd.Background is System.Windows.Media.SolidColorBrush sb && sb.Color.A != 0)
+                            throw new Exception(shown + "又铺了底色：" + sb.Color);
+                    }
+                }
+                finally { try { w.Close(); } catch { } }
+                return null;
+            });
+
+            // r259：通知条字号默认 28 → 24（老配置停在 28 的跟着迁移，自己调过的不动）
+            Check("r259 通知条字号默认 24：新装 24 / 老默认迁移 / 自调不覆盖 / 只跑一次", () =>
+            {
+                if (Math.Abs(new ScheduleCore.Models.PanelLayout().FontSize - 24) > 0.01)
+                    throw new Exception("PanelLayout 默认字号不是 24");
+                if (Math.Abs(new ScheduleCore.Models.AppSettings().NotificationLayout.FontSize - 24) > 0.01)
+                    throw new Exception("AppSettings.NotificationLayout 默认字号不是 24");
+
+                bool oldP = Store.EnablePersistence, oldS = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+
+                    var legacy = new ScheduleCore.Models.AppSettings();
+                    legacy.NotificationLayout.FontSize = 28;      // 老默认
+                    legacy.NotificationFontSizeRev = 0;
+                    if (!Store.UpgradeNotificationFontSizeDefault(legacy))
+                        throw new Exception("停在老默认 28 的机器没被迁移");
+                    if (Math.Abs(legacy.NotificationLayout.FontSize - 24) > 0.01)
+                        throw new Exception("迁移后不是 24：" + legacy.NotificationLayout.FontSize);
+
+                    var custom = new ScheduleCore.Models.AppSettings();
+                    custom.NotificationLayout.FontSize = 36;      // 老师自己调过
+                    custom.NotificationFontSizeRev = 0;
+                    Store.UpgradeNotificationFontSizeDefault(custom);
+                    if (Math.Abs(custom.NotificationLayout.FontSize - 36) > 0.01)
+                        throw new Exception("老师自己调过的字号被默认值覆盖了");
+
+                    var done = new ScheduleCore.Models.AppSettings();
+                    done.NotificationLayout.FontSize = 28;
+                    done.NotificationFontSizeRev = 1;
+                    if (Store.UpgradeNotificationFontSizeDefault(done))
+                        throw new Exception("代次没起作用，会把用户改回的值反复打回 24");
+                }
+                finally { Store.EnablePersistence = oldP; Store.SuppressWrites = oldS; }
+                return null;
+            });
+
+            // r259：用户实测「点了没反应」。RaiseEvent(Click) 测不出来，必须走真鼠标消息
+            Check("r259 真鼠标点「锁定并沉回」：上锁 + 沉回", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 0 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+                var lockBtn = w.FindName("BtnEditLock") as System.Windows.Controls.Button;
+                if (lockBtn == null) throw new Exception("编辑态缺「锁定并沉回」按钮");
+
+                bool oldP = Store.EnablePersistence, oldSup = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+                    // Show 会跑 Loaded 里的「开机自动贴桌面」；先关掉，否则 StartDeskPin 会因为
+                    // IsActive 直接返回 false（报一句空原因的「进贴桌面失败」）。
+                    var sBoot = Store.LoadSettings();
+                    sBoot.DeskPinEnabled = false;
+                    Store.SaveSettings(sBoot);
+                    _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                    w.Show();                 // 真鼠标点击要求窗口真的在屏上（IsVisible / 有实际尺寸）
+                    w.UpdateLayout();
+                    w.DiagSetRelockOnIdle(false);
+                    if (!w.StartDeskPin() && svc.IsActive != true)   // Show() 会先跑「开机自动贴桌面」，那一路已经把窗贴上去了
+                        throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (w.DiagLocked) w.DiagToggleLock();     // 强制「解锁态」，验证那一路补锁
+                    if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
+                    w.UpdateLayout();
+                    PumpMs(260);
+                    w.UpdateLayout();
+
+                    if (!ClassBulletinApp.MainWindow.DiagRealClick(lockBtn))
+                        throw new Exception("真鼠标点不下去（元素不可见 / 没有句柄）");
+                    PumpMs(420);
+
+                    if (!w.DiagLocked)
+                        throw new Exception("真鼠标点了「锁定并沉回」却没上锁（Click 没发出来）· 命中="
+                            + ClassBulletinApp.MainWindow.DiagLastRealClickHit);
+                    if (svc.IsEditing)
+                        throw new Exception("真鼠标点了「锁定并沉回」却没沉回展示态");
+                    // r260（用户实测）：点完胶囊不消失，和刚露出来的挂锁 / 长按环叠在右下角
+                    w.UpdateLayout();
+                    if (w.DiagEditBadgeVisible)
+                        throw new Exception("沉回后「锁定并沉回」胶囊 / 编辑态提示还留在屏上（应只出挂锁）");
+                    if (w.DiagRingVisible)
+                        throw new Exception("沉回后长按解锁环还亮着（它只该在按住时出现）");
+                }
+                finally
+                {
+                    w.DiagSetRelockOnIdle(null);
+                    try { w.StopDeskPin(save: false); } catch { }
+                    Store.EnablePersistence = oldP;
+                    Store.SuppressWrites = oldSup;
+                    w.Close();
+                }
+                return null;
+            });
+
             // r256：用户实测 —— 浮起编辑时直接退出贴桌面，「锁定并沉回」按钮留在桌面不消失
             Check("r256 编辑态退出贴桌面：角标与「锁定并沉回」一起收起", () =>
             {
@@ -3682,7 +4316,8 @@ public partial class App : System.Windows.Application
                     s.DeskPinLockOnEnter = false;
                     Store.SaveSettings(s);
                     _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
-                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (!w.StartDeskPin() && svc.IsActive != true)   // Show() 会先跑「开机自动贴桌面」，那一路已经把窗贴上去了
+                        throw new Exception("进贴桌面失败：" + svc.DiagLastError);
                     if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
                     if (!w.DiagEditBadgeVisible) throw new Exception("编辑态角标没显示");
                     // ★ 不等自然沉回，直接在编辑态里退出贴桌面 —— 这正是用户报的那条路径
@@ -3758,7 +4393,8 @@ public partial class App : System.Windows.Application
                     Store.SaveSettings(s);
 
                     _ = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
-                    if (!w.StartDeskPin()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                    if (!w.StartDeskPin() && svc.IsActive != true)   // Show() 会先跑「开机自动贴桌面」，那一路已经把窗贴上去了
+                        throw new Exception("进贴桌面失败：" + svc.DiagLastError);
                     w.DiagRefreshChrome();
                     if (!w.DiagChromeCollapsed) throw new Exception("开了收窄却没生效");
 
@@ -4196,6 +4832,22 @@ public partial class App : System.Windows.Application
 
                     // 下发面板：通知清理组必须在，且默认不勾（不可恢复的动作不能是默认项）
                     sp = new SettingsPushWindow();
+
+                    // r265：播报两项的下发勾选 + 组名（用户点名要改的文案，退化成旧名字要当场发现）
+                    if (sp.FindName("ChkSyncVoiceBar") is not System.Windows.Controls.CheckBox
+                        || sp.FindName("ChkSyncVoiceMute") is not System.Windows.Controls.CheckBox)
+                        throw new Exception("下发面板缺「播报条 / 允许本机静音」两项勾选");
+                    bool HasGroupTitle(DependencyObject node)
+                    {
+                        if (node is System.Windows.Controls.TextBlock tb
+                            && (tb.Text ?? "").Contains("班级内容同步与播报")) return true;
+                        foreach (var child in LogicalTreeHelper.GetChildren(node))
+                            if (child is DependencyObject d && HasGroupTitle(d)) return true;
+                        return false;
+                    }
+                    if (!HasGroupTitle(sp))
+                        throw new Exception("下发面板的组名不是「④ 班级内容同步与播报」");
+
                     if (sp.FindName("ChkNoticeCleanup") is not System.Windows.Controls.CheckBox ck)
                         throw new Exception("下发面板缺「⑦ 清理过期公告」组");
                     if (ck.IsChecked == true)
@@ -7368,6 +8020,11 @@ public partial class App : System.Windows.Application
                         || manRemote.Settings.UpdateFolderPath != @"\\server\课表")
                         throw new Exception("独立通道没带上更新来源组");
 
+                    // ★ r264 播报打断两项必须走独立通道（它们不从随包通道来，这里漏了就永远推不下去）
+                    if (manRemote.Settings.VoiceBarEnabled != st.VoiceBarEnabled
+                        || manRemote.Settings.VoiceMuteAllowsAll != st.VoiceMuteAllowsAll)
+                        throw new Exception("独立通道没带上「播报条 / 允许本机静音」两项");
+
                     // ★ r113：独立通道必须仍带提醒（随包通道退出后，它是提醒唯一的落地通道）
                     if (manRemote.Settings.Reminder == null)
                         throw new Exception("独立通道丢了提醒设置");
@@ -7431,6 +8088,35 @@ public partial class App : System.Windows.Application
                         throw new Exception($"代次被小包拉低了（Math.Max 没生效）：{Store.LoadSettings().AppliedSettingsRev}");
                     if (Store.LoadSettings().Reminder.Enabled)
                         throw new Exception("应用数据包把提醒改掉了（提醒应从随包通道退出）");
+
+                    // ★ r264：播报条 / 允许本机静音同样退出随包通道 ——
+                    //   先用独立通道之外的方式改本机值，再应用一次整包，
+                    //   本机值必须原地不动（否则「管理员下发关掉」会被下一次发课表踩回「开」，
+                    //   教室机回执还写"已应用"，是最难查的那类故障）。
+                    var stVoice = Store.LoadSettings();
+                    bool barBefore = stVoice.VoiceBarEnabled, muteBefore = stVoice.VoiceMuteAllowsAll;
+                    stVoice.VoiceBarEnabled = false;
+                    stVoice.VoiceMuteAllowsAll = false;
+                    Store.SaveSettings(stVoice);
+
+                    var apVoice = SchedulePackage.Apply(SchedulePackage.Inspect(pkg3), settingsByRev: false);
+                    if (!apVoice.Ok) throw new Exception("播报打断守门 Apply 失败：" + apVoice.Error);
+                    var stAfterVoice = Store.LoadSettings();
+                    if (stAfterVoice.VoiceBarEnabled || stAfterVoice.VoiceMuteAllowsAll)
+                        throw new Exception("应用数据包把「播报条 / 允许静音」改回去了（两项应从随包通道退出）");
+
+                    // ★ 老发布端（包里没有这两个字段 → null）不能把本机值抹掉
+                    var psLegacy = SchedulePackage.BuildPackageSettings(stAfterVoice, includeSourceGroup: false);
+                    psLegacy.VoiceBarEnabled = null;
+                    psLegacy.VoiceMuteAllowsAll = null;
+                    SchedulePackage.ApplyPackageSettings(stAfterVoice, psLegacy);
+                    if (stAfterVoice.VoiceBarEnabled || stAfterVoice.VoiceMuteAllowsAll)
+                        throw new Exception("老包（字段缺失）把本机的播报打断设置覆盖成了默认值");
+
+                    // 复原，别影响后面的代次 / 校历断言
+                    stAfterVoice.VoiceBarEnabled = barBefore;
+                    stAfterVoice.VoiceMuteAllowsAll = muteBefore;
+                    Store.SaveSettings(stAfterVoice);
 
                     // ★ r143 教学日历（校历 + 开学日）：走同一份 manifest，但校历本体写在
                     //   schedule.json 里 —— 所以代次高水位必须是独立的一套，否则刚下发的调休
@@ -7726,6 +8412,26 @@ public partial class App : System.Windows.Application
                     if (!g2.Sync) throw new Exception("只改同步开关时没识别出同步组");
                     if (g2.Reminder) throw new Exception("只改同步却被判成提醒组变了");
 
+                    // 情况三·b（r264）：只改播报打断两项 → 同步组，回执要逐项列出
+                    var ps2b = SchedulePackage.BuildPackageSettings(st, includeSourceGroup: false);
+                    ps2b.VoiceBarEnabled = !st.VoiceBarEnabled;
+                    ps2b.VoiceMuteAllowsAll = !st.VoiceMuteAllowsAll;
+                    var g2b = SettingsPushService.TouchedGroups(st, ps2b);
+                    if (!g2b.Sync) throw new Exception("只改播报打断两项时没识别出同步组");
+                    if (g2b.Reminder) throw new Exception("只改播报打断却被判成提醒组变了");
+                    var ch2b = SettingsPushService.DescribeChanges(st, ps2b);
+                    if (!ch2b.Any(c => c.Contains("播报条")) || !ch2b.Any(c => c.Contains("允许本机静音")))
+                        throw new Exception("只改播报打断两项时回执没列出它们：" + string.Join(" / ", ch2b));
+
+                    // 情况三·c：两项都能从包里活着回来（JSON 往返 + 落盘应用）
+                    var psRT = new PackageSettings { VoiceBarEnabled = false, VoiceMuteAllowsAll = false };
+                    var psRT2 = System.Text.Json.JsonSerializer.Deserialize<PackageSettings>(
+                        System.Text.Json.JsonSerializer.Serialize(psRT))!;
+                    var stRT = new AppSettings { VoiceBarEnabled = true, VoiceMuteAllowsAll = true };
+                    SchedulePackage.ApplyPackageSettings(stRT, psRT2);
+                    if (stRT.VoiceBarEnabled || stRT.VoiceMuteAllowsAll)
+                        throw new Exception("两项没过 JSON 往返 / 没写进本机设置");
+
                     // 情况四：只改教师机轮询开关 → 同步组，且不误判成提醒组
                     var ps3 = SchedulePackage.BuildPackageSettings(st, includeSourceGroup: false);
                     ps3.BoardSyncTeacherPolling = !st.BoardSyncTeacherPolling;
@@ -7999,13 +8705,19 @@ public partial class App : System.Windows.Application
                 var s0 = Store.LoadSettings();
                 string oldKind = s0.ScheduleKind, oldTeacher = s0.SelectedTeacher, oldClass = s0.SelectedClass;
 
-                UserSession.SignIn(acc);
                 Store.EnablePersistence = true;   // 要把「切到教师视图」真的落盘，才验得到后续读取
+                UserSession.SignIn(acc);          // ★ 顺序很重要：登录会写 ScheduleKind=Teacher，
+                                                  //   先登录后开持久化的话这一笔被吞掉，窗口读到的还是 Class
                 // 这台机器本身可能被设成教室机（教室机开机自动登录＝大屏，按设计不切教师视图）。
                 // 要验「教师登录默认我的课表」就得先把这台机器的教室机标记摘掉，跑完再还回去。
                 var sBoot = Store.LoadSettings();
                 bool oldClassroom = sBoot.BoardSyncIsClassroom;
                 sBoot.BoardSyncIsClassroom = false;
+                // ★ 前面那些贴桌面用例会把「开机自动贴桌面 / 上次是贴桌面状态」写进设置：
+                //   本用例的窗口一 Show 就会自动贴桌面并收窄外壳，顶栏控件被 HideForCompact 收起来，
+                //   「改看班级课表」按钮于是量成 Collapsed。这里清干净再开窗。
+                sBoot.DeskPinEnabled = false;
+                sBoot.DeskPinAutoStart = false;
                 Store.SaveSettings(sBoot);
                 var w = new MainWindow { InitialTabIndex = 9 };
                 try
@@ -8016,10 +8728,16 @@ public partial class App : System.Windows.Application
                     var cbClass = (System.Windows.Controls.ComboBox)typeof(MainWindow).GetField("CbClass", bf)!.GetValue(w)!;
                     var btnShow = (Button)typeof(MainWindow).GetField("BtnShowClassCombo", bf)!.GetValue(w)!;
                     var mode = (System.Windows.Controls.TextBlock)typeof(MainWindow).GetField("TxtCurrentMode", bf)!.GetValue(w)!;
+                    var cbTeacher = (System.Windows.Controls.ComboBox)typeof(MainWindow).GetField("CbTeacher", bf)!.GetValue(w)!;
                     if (cbClass.Visibility != Visibility.Collapsed)
                         throw new Exception("教师模式下班级下拉没收起（老师随手一点就丢了自己的课表）");
                     if (btnShow.Visibility != Visibility.Visible)
-                        throw new Exception("教师模式下没有「改看班级课表」入口");
+                        throw new Exception("教师模式下没有「改看班级课表」入口"
+                            + $"（classroom={ScheduleCore.Services.BoardSyncService.IsClassroomMachine} "
+                            + $"kind={s0.ScheduleKind} role={UserSession.Role} btn={btnShow.Visibility}"
+                            + $" nowKind={Store.LoadSettings().ScheduleKind}"
+                            + $" mode=「{mode.Text}」 cbTeacher={cbTeacher.Visibility}"
+                            + $" err=「{ClassBulletinApp.MainWindow.DiagModeIndicatorError}」）");
                     if (!mode.Text.Contains("我的课表", StringComparison.Ordinal))
                         throw new Exception("顶栏没说明在看我的课表：" + mode.Text);
 
@@ -8346,7 +9064,16 @@ public partial class App : System.Windows.Application
                         });
                     }
                     if (!Store.UpgradeTeacherScheduleMetadata())
-                        throw new Exception("旧教师表升级写盘失败");
+                    {
+                        // r265：带上判据，免得副本数据 / 持久化开关导致假红时查不出是哪一关没过
+                        var srcDiag = Store.LoadSchedule();
+                        var tchDiag = Store.LoadTeacherSchedule();
+                        throw new Exception("旧教师表升级写盘失败（persist=" + Store.EnablePersistence
+                            + " suppress=" + Store.SuppressWrites
+                            + " srcBell=" + (srcDiag?.Bell == null ? "null" : srcDiag.Bell.IsEmpty ? "empty" : "ok")
+                            + " tchBell=" + (tchDiag?.Bell == null ? "null" : tchDiag.Bell.IsEmpty ? "empty" : "ok")
+                            + " classes=" + (tchDiag?.Classes.Count.ToString() ?? "null") + "）");
+                    }
                     var after = Store.LoadTeacherSchedule();
                     if (after == null || after.Bell == null)
                         throw new Exception("升级后磁盘上的教师表仍没有作息");
@@ -10417,6 +11144,12 @@ public partial class App : System.Windows.Application
                 var before = Store.LoadSettings();
                 var backupGlobal = before.ClassroomCardTextStyle;
                 var backupCards = before.ClassroomCardStyles;
+                // ★ 从「干净状态」开跑：这台机器上老师真给某张卡单独调过字号 / 底色时，
+                //   窗口草稿会把它一起带进来，后面「别的卡没被顺带改」那条断言就必挂。
+                var clean = Store.LoadSettings();
+                clean.ClassroomCardStyles = new();
+                clean.WorkspaceCardStyles = new();
+                Store.SaveSettings(clean);
                 try
                 {
                     var win = new WorkbenchCardStyleWindow(true);
@@ -10466,6 +11199,7 @@ public partial class App : System.Windows.Application
                     var restore = Store.LoadSettings();
                     restore.ClassroomCardTextStyle = backupGlobal ?? new WorkbenchTextStyle { SizeLevel = 2, Size = 20, Color = "#000000" };
                     restore.ClassroomCardStyles = backupCards ?? new();
+                    restore.WorkspaceCardStyles = before.WorkspaceCardStyles;
                     Store.SaveSettings(restore);
                 }
                 return null;
@@ -12271,6 +13005,17 @@ public partial class App : System.Windows.Application
                 : Path.Combine(Path.GetTempPath(), "ClassBulletinApp.synccheck.log");
             bool ok = RunSyncCheck(log);
             Shutdown(ok ? 0 : 1);
+            return;
+        }
+
+        // 诊断：--voice-check [log] —— r264 播报打断链路自检（会话 / 停止落点 / 播报条 / 静音 / 审计）。
+        // ★ 全程不发声；会写一条静音审计，所以同样强制 CB_DATA_DIR。
+        if (e.Args.Length >= 1 && string.Equals(e.Args[0], "--voice-check", StringComparison.OrdinalIgnoreCase))
+        {
+            string vlog = e.Args.Length >= 2 ? e.Args[1]
+                : Path.Combine(Path.GetTempPath(), "ClassBulletinApp.voicecheck.log");
+            bool vok = RunVoiceCheck(vlog);
+            Shutdown(vok ? 0 : 1);
             return;
         }
 
@@ -14312,6 +15057,7 @@ public partial class App : System.Windows.Application
             ActorId = "a-shot01", DeviceName = "一楼一教室", TargetSha = sha,
             State = "applied", PackageDone = true, ClassCount = 18, OverrideAdded = 6,
             NoticeAdded = 2, UserCount = 9, AppliedSettingsRev = 7, AppliedCalendarRev = 3,
+            TargetRev = 3, TargetBuiltBy = "教务处发布", TargetBuiltAt = DateTime.Now.AddMinutes(-12),
             AppVersion = AppInfo.VersionText
         });
         UpdateReceiptService.Write(src, new UpdateReceipt
@@ -14330,8 +15076,30 @@ public partial class App : System.Windows.Application
             ActorId = "a-shot04", DeviceName = "四楼一教室", TargetSha = sha,
             State = "applied", ClassCount = 18, AppVersion = AppInfo.VersionText
         }, createdAt: DateTime.Now.AddHours(-4));
+
+        // r263：认班变更回执（status/c-*.json）。一台走角色权限改过两次，一台走一次性授权改过一次。
+        ClassKeyReceiptService.Write(src, new ClassKeyChangeRecord
+        {
+            At = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd ") + "09:12:40",
+            By = "王老师 / teacher01", Role = "班主任",
+            From = "八年级(21)班", To = "八年级(22)班", ClearedBoard = true, Source = "ability"
+        }, "a-shot01", "一楼一教室", AppInfo.VersionText);
+        ClassKeyReceiptService.Write(src, new ClassKeyChangeRecord
+        {
+            At = DateTime.Now.AddMinutes(-35).ToString("yyyy-MM-dd HH:mm:ss"),
+            By = "李电教 / dianjiao", Role = "电教管理员",
+            From = "八年级(22)班", To = "八年级(23)班", ClearedBoard = false, Source = "once"
+        }, "a-shot01", "一楼一教室", AppInfo.VersionText);
+        ClassKeyReceiptService.Write(src, new ClassKeyChangeRecord
+        {
+            At = DateTime.Now.AddMinutes(-8).ToString("yyyy-MM-dd HH:mm:ss"),
+            By = "系统管理员 / admin", Role = "系统管理员",
+            From = "九年级(04)班", To = "九年级(05)班", ClearedBoard = true, Source = "open"
+        }, "a-shot04", "四楼一教室", AppInfo.VersionText);
+
         var w = new UpdateReceiptWindow(src, sha, 30);
         w.RefreshSync();   // r153：窗口改成显示后异步读；截图要当场就有数据
+        w.DiagSelectActor("a-shot01");
         return w;
     }
 
@@ -15286,6 +16054,175 @@ public partial class App : System.Windows.Application
         return new MainWindow { InitialTabIndex = 9, Height = 1000, Width = 1760 };
     }
 
+    /// <summary>r258：教室机周课表工具条 —— 「临时看」同时有班级和教师，双击姓名可跳转。</summary>
+    /// <summary>
+    /// r264 截图：顶部播报条（196×38 胶囊）。三种状态各一个场景，
+    /// 靠 <c>DiagStartSession</c> 造会话，<b>全程不发声</b>。
+    /// <para>★ 拍的时候要带 <c>CB_SHOT_WAIT_MS=500</c>：淡入是 150ms 动画，
+    /// 不等的话拍进去的是透明度一半的画面。</para>
+    /// </summary>
+    private static Window DiagVoiceBarShot(string phase = "speaking")
+    {
+        VoiceSpeaker.DiagReset();
+        VoiceBar.DiagForceShow = true;
+        VoiceSpeaker.DiagStartSession("作业 2 条；缺交 1 条", VoiceSource.Board);
+
+        if (string.Equals(phase, "stopped", StringComparison.OrdinalIgnoreCase))
+            VoiceSpeaker.Stop();
+        else if (string.Equals(phase, "muted", StringComparison.OrdinalIgnoreCase))
+            VoiceSpeaker.Mute(TimeSpan.FromMinutes(43), "本机");
+
+        VoiceBar.Sync();
+        return VoiceBar.DiagWindow ?? (Window)new ReminderPopup();
+    }
+
+    /// <summary>
+    /// r261 截图：全屏裁决窗新版式。用一份假单子直接排（不查台账），
+    /// 内容照真实 ForceText 的格式造：「实体名\n标签：值\n标签：值」。
+    /// </summary>
+    private static Window DiagDecisionFullShot(bool notice = false, bool dark = false)
+    {
+        PrepareWorkbenchShotData();
+        // r264：造一条播报会话，卡头那颗「停止播报」小胶囊才会显示出来（截图要验它的位置）
+        VoiceSpeaker.DiagReset();
+        VoiceSpeaker.DiagStartSession("作业 1 条", VoiceSource.Board);
+        var o = new ScheduleCore.Models.BoardChangeOrder
+        {
+            MsgId = "__diag-sample-0__",
+            Entity = notice ? BoardSyncConsts.EntityNotice : BoardSyncConsts.EntityHomework,
+            Op = BoardSyncConsts.OpUpsert,
+            Sender = "白婵",
+            SenderRole = "Teacher",
+            CreatedAt = DateTime.Today.AddHours(9).AddMinutes(41),
+            TargetText = notice ? "" : "语文：1、学习辅导1页；2、课本1页",
+        };
+        string text = notice
+            ? "通知公告\n标题：明天上午第二节课后消防演练\n内容：全体同学听到警报后按课间操路线下楼，到操场东侧集合，全程不许奔跑、不许返回教室拿东西。班干部负责清点人数并报给班主任。\n有效期至：2026年12月13日"
+            : "作业公示\n科目：语文\n作业内容：练习册 P32–P34 第 1、2 大题，明天第一节课前交到讲台。";
+
+        var w = new BoardDecisionFullScreenWindow();
+        w.Loaded += (_, _) =>
+        {
+            try { w.DiagOpaqueBackdrop(); w.UpdateLayout(); } catch { }
+        };
+        var style = dark ? new ScheduleCore.Models.ReminderSettings { PopupStyle = "dark" } : null;
+        w.DiagShowSample(o, text, "班级信息 · 待裁决", notice ? 3 : 1, style);
+        return w;
+    }
+
+    /// <summary>--shot mainclasskeyuser / mainclasskeyinfo：教室机上三处入口里的另外两处。</summary>
+    private static Window DiagClassKeyCardsShot(int tab)
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.BoardSyncClassKey = "八年级(22)班";
+        st.SelectedClass = "八年级(22)班";
+        st.ScheduleKind = "Class";
+        st.ClassKeyAuthMode = "open";
+        st.ClassKeyAuthRoles = "admin,teacher,student";
+        Store.SaveSettings(st);
+        SignInClassroomAdmin(st);
+
+        var w = new MainWindow { InitialTabIndex = tab, Height = 940, Width = 1560 };
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.UpdateLayout();
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
+    }
+
+    /// <summary>--shot changeclasskey：教室机管理员视角的「修改本机所属班级」窗。</summary>
+    private static Window DiagChangeClassKeyShot()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.BoardSyncClassKey = "八年级(22)班";
+        st.SelectedClass = "八年级(22)班";
+        st.ScheduleKind = "Class";
+        // 造一次「限时授权」+ 一条历史，截图才看得到授权说明和审计区
+        st.ClassKeyAuthMode = "timed";
+        st.ClassKeyAuthUntil = DateTime.Now.AddHours(2).ToString("yyyy-MM-dd HH:mm");
+        st.ClassKeyAuthRoles = "admin,teacher,student";
+        st.ClassKeyChangeClearBoard = true;
+        st.ClassKeyChangeHistory = new System.Collections.Generic.List<ScheduleCore.Models.ClassKeyChangeRecord>
+        {
+            new()
+            {
+                At = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd HH:mm:ss"),
+                By = "王老师 / teacher01",
+                Role = "班主任",
+                From = "八年级(21)班",
+                To = "八年级(22)班",
+                ClearedBoard = true,
+                Source = "ability"
+            }
+        };
+        Store.SaveSettings(st);
+        SignInClassroomAdmin(st);
+
+        var w = new ChangeClassKeyWindow { Width = 560 };
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.UpdateLayout();
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
+    }
+
+    /// <summary>--shot settingspushauth：下发设置面板滚到「⑧ 本机认班授权」。</summary>
+    private static Window DiagSettingsPushAuthShot()
+    {
+        PrepareWorkbenchShotData();
+        var w = new SettingsPushWindow();
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                w.DiagShowAuthGroup();
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
+    }
+
+    private static Window DiagWeekBrowseShot()    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.BoardSyncIsClassroom = true;
+        st.BoardSyncClassKey = "八年级(22)班";
+        st.SelectedClass = "八年级(22)班";
+        st.ScheduleKind = "Class";
+        Store.SaveSettings(st);
+        SignInClassroomAdmin(st);
+        var w = new MainWindow { InitialTabIndex = 0, Height = 940, Width = 1560 };
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                string locked = st.BoardSyncClassKey;
+                var other = Store.LoadSchedule()?.Classes.Select(c => c.ClassName)
+                                     .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n) && n != locked);
+                if (!string.IsNullOrWhiteSpace(other)) w.WeekViewManage.DiagSetBrowseClass(other);
+                w.UpdateLayout();
+                DiagOpaqueBacking(w);
+            }
+            catch { }
+        };
+        return w;
+    }
+
     /// <summary>--shot deskpin：直接把主窗摆成贴桌面形态，验排版与"不像浮窗"。</summary>
     private static Window DiagDeskPinShot(bool edit = false)
     {
@@ -15625,6 +16562,9 @@ public partial class App : System.Windows.Application
 
     private static Window DiagReminderPopup()
     {
+        // r264：造一条播报会话，卡头右侧那颗「停止播报」小胶囊才会显示（截图要验它的位置）
+        VoiceSpeaker.DiagReset();
+        VoiceSpeaker.DiagStartSession("第3节 数学 即将上课，请回座位准备", VoiceSource.Reminder);
         var w = new ReminderPopup();
         w.Loaded += (_, _) => w.ShowReminder("课表有变化",
             "第3节 数学 → 英语；第5节 体育 → 数学", 600, Store.LoadSettings().Reminder);
@@ -16180,6 +17120,11 @@ public partial class App : System.Windows.Application
                 Store.SetAppDir(dir);
                 var s = Store.LoadSettings();
                 s.SelectedClass = cls;
+                // r263：教室机的「班级身份」只认 BoardSyncClassKey（锚点），
+                // 光设 SelectedClass 会被当成「还没认班」——变更单直接拒收。
+                // 真机是装机时跑写配置.ps1 锁定的，诊断这里必须照样锁定。
+                s.BoardSyncClassKey = cls;
+                if (s.BoardSyncClassKeyRev < 1) s.BoardSyncClassKeyRev = 1;
                 s.UpdateSourceKind = "Folder";
                 s.UpdateFolderPath = shareDir;
                 s.BoardSyncRoot = "";
@@ -16512,7 +17457,9 @@ public partial class App : System.Windows.Application
             oldBook.Policies[ScheduleCore.Models.UserRole.Student] = new ScheduleCore.Models.RolePolicy { EditBoard = true };
             oldBook.EnsurePolicyDefaults();
             Check("老策略升级到 Schema5 不丢发布权限",
-                  oldBook.Schema == 5
+                  // ★ 别写死 == 5：每加一项能力 Schema 都会往上走（r263 已到 6），
+                  //   这里要钉的是「升级后不低于 5、且发布权限没被抹掉」。
+                  oldBook.Schema >= 5
                   && oldBook.PolicyFor(ScheduleCore.Models.UserRole.Teacher).PublishInfo
                   && oldBook.PolicyFor(ScheduleCore.Models.UserRole.SubjectTeacher).PublishInfo
                   && !oldBook.PolicyFor(ScheduleCore.Models.UserRole.Student).PublishInfo);
@@ -17378,6 +18325,33 @@ public partial class App : System.Windows.Application
                       rdevs2.Any(d => d.ActorId == "a-diag02" && d.Code == "invalid"),
                       string.Join(",", rdevs2.Select(d => d.ActorId + ":" + d.Code)));
 
+                // r263：认班变更回执 —— 独立文件 c-*.json，和更新回执（u-*.json）互不覆盖
+                ClassKeyReceiptService.Write(rsrc, new ClassKeyChangeRecord
+                {
+                    At = DateTime.Now.AddMinutes(-26).ToString("yyyy-MM-dd HH:mm:ss"),
+                    By = "王老师 / teacher01", Role = "班主任",
+                    From = "八年级(22)班", To = "八年级(23)班",
+                    ClearedBoard = true, Source = "ability"
+                }, "a-diag01", "CLASS-ROOM-01", "diag");
+                ClassKeyReceiptService.Write(rsrc, new ClassKeyChangeRecord
+                {
+                    At = DateTime.Now.AddMinutes(-3).ToString("yyyy-MM-dd HH:mm:ss"),
+                    By = "李电教 / dianjiao", Role = "电教管理员",
+                    From = "八年级(23)班", To = "八年级(22)班",
+                    ClearedBoard = false, Source = "once"
+                }, "a-diag01", "CLASS-ROOM-01", "diag");
+
+                var (ckItems, ckOk, ckBadN) = ClassKeyReceiptService.Collect(rsrc);
+                Check("r263 认班回执：发布端能看到谁把这台机从哪班改到哪班",
+                      ckOk && ckItems.Count == 1 && ckBadN == 0 &&
+                      ckItems[0].ActorId == "a-diag01" && ckItems[0].Receipt.History.Count == 2 &&
+                      ckItems[0].Latest!.From == "八年级(23)班" && ckItems[0].Latest!.To == "八年级(22)班" &&
+                      ckItems[0].Latest!.Source == "once" && !ckItems[0].Latest!.ClearedBoard,
+                      ckOk + " / " + ckItems.Count + " / " + string.Join(" | ", ckItems.Select(e => e.OneLine())));
+                Check("r263 认班回执：与更新回执各算各的台数",
+                      UpdateReceiptService.Collect(rsrc, curSha, 30, persistSeen: false).Devices.Count == 4,
+                      "更新回执台数被认班回执算进去了");
+
                 var rwin = new UpdateReceiptWindow(rsrc, curSha, 30);
                 rwin.RefreshSync();   // 诊断要即时数据（数据源是本机临时目录，不会阻塞）
                 Check("r146 回执：发布端面板列全设备并给出详情",
@@ -17391,6 +18365,14 @@ public partial class App : System.Windows.Application
                 Check("r146 回执：别名只存在发布机本地",
                       rwin.DiagNames.Contains("一教室"), rwin.DiagNames);
                 rwin.DiagSetAlias("a-diag01", "");
+                Check("r263 认班回执：面板列表上直接标出「改过本班」",
+                      rwin.DiagClassKeyCount == 1 && rwin.DiagClassKeyText.Contains("八年级(22)班")
+                      && rwin.DiagClassKeyText.Contains("电教管理员"), rwin.DiagClassKeyText);
+                Check("r263 认班回执：按设备 Id 能选中那一行并展开历史",
+                      rwin.DiagSelectActor("a-diag01")
+                      && rwin.DiagDetailText.Contains("认班变更")
+                      && rwin.DiagDetailText.Contains("八年级(23)班->八年级(22)班"),
+                      rwin.DiagDetailText[..Math.Min(80, rwin.DiagDetailText.Length)]);
                 rwin.Close();
             }
             catch (Exception rex) { Check("回执诊断自身异常", false, rex.GetType().Name + ": " + rex.Message); }
@@ -17778,6 +18760,133 @@ public partial class App : System.Windows.Application
             sb.AppendLine($"RESULT FAIL  {pass}/{pass + fail + 1}");
             try { File.WriteAllText(log, sb.ToString()); } catch { }
             return false;
+        }
+    }
+
+    /// <summary>
+    /// r264 诊断：<c>--voice-check [log]</c> —— 播报打断链路的自检。
+    /// <para>★ 全程<b>不发声</b>：会话用 <c>DiagStartSession</c> 造，SAPI 一次都不调。
+    /// 但会写一次静音审计，所以仍然要求 <c>CB_DATA_DIR</c> 指向数据副本（绝不碰老师真实数据）。</para>
+    /// </summary>
+    private static bool RunVoiceCheck(string log)
+    {
+        var sb = new StringBuilder();
+        int pass = 0, fail = 0;
+        void Check(string name, bool ok, string detail = "")
+        {
+            sb.AppendLine((ok ? "PASS " : "FAIL ") + name
+                          + (string.IsNullOrEmpty(detail) ? "" : "  " + detail));
+            if (ok) pass++; else fail++;
+        }
+
+        try
+        {
+            string cbDir = (Environment.GetEnvironmentVariable("CB_DATA_DIR") ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(cbDir))
+            {
+                sb.AppendLine("拒绝：请用 CB_DATA_DIR 指向数据副本后再运行（本诊断会写一条静音审计）。");
+                Check("CB_DATA_DIR 护栏", false);
+                File.WriteAllText(log, sb.ToString());
+                return false;
+            }
+
+            Store.SuppressWrites = false;
+            Store.EnablePersistence = true;
+            Store.SetAppDir(cbDir);
+
+            VoiceSpeaker.DiagReset();
+            VoiceSpeaker.DiagSuppressSpeak = true;    // 兜底：任何意外走到 Speak 都不发声
+
+            // ① 会话模型：多条用「；」拼接时条数要算对
+            VoiceSpeaker.DiagStartSession("第一条作业；第二条缺交", VoiceSource.Board);
+            var cur = VoiceSpeaker.Current;
+            Check("会话建立：正在念 + 条数=2",
+                  cur is { Phase: SpeechPhase.Speaking, ItemCount: 2 },
+                  cur == null ? "Current=null" : $"phase={cur.Phase} items={cur.ItemCount} src={cur.Source}");
+
+            // ② 停止落点：Stop() 一次 ⇒ 会话转「已停止」且计数 +1
+            int stop0 = VoiceSpeaker.DiagStopCalls;
+            VoiceSpeaker.Stop();
+            Check("停止落点：会话转「已停止」且 Stop 计数 +1",
+                  VoiceSpeaker.Current is { Phase: SpeechPhase.Stopped } && VoiceSpeaker.DiagStopCalls == stop0 + 1,
+                  $"calls {stop0}→{VoiceSpeaker.DiagStopCalls}");
+
+            // ③ 播报条：有会话就在屏，连续播报不重播入场动画
+            VoiceBar.DiagForceShow = true;
+            VoiceBar.Sync();
+            int fade0 = VoiceBar.DiagFadeIn;
+            bool shown0 = VoiceBar.DiagShowing;
+            VoiceSpeaker.DiagStartSession("第三条通知", VoiceSource.Board);
+            VoiceBar.Sync();
+            Check("播报条在屏（有播报会话时）", shown0, "DiagShowing=" + shown0);
+            Check("连续播报只换文本、不重播淡入", VoiceBar.DiagFadeIn == fade0,
+                  $"fadeIn {fade0}→{VoiceBar.DiagFadeIn}");
+
+            // ④ r266「真正全局」：全屏裁决窗在屏也照样可见（真弹全屏窗会把诊断机锁住，这里只造标志）。
+            // ★ 这里与旧版相反：旧版验的是"让位"，现在验的是"不让位"，回归时一眼能看出来。
+            VoiceBar.DiagForceShow = false;
+            VoiceBar.DiagAssumeDecisionFullScreen = true;
+            VoiceBar.Sync();
+            bool staysOnFull = VoiceBar.DiagShowing;
+            VoiceBar.DiagAssumeDecisionFullScreen = false;
+            VoiceBar.Sync();
+            Check("全屏裁决窗在屏时播报条仍全局可见", staysOnFull, "showing=" + staysOnFull);
+            VoiceBar.DiagForceShow = true;      // 后续用例继续无视设置
+            VoiceBar.Sync();
+
+            // ⑤ 静音：生效 / 时长合理 / 审计落盘
+            VoiceSpeaker.DiagReset();
+            VoiceMute.MuteNow(out bool muted, out var until);
+            Check("静音到下课：IsMuted=true 且截止时刻在未来",
+                  muted && VoiceSpeaker.IsMuted && until > DateTime.Now,
+                  $"muted={muted} until={until:HH:mm:ss}");
+            Check("静音时长在 (0, 6h] 内（不会算出个半天）",
+                  VoiceMute.Duration() > TimeSpan.Zero && VoiceMute.Duration() <= TimeSpan.FromHours(6),
+                  VoiceMute.Duration().ToString());
+
+            // ⑥ 静音期间：不念、不建会话（弹窗照常由各自窗口负责，这层只管出声）
+            int skip0 = VoiceSpeaker.DiagMutedSkips;
+            VoiceSpeaker.Speak("静音期间不该念出来", null, 0, 100, VoiceSource.Reminder);
+            Check("静音期间新播报被挡（计数 +1、未建会话）",
+                  VoiceSpeaker.DiagMutedSkips == skip0 + 1 && VoiceSpeaker.Current is null or { Phase: SpeechPhase.Muted },
+                  $"skips {skip0}→{VoiceSpeaker.DiagMutedSkips}");
+
+            // ⑦ 审计：谁按的、什么时候，必须真写进 settings.json
+            var after = Store.LoadSettings();
+            Check("静音审计落盘（By/At 非空）",
+                  !string.IsNullOrWhiteSpace(after.LastVoiceMuteBy) && !string.IsNullOrWhiteSpace(after.LastVoiceMuteAt),
+                  $"{after.LastVoiceMuteBy} @ {after.LastVoiceMuteAt}");
+
+            // ⑧ 解除静音：状态与文案都要回来
+            VoiceMute.End();
+            Check("解除静音后 IsMuted=false", !VoiceSpeaker.IsMuted);
+
+            // ⑨ 字数估时兜底：60 字大约 20 秒量级（下限 8 秒、上限 60 秒都算合理）
+            double est = VoiceSpeaker.EstimateSeconds(new string('字', 60));
+            Check("字数估时兜底在合理区间（8~60 秒）", est >= 8 && est <= 60, est.ToString("0.0") + "s");
+
+            // ⑩ 静音设置项默认值：工厂默认必须是「允许静音 + 显示播报条」
+            var def = new ScheduleCore.Models.AppSettings();
+            Check("默认值：播报条开 / 允许静音 / 静音时长=到下课",
+                  def.VoiceBarEnabled && def.VoiceMuteAllowsAll && def.VoiceMuteMinutes == 0,
+                  $"bar={def.VoiceBarEnabled} allow={def.VoiceMuteAllowsAll} minutes={def.VoiceMuteMinutes}");
+
+            sb.AppendLine($"RESULT {(fail == 0 ? "PASS" : "FAIL")}  {pass}/{pass + fail}");
+            File.WriteAllText(log, sb.ToString());
+            return fail == 0;
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("EXCEPTION " + ex);
+            sb.AppendLine($"RESULT FAIL  {pass}/{pass + fail + 1}");
+            try { File.WriteAllText(log, sb.ToString()); } catch { }
+            return false;
+        }
+        finally
+        {
+            VoiceSpeaker.DiagReset();
+            VoiceSpeaker.DiagSuppressSpeak = false;
+            VoiceBar.DiagForceShow = false;
         }
     }
 

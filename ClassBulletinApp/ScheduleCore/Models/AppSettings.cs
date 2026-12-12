@@ -246,6 +246,18 @@ public class AppSettings
     /// </summary>
     public string DeskPinUnlockMode { get; set; } = "hold";
 
+    /// <summary>
+    /// r258：贴桌面「操作坞」离窗口右边缘的距离（DIP）。null = 默认 12。
+    /// <para>★ 操作坞 = 右下角那枚铅笔/挂锁按钮 + 套着它的解锁进度环 + 按钮上方的确认条
+    /// + 编辑态的「锁定并沉回」胶囊。它们共用一个锚点，拖其中一个，四个一起走。</para>
+    /// <para>★ 为什么记「离右/下边缘」而不是绝对坐标：窗口进贴桌面会铺满工作区，
+    /// 换分辨率 / 改缩放后仍然是同一个角，不会跑到屏幕外。</para>
+    /// </summary>
+    public double? DeskPinDockRight { get; set; }
+
+    /// <summary>贴桌面「操作坞」离窗口下边缘的距离（DIP）。null = 默认 12。</summary>
+    public double? DeskPinDockBottom { get; set; }
+
     /// <summary>Win+D / 显示桌面之后自动把窗口恢复到桌面底层。</summary>
     public bool DeskPinRestoreOnShowDesktop { get; set; } = true;
 
@@ -405,6 +417,12 @@ public class AppSettings
     /// 这个动的是「开机自动显示」与「上课自动隐藏」，各升各的，互不干扰。</para>
     /// </summary>
     public int NotificationShowDefaultsRev { get; set; }
+
+    /// <summary>
+    /// 「通知条字号默认 28 → 24」升级代次：0 = 未升过；1 = 已把还停在老默认 28 的机器改成 24。
+    /// <para>★ 只动「还停在 28」的机器：调成别的数字说明是老师的真实选择，不碰。</para>
+    /// </summary>
+    public int NotificationFontSizeRev { get; set; }
 
     /// <summary>
     /// 「作业 / 缺交条目稳定 Id」落盘迁移代次：0 = 未做过；1 = 已备份并把带 Id 的数据写回磁盘。
@@ -648,7 +666,7 @@ public class AppSettings
         AutoHideDuringClass = true,
         FullWidth = false,
         HAnchor = "Center",
-        FontSize = 28,
+        FontSize = 24,
         MarqueeSpeed = 120
     };
 
@@ -727,6 +745,35 @@ public class AppSettings
     /// </summary>
     public bool BoardSyncVoiceReminder { get; set; } = true;
 
+    // ================= 播报打断（r264） =================
+    // ★ 一次播报可能长达一两分钟（课间把上课期间攒下的变更单一次念完），而旧的打断入口
+    //   全在「不显眼的角落」（悬浮课表小按钮 / 托盘右键 / 主窗 Ctrl+M）。
+    //   这一组控制「播报时能不能就地按停」，以及静音的时长与权限。
+
+    /// <summary>
+    /// 播报时在屏幕顶部居中显示一条「正在播报」小条，点它立刻停声、长按静音到下课。
+    /// <para>默认开。关掉后仍可用托盘「停止播报」/ <c>Ctrl+M</c> 打断，只是不再有就地入口。</para>
+    /// </summary>
+    public bool VoiceBarEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 允许本机按「静音到下课」（长按播报条 / 小喇叭 / <c>Ctrl+Shift+M</c>）。
+    /// <para>★ 默认允许：静音只是本机不出声，内容仍在弹窗与通知条上看得见，不丢信息。
+    /// 管理员不希望教室机自行静音时，随下发关掉即可 —— 关掉后长按等同单击（只停这一句）。</para>
+    /// </summary>
+    public bool VoiceMuteAllowsAll { get; set; } = true;
+
+    /// <summary>
+    /// 静音时长（分钟）。0 = 到本节课下课（没有课或已放学时退回 30 分钟）。
+    /// </summary>
+    public int VoiceMuteMinutes { get; set; }
+
+    /// <summary>最后一次静音是谁按的（本机审计，界面只读；空 = 从未静音）。</summary>
+    public string LastVoiceMuteBy { get; set; } = "";
+
+    /// <summary>最后一次静音的时间（<c>yyyy-MM-dd HH:mm</c>，本机时区）。</summary>
+    public string LastVoiceMuteAt { get; set; } = "";
+
     /// <summary>
     /// 教室机是否允许「教师机指定直接增加」的本班通知自动落地（默认允许）。
     /// <para>★ 只是教室机侧的总开关：关掉之后这类变更单<b>不丢</b>，退回普通收件箱由电教管理员裁决。
@@ -742,6 +789,53 @@ public class AppSettings
     /// 升级后直接当成任教班级列表显示，不需要迁移、也不会丢订阅。</para>
     /// </summary>
     public string BoardSyncExtraClasses { get; set; } = "";
+
+    /// <summary>
+    /// 教室机「本机所属班级」：订阅目录、本机板报数据归属、快照 ClassKey 的唯一真相。
+    /// <para>★ 与账号无关：切换账号只改变操作权限，不改变这台机器属于哪个班；也不随数据包 / 设置下发，
+    /// 只由本机部署脚本（写配置.ps1）写入。</para>
+    /// <para>老机器首次升级时用当时的 <see cref="SelectedClass"/> 初始化一次；
+    /// <see cref="BoardSyncClassKeyRev"/> 保证只迁一次，之后不再被下拉值覆盖。</para>
+    /// </summary>
+    public string BoardSyncClassKey { get; set; } = "";
+
+    /// <summary><see cref="BoardSyncClassKey"/> 的迁移代次：0 = 未迁移，1 = 已初始化本机锁定班级。</summary>
+    public int BoardSyncClassKeyRev { get; set; }
+
+    // ================= 本机认班授权（r263） =================
+    // ★ 这一整组只由发布端「下发设置」写入，本机界面只读；判定见 ClassKeyService.Evaluate。
+    //   为什么授权要单独一组、不塞进 RolePolicy：角色策略是"哪类人有资格"，同一份 users.json
+    //   全校共用；而"这台机器现在准不准改"是每机一份、还会到期收回，两者缺一不可。
+
+    /// <summary>
+    /// 本机「改订阅班级」的授权形态：<c>off</c>（默认，只认角色能力）/
+    /// <c>timed</c>（限时窗口，到 <see cref="ClassKeyAuthUntil"/> 自动收回）/
+    /// <c>once</c>（一次性，改过一次即作废）/ <c>open</c>（长期有效，直到管理员再下发收回）。
+    /// </summary>
+    public string ClassKeyAuthMode { get; set; } = "off";
+
+    /// <summary>限时窗口截止时刻（<c>yyyy-MM-dd HH:mm</c>，本机时区）；空 = 没设期限。</summary>
+    public string ClassKeyAuthUntil { get; set; } = "";
+
+    /// <summary>授权允许的角色（逗号分隔：admin/teacher/student）。空 = 一个都不放。</summary>
+    public string ClassKeyAuthRoles { get; set; } = "";
+
+    /// <summary>授权允许改成哪些班（逗号分隔）。空 = 不限（仍受「课表里存在的班」约束）。</summary>
+    public string ClassKeyAuthClasses { get; set; } = "";
+
+    /// <summary>授权代次（下发覆盖计数）：只用于界面显示"这次授权是哪一次下发的"。</summary>
+    public int ClassKeyAuthRev { get; set; }
+
+    /// <summary>一次性授权已被用掉的时刻（空 = 还能用）。</summary>
+    public string ClassKeyAuthUsedAt { get; set; } = "";
+
+    /// <summary>
+    /// 改班时默认清空本机板报数据（发布端策略）。本机改班窗里仍可临时改成「保留」。
+    /// </summary>
+    public bool ClassKeyChangeClearBoard { get; set; } = true;
+
+    /// <summary>最近的本机改班记录（最多 10 条，新的在前；纯本机，不随包下发）。</summary>
+    public List<ClassKeyChangeRecord> ClassKeyChangeHistory { get; set; } = new();
 
     /// <summary>
     /// 「作业公示 / 缺交名单」默认字号升级代次：1 = 把仍是「标准」档的标题 / 科目 / 内容 / 名单
@@ -1482,4 +1576,33 @@ public class QuickLaunchItem
 
     /// <summary>true = 文件夹（用资源管理器打开）；false = 程序 / 文件（直接打开）。</summary>
     public bool IsFolder { get; set; }
+}
+
+/// <summary>
+/// 本机改班审计记录（r263）。<b>只在本机</b>，不随数据包 / 设置下发。
+/// <para>为什么必须留：改班是本机唯一会"把整屏内容换成另一个班"的操作，
+/// 事后要能回答"谁在什么时候把八22 改成了八23"，否则串台了只能靠猜。</para>
+/// </summary>
+public class ClassKeyChangeRecord
+{
+    /// <summary>发生时刻（yyyy-MM-dd HH:mm:ss）。</summary>
+    public string At { get; set; } = "";
+
+    /// <summary>操作人（账号显示名 + 用户名）。</summary>
+    public string By { get; set; } = "";
+
+    /// <summary>操作时的角色（管理员 / 班主任 / 电教管理员 / 科任老师）。</summary>
+    public string Role { get; set; } = "";
+
+    /// <summary>改之前的班级。</summary>
+    public string From { get; set; } = "";
+
+    /// <summary>改之后的班级。</summary>
+    public string To { get; set; } = "";
+
+    /// <summary>是否清空了本机旧班的板报数据（作业 / 缺交 / 通知）。</summary>
+    public bool ClearedBoard { get; set; }
+
+    /// <summary>走的是哪条路径：ability（角色能力）/ timed / once / open（本机授权）。</summary>
+    public string Source { get; set; } = "";
 }

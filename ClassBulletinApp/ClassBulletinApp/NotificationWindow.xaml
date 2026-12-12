@@ -15,6 +15,7 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <!-- r132 顺序：左边「自动隐藏 / 常驻显示」按钮，中间跑马灯，右边徽章（换课计数 / 倒计时）。
                  用户习惯"左边是开关、右边是状态"，徽章放最右也离眼睛扫读方向更近。 -->
@@ -28,9 +29,14 @@
                     暂无通知
                 </TextBlock>
             </Grid>
+            <!-- ★ 停止播报圆钮（r264）：只在有播报 / 静音时出现，平时整颗收起不占位。
+                 贴桌面沉底时顶部播报条刻意不悬浮，这里就是那种形态下唯一「就地按停」的入口。
+                 本体由代码 new（Controls/VoiceStopChip(true)），这里只占一个坑。 -->
+            <Grid x:Name="VoiceChipHost" Grid.Column="2" VerticalAlignment="Center"
+                  Margin="6,0,0,0"/>
             <!-- r131 徽章：有当天换课=红色；无换课且开关开且有倒计时=琥珀色；否则隐藏。
                  独立于跑马灯，不占 StartMarquee 的两条名额。点开弹详情浮层。 -->
-            <Border x:Name="Badge" Grid.Column="2" Visibility="Collapsed"
+            <Border x:Name="Badge" Grid.Column="3" Visibility="Collapsed"
                     CornerRadius="9" Padding="10,3" Margin="8,5,2,5"
                     VerticalAlignment="Stretch" Background="#C0392B"
                     MouseLeftButtonUp="Badge_Click" Cursor="Hand">
@@ -44,7 +50,7 @@
             </Border>
 
             <!-- r131 徽章详情浮层：挂在条上方，点徽章弹出，几秒后自动收回；不抢焦点。 -->
-            <Popup x:Name="BadgePopup" Grid.Column="2" Placement="Top" PlacementTarget="{Binding ElementName=Badge}"
+            <Popup x:Name="BadgePopup" Grid.Column="3" Placement="Top" PlacementTarget="{Binding ElementName=Badge}"
                    StaysOpen="True" AllowsTransparency="True" PopupAnimation="Fade">
                 <Border x:Name="BadgePopupCard" Background="#FFFFFF" BorderBrush="#E0C4BF"
                         BorderThickness="1" CornerRadius="10" Padding="12,10" MinWidth="220" MaxWidth="380">
