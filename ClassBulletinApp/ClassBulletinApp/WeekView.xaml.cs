@@ -187,7 +187,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
         if (!IsLoaded || TxtHint == null) return;
         TxtHint.Text = Mode == WeekViewMode.Manage
             ? (ViewIsTeacherMode
-                ? "当前显示的是教师个人周课表（只读）：格子第二行为所教班级，双击班级名称可切回该班级的周课表。要安排调课 / 代课，请先切到对应班级。"
+                ? "当前显示的是教师个人周课表（只读）：点标题里的姓名或第二行「回本班」可切回本班班级课表；格子第二行为所教班级，双击也能切到该班。要安排调课 / 代课，请先切到对应班级。"
                 : BoardSyncService.IsClassroomMachine
                   ? $"本班课表固定在「{LockedClass}」。要看其它班或某位老师的课表，用上方「临时看」（班级 / 教师），也可以双击格子里的姓名；只换这张课表、重启复原。浏览别班默认只读（可「解除只读」），教师课表恒只读。"
                   : "操作：鼠标按住课卡直接拖；手指按住课卡 0.5 秒（浮起）再拖 —— 目标有课则互换，为空则移动并清空原格。手指原地按住松手 = 右键（打开调课安排）；快速划动 / 双指划动 = 滚动。双击教师姓名 = 切换到该教师的个人周课表。橙色=调课，蓝色=代课。")
@@ -196,14 +196,33 @@ public partial class WeekView : System.Windows.Controls.UserControl
 
     // ---------- 教室机临时查课表（会话级，不落盘） ----------
 
+    /// <summary>
+    /// r274：这里原来带 <c>!_isTeacher</c>，于是从悬浮课表切到持久教师模式后，
+    /// 「临时看」整块面板和「回本班」按钮一起消失，教室机再也回不到班级课表。
+    /// 去掉这个条件：教师模式下临时看仍然可用，会话选择优先于持久设置。
+    /// </summary>
     private bool CanBrowseClassHere
-        => BoardSyncService.IsClassroomMachine && Mode == WeekViewMode.Manage && !_isTeacher;
+        => BoardSyncService.IsClassroomMachine && Mode == WeekViewMode.Manage;
 
     private string LockedClass => BoardSyncService.LockedClassKey();
 
-    /// <summary>现在看的是教师个人课表（可能是设置里的持久状态，也可能是「临时看」选出来的）。</summary>
+    /// <summary>
+    /// 现在看的是教师个人课表。会话级「临时看」优先于持久设置：
+    /// 选了班级就是班级视图（取班级课表的数据），否则才按 ScheduleKind 走。
+    /// r274：不能再用 <c>_isTeacher || ...</c>，否则会话选了班级仍按教师取数，数据会串。
+    /// </summary>
     private bool ViewIsTeacherMode
-        => _isTeacher || (CanBrowseClassHere && !string.IsNullOrWhiteSpace(_sessionBrowseTeacher));
+    {
+        get
+        {
+            if (CanBrowseClassHere)
+            {
+                if (!string.IsNullOrWhiteSpace(_sessionBrowseTeacher)) return true;
+                if (!string.IsNullOrWhiteSpace(_sessionBrowseClass)) return false;
+            }
+            return _isTeacher;
+        }
+    }
 
     /// <summary>
     /// 当前渲染用的名字：教师视图 = 教师名；否则 = 临时看别班 / 本班。
@@ -253,7 +272,9 @@ public partial class WeekView : System.Windows.Controls.UserControl
                           .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
         }
         catch { }
+        // r274：持久教师模式下教师下拉也要回填当前教师，否则面板里看着是空的
         string? tCur = _sessionBrowseTeacher;
+        if (string.IsNullOrWhiteSpace(tCur) && _isTeacher) tCur = _selectedName;
 
         _browseGuard = true;
         try
@@ -293,20 +314,73 @@ public partial class WeekView : System.Windows.Controls.UserControl
         // 只要不在本班（看别班或看老师）就给「回本班」：下拉停在同一个选项上不会再触发选择事件，
         // 没有这枚按钮就得先选别的班再选回来
         if (BtnBackOwn != null)
-            BtnBackOwn.Visibility = show && (IsBrowsingOtherClass() || IsBrowsingOtherTeacher())
+            BtnBackOwn.Visibility = show && (IsBrowsingOtherClass() || IsBrowsingOtherTeacher() || _isTeacher)
                 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>结束临时看，回到本机锁定班级。</summary>
+    /// <summary>
+    /// 本班班级目标：教室机取本机锁定班级（BoardSyncClassKey），教师机取上次选中的班级，
+    /// 都没有就退回课表里的第一个班。绝不把「临时看」或格子里的名字写进来。
+    /// </summary>
+    private static string? OwnClassTarget()
+    {
+        var s = Store.LoadSettings();
+        if (BoardSyncService.IsClassroomMachine)
+        {
+            string? locked = BoardSyncService.LockedClassKey();
+            if (!string.IsNullOrWhiteSpace(locked)) return locked;
+        }
+        if (!string.IsNullOrWhiteSpace(s.SelectedClass)) return s.SelectedClass;
+        try
+        {
+            return Store.LoadSchedule()?.Classes
+                .Select(c => c.ClassName)
+                .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// 回本班：先清会话级临时看；如果当前是持久教师模式，还要写回 ScheduleKind=Class 并广播，
+    /// 让悬浮课表 / 桌面背景一起切回班级（r274 用户拍板的同步写盘口径）。
+    /// </summary>
     private void BtnBackOwn_Click(object sender, RoutedEventArgs e)
     {
         _sessionBrowseClass = null;
         _sessionBrowseTeacher = null;
         _browseUnlocked = false;
-        PopulateBrowseCombo();
-        RefreshBrowseUi();
-        Rebuild();
-        TxtStatus.Text = $"已回到本班「{LockedClass}」的周课表。";
+
+        if (_isTeacher)
+        {
+            var s = Store.LoadSettings();
+            s.ScheduleKind = "Class";
+            string? own = OwnClassTarget();
+            if (!string.IsNullOrWhiteSpace(own)) s.SelectedClass = own;
+            Store.SaveSettings(s);
+            AppEvents.RaiseScheduleChanged();   // 让悬浮课表 / 桌面背景一起切回
+            // ★ 本视图自己也要立刻重建：广播在「周课表页当前不可见」时只记 _rebuildPending，
+            //   等切回来才补；但回本班是显式操作，状态栏和标题必须当场变对。
+            Rebuild();
+        }
+        else
+        {
+            PopulateBrowseCombo();
+            RefreshBrowseUi();
+            Rebuild();
+        }
+        TxtStatus.Text = $"已回到本班「{ViewClassName}」的周课表，悬浮课表已同步。";
+    }
+
+    /// <summary>标题里的班级 / 教师名胶囊：单击回本班（与「回本班」按钮走同一出口）。</summary>
+    private void BtnViewTarget_Click(object sender, RoutedEventArgs e)
+    {
+        bool browsing = ViewIsTeacherMode || IsBrowsingOtherClass() || IsBrowsingOtherTeacher();
+        if (!browsing)
+        {
+            TxtStatus.Text = $"当前已是「{ViewClassName}」的班级周课表。";
+            return;
+        }
+        BtnBackOwn_Click(sender, e);
     }
 
     private void CbBrowseClass_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -434,6 +508,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
                 : "尚未导入课表，请先在控制面板「数据管理」导入课表。";
             WeekGrid.Children.Clear();
             TxtWeekRange.Text = "";
+            if (TxtViewTarget != null) TxtViewTarget.Text = "";
             return;
         }
         if (string.IsNullOrEmpty(ViewClassName))
@@ -443,6 +518,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
                 : "请先在控制面板选择班级。";
             WeekGrid.Children.Clear();
             TxtWeekRange.Text = "";
+            if (TxtViewTarget != null) TxtViewTarget.Text = "";
             return;
         }
 
@@ -451,7 +527,9 @@ public partial class WeekView : System.Windows.Controls.UserControl
         // 教学周序号按"这一周里占多数的那一周"算：取中间那天（周起始日不同时，
         // 直接用第一天会落到上一教学周，例如周日开头时周日属于上一个教学周）
         int weekNo = WeekHelper.TeachingWeek(_monday.AddDays(3), _semesterStart);
-        TxtWeekRange.Text = $"第{weekNo}周　{_monday:MM月dd日} - {_monday.AddDays(6):MM月dd日}　{ViewClassName}（{targetLabel}）";
+        // r274：班级 / 教师名拆到可点胶囊，标题只剩「第几周 + 日期」，窄屏不再挤成一团
+        TxtWeekRange.Text = $"第{weekNo}周　{_monday:MM月dd日} - {_monday.AddDays(6):MM月dd日}";
+        if (TxtViewTarget != null) TxtViewTarget.Text = $"{ViewClassName}（{targetLabel}）▾";
         TxtStatus.Text = teacherView
             ? (IsBrowsingOtherTeacher()
                 ? $"正在临时查看教师「{ViewClassName}」的个人周课表（只读，重启后复原）。"
@@ -764,7 +842,9 @@ public partial class WeekView : System.Windows.Controls.UserControl
         string name = cell.Teacher.Trim();
         if (name.Length == 0) return;
 
-        if (ViewIsTeacherMode && !_isTeacher)
+        // r274：原来还要求 !_isTeacher，持久教师模式下永远进不来，双击班级名被当成教师名处理，
+        // 会话值又因为 CanBrowseClassHere=false 不被采纳 —— 点了等于没点。现在只看当前视图。
+        if (ViewIsTeacherMode)
         {
             // 教师课表里双击的是班级名 → 回到看那个班
             _sessionBrowseTeacher = null;
@@ -1592,6 +1672,86 @@ public partial class WeekView : System.Windows.Controls.UserControl
         sb.AppendLine("RESULT=" + (panel && other && defaultReadOnly && unlockVisible && unlockFollowsAccount
                                    && teacherOk && backToOwn
             ? "OK" : "FAIL"));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// r274：验「悬浮课表切到持久教师模式后，周课表仍有回本班入口，点一下两端一起回班级」。
+    /// 设置写在诊断数据目录，finally 一律恢复原值；不碰真机 settings.json。
+    /// </summary>
+    internal string DiagSwitchBackProbe()
+    {
+        var s0 = Store.LoadSettings();
+        string kind0 = s0.ScheduleKind ?? "";
+        string cls0 = s0.SelectedClass ?? "";
+        string tch0 = s0.SelectedTeacher ?? "";
+        bool ok = true;
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            string? own = OwnClassTarget();
+            var ts = Store.LoadTeacherSchedule();
+            string? t = ts?.Classes.Select(c => c.ClassName)
+                            .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+            if (string.IsNullOrWhiteSpace(own) || string.IsNullOrWhiteSpace(t))
+            {
+                sb.AppendLine("RESULT=SKIP");
+                return sb.ToString();
+            }
+
+            // 两行分区：标题与班级胶囊同一行，临时看在第二行；班级名已从标题拆出
+            bool twoRows = TxtWeekRange?.Parent == BtnViewTarget?.Parent
+                        && BrowseClassPanel?.Parent != TxtWeekRange?.Parent;
+            bool titleSplit = !(TxtWeekRange?.Text ?? "").Contains(own)
+                           && (TxtViewTarget?.Text ?? "").Contains(own);
+            sb.AppendLine($"twoRows={twoRows} titleSplit={titleSplit}");
+            ok &= twoRows && titleSplit;
+
+            // 模拟悬浮课表写盘切教师：广播后本视图应同步重建
+            var s = Store.LoadSettings();
+            s.ScheduleKind = "Teacher";
+            s.SelectedTeacher = t;
+            Store.SaveSettings(s);
+            AppEvents.RaiseScheduleChanged();
+            Rebuild();
+
+            bool panel = BrowseClassPanel?.Visibility == Visibility.Visible;
+            bool backBtn = BtnBackOwn?.Visibility == Visibility.Visible;
+            bool titleTeacher = (TxtViewTarget?.Text ?? "").Contains(t)
+                             && (TxtViewTarget?.Text ?? "").Contains("教师");
+            bool teacherView = ViewIsTeacherMode;
+            sb.AppendLine($"teacherPanel={panel} teacherBack={backBtn} teacherTitle={titleTeacher} teacherView={teacherView}");
+            ok &= panel && backBtn && titleTeacher && teacherView;
+
+            // 会话选班级：不能再被持久 _isTeacher 压住，取数也要真的走班级课表
+            DiagSetBrowseClass(own);
+            bool classWins = !ViewIsTeacherMode && string.Equals(ViewClassName, own, StringComparison.Ordinal);
+            sb.AppendLine($"sessionClassWins={classWins}");
+            ok &= classWins;
+
+            // 点回本班：写盘 + 广播，悬浮课表口径一起回班级
+            DiagSetBrowseClass(null);
+            BtnBackOwn_Click(this, new RoutedEventArgs());
+            var s2 = Store.LoadSettings();
+            bool kindBack = string.Equals(s2.ScheduleKind, "Class", StringComparison.OrdinalIgnoreCase);
+            bool classBack = string.Equals(s2.SelectedClass, LockedClass, StringComparison.Ordinal);
+            bool viewBack = !ViewIsTeacherMode && string.Equals(ViewClassName, LockedClass, StringComparison.Ordinal);
+            sb.AppendLine($"kindBack={kindBack} classBack={classBack} viewBack={viewBack}");
+            ok &= kindBack && classBack && viewBack;
+        }
+        catch (Exception ex) { ok = false; sb.AppendLine("EX " + ex.Message); }
+        finally
+        {
+            var sr = Store.LoadSettings();
+            sr.ScheduleKind = kind0;
+            sr.SelectedClass = cls0;
+            sr.SelectedTeacher = tch0;
+            Store.SaveSettings(sr);
+            _sessionBrowseClass = null;
+            _sessionBrowseTeacher = null;
+            AppEvents.RaiseScheduleChanged();
+        }
+        sb.AppendLine("RESULT=" + (ok ? "OK" : "FAIL"));
         return sb.ToString();
     }
 

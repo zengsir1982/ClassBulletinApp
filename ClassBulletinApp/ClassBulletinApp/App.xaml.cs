@@ -2495,6 +2495,11 @@ public partial class App : System.Windows.Application
                     string browse = w.WeekViewManage.DiagBrowseProbe();
                     File.AppendAllText(tracePath, browse);
                     if (!browse.Contains("RESULT=OK")) throw new Exception("周课表临时浏览探针失败：" + browse);
+
+                    // r274：两行工具条 + 教师模式回本班入口 + 会话优先 + 同步写盘
+                    string switchBack = w.WeekViewManage.DiagSwitchBackProbe();
+                    File.AppendAllText(tracePath, switchBack);
+                    if (!switchBack.Contains("RESULT=OK")) throw new Exception("周课表切回班级探针失败：" + switchBack);
                 }
                 finally
                 {

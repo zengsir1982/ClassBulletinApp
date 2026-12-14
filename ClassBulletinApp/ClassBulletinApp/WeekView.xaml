@@ -7,78 +7,104 @@
              Stylus.IsPressAndHoldEnabled="False"
              Stylus.IsFlicksEnabled="False">
     <!--
-        r79 配色重做：原来的顶部是一条 PrimaryBrush 实心深蓝、按钮却是系统默认灰底，
-        再叠上浅蓝的周范围条 + 灰格的空格子 + 绿地点 + 紫/橙/蓝徽标 —— 六种饱和色互相打架。
-        现在收敛成「一个主色 + 一套同亮度带的学科淡彩」：
-          · 工具条   = 白底 + 一条细线，主色只留给按钮与今天列；
-          · 标题     = 不再重复写「周课程表」（页头已经有了），左端直接显示第几周 + 日期 + 班级；
-          · 表格     = 由代码生成，颜色口径见 WeekPalette.cs。
+        r79 配色重做：收敛成「一个主色 + 一套同亮度带的学科淡彩」。
+        r274 工具条两行分区：原来周范围 + 临时看四件套 + 周导航 + 清除 + 周起始日共 11 组控件
+        挤在同一 DockPanel，1080p@150% 上右侧被裁掉。现在第一行「看哪周 + 看谁」，
+        第二行「临时看 + 高级操作」，每行最多 5 组，窄屏不再丢控件。
+          · 标题班级名拆成可点胶囊：单击回本班，悬浮课表同步切换。
     -->
     <DockPanel LastChildFill="True">
         <!-- 工具条 -->
         <Border DockPanel.Dock="Top" Background="{DynamicResource CardBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="14,10">
-            <DockPanel LastChildFill="True">
-                <TextBlock x:Name="TxtWeekRange" DockPanel.Dock="Left" FontSize="15" FontWeight="SemiBold"
-                           Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis"/>
-                <!-- 教室机的临时查课表入口：只换这张周课表，不写设置、不碰公告数据；默认只读。 -->
-                <Border x:Name="BrowseClassPanel" DockPanel.Dock="Left" Visibility="Collapsed"
-                        Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
-                        BorderThickness="1" CornerRadius="8" Padding="8,4" Margin="14,0,8,0"
-                        VerticalAlignment="Center"
-                        ToolTip="只临时更换这张周课表，不刷新本班公告数据，重启后复原；浏览其它班时默认只读。">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="临时看" FontSize="13" Foreground="{DynamicResource BodyBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBlock Text="班级" FontSize="12" Foreground="{DynamicResource MutedBrush}"
-                                   VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <ComboBox x:Name="CbBrowseClass" Width="116" FontSize="13" VerticalAlignment="Center"
-                                  BorderBrush="{DynamicResource InputBorderBrush}"
-                                  SelectionChanged="CbBrowseClass_SelectionChanged"/>
-                        <!-- r258：临时看也要能看「教师」—— 教室机顶栏的教师下拉已收起，
-                             要查某位老师的课只能从这里进（看教师课表恒只读）。 -->
-                        <TextBlock Text="教师" FontSize="12" Foreground="{DynamicResource MutedBrush}"
-                                   VerticalAlignment="Center" Margin="10,0,4,0"/>
-                        <ComboBox x:Name="CbBrowseTeacher" Width="108" FontSize="13" VerticalAlignment="Center"
-                                  BorderBrush="{DynamicResource InputBorderBrush}"
-                                  SelectionChanged="CbBrowseTeacher_SelectionChanged"/>
-                        <Button x:Name="BtnUnlockBrowse" Content="解除只读" Visibility="Collapsed"
-                                Margin="8,0,0,0" Padding="8,3" FontSize="12" Cursor="Hand"
-                                Style="{StaticResource AppGhostButton}" Click="BtnUnlockBrowse_Click"
-                                ToolTip="仅用于有意维护：修改只写入本机，不会同步给该班教室机。"/>
-                        <!-- r258：看别班 / 看老师之后，一键回本班（下拉已选中同一项时不会再触发选择事件） -->
-                        <Button x:Name="BtnBackOwn" Content="回本班" Visibility="Collapsed"
-                                Margin="6,0,0,0" Padding="8,3" FontSize="12" Cursor="Hand"
-                                Style="{StaticResource AppGhostButton}" Click="BtnBackOwn_Click"
-                                ToolTip="结束临时看，回到本机锁定的班级课表。"/>
+            <StackPanel Orientation="Vertical">
+                <!-- 第一行：周次日期 + 可点班级名胶囊 + 周导航 -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="TxtWeekRange" Grid.Column="0" FontSize="15" FontWeight="SemiBold"
+                               Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
+                    <Button x:Name="BtnViewTarget" Grid.Column="1" Margin="14,0,0,0" Padding="8,3"
+                            FontSize="13" Cursor="Hand" Style="{StaticResource AppGhostButton}"
+                            Click="BtnViewTarget_Click"
+                            ToolTip="单击回到本班班级课表，悬浮课表同步切换">
+                        <TextBlock x:Name="TxtViewTarget" Text="" TextTrimming="CharacterEllipsis"/>
+                    </Button>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="BtnPrevWeek" Content="上一周" Margin="0,0,8,0"
+                                Style="{StaticResource AppGhostButton}" Click="BtnPrevWeek_Click"/>
+                        <Button x:Name="BtnThisWeek" Content="本周" Margin="0,0,8,0"
+                                Style="{StaticResource AppPrimarySoftButton}" Click="BtnThisWeek_Click"/>
+                        <Button x:Name="BtnNextWeek" Content="下一周" Margin="0,0,0,0"
+                                Style="{StaticResource AppGhostButton}" Click="BtnNextWeek_Click"/>
                     </StackPanel>
-                </Border>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Button x:Name="BtnPrevWeek" Content="上一周" Margin="0,0,8,0"
-                            Style="{StaticResource AppGhostButton}" Click="BtnPrevWeek_Click"/>
-                    <Button x:Name="BtnThisWeek" Content="本周" Margin="0,0,8,0"
-                            Style="{StaticResource AppPrimarySoftButton}" Click="BtnThisWeek_Click"/>
-                    <Button x:Name="BtnNextWeek" Content="下一周" Margin="0,0,8,0"
-                            Style="{StaticResource AppGhostButton}" Click="BtnNextWeek_Click"/>
-                    <Button x:Name="BtnClearAll" Content="清除本周调课" Margin="0,0,0,0"
-                            Style="{StaticResource AppDangerButton}" Click="BtnClearAll_Click"/>
-                    <!-- 周起始日：改的是「周视图从哪天排到哪天」 -->
-                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
-                            BorderThickness="1" CornerRadius="8" Padding="10,4" Margin="10,0,0,0" VerticalAlignment="Center"
-                            ToolTip="只改周视图从哪天排到哪天、以及「本周」是哪 7 天；课表内容与调代课记录不受影响。">
+                </Grid>
+                <!-- 第二行：临时看（教室机）/ 清除本周调课 / 周起始日 -->
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <!-- 教室机的临时查课表入口：只换这张周课表，不写设置、不碰公告数据；默认只读。 -->
+                    <Border x:Name="BrowseClassPanel" Grid.Column="0" Visibility="Collapsed"
+                            HorizontalAlignment="Left"
+                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="8,4" Margin="0,0,8,0"
+                            VerticalAlignment="Center"
+                            ToolTip="只临时更换这张周课表，不刷新本班公告数据，重启后复原；浏览其它班时默认只读。">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="一周从" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                            <TextBlock Text="临时看" FontSize="13" Foreground="{DynamicResource BodyBrush}"
                                        VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <ComboBox x:Name="CbWeekStartDay" Width="88" FontSize="13" VerticalAlignment="Center"
+                            <TextBlock Text="班级" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                       VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <ComboBox x:Name="CbBrowseClass" Width="116" FontSize="13" VerticalAlignment="Center"
                                       BorderBrush="{DynamicResource InputBorderBrush}"
-                                      SelectionChanged="CbWeekStartDay_SelectionChanged"/>
-                            <TextBlock Text="开始" FontSize="13" Foreground="{DynamicResource BodyBrush}"
-                                       VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                      SelectionChanged="CbBrowseClass_SelectionChanged"/>
+                            <!-- r258：临时看也要能看「教师」—— 教室机顶栏的教师下拉已收起，
+                                 要查某位老师的课只能从这里进（看教师课表恒只读）。 -->
+                            <TextBlock Text="教师" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                       VerticalAlignment="Center" Margin="10,0,4,0"/>
+                            <ComboBox x:Name="CbBrowseTeacher" Width="108" FontSize="13" VerticalAlignment="Center"
+                                      BorderBrush="{DynamicResource InputBorderBrush}"
+                                      SelectionChanged="CbBrowseTeacher_SelectionChanged"/>
+                            <Button x:Name="BtnUnlockBrowse" Content="解除只读" Visibility="Collapsed"
+                                    Margin="8,0,0,0" Padding="8,3" FontSize="12" Cursor="Hand"
+                                    Style="{StaticResource AppGhostButton}" Click="BtnUnlockBrowse_Click"
+                                    ToolTip="仅用于有意维护：修改只写入本机，不会同步给该班教室机。"/>
+                            <!-- r274：看别班 / 看老师 / 持久教师模式之后，一键回本班并同步悬浮课表 -->
+                            <Button x:Name="BtnBackOwn" Content="回本班" Visibility="Collapsed"
+                                    Margin="6,0,0,0" Padding="8,3" FontSize="12" Cursor="Hand"
+                                    Style="{StaticResource AppPrimarySoftButton}" Click="BtnBackOwn_Click"
+                                    ToolTip="回到本机锁定的班级课表，悬浮课表同步切换。"/>
                         </StackPanel>
                     </Border>
-                </StackPanel>
-            </DockPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
+                        <Button x:Name="BtnClearAll" Content="清除本周调课" Margin="0,0,0,0"
+                                Style="{StaticResource AppDangerButton}" Click="BtnClearAll_Click"/>
+                        <!-- 周起始日：改的是「周视图从哪天排到哪天」 -->
+                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,4" Margin="10,0,0,0"
+                                VerticalAlignment="Center"
+                                ToolTip="只改周视图从哪天排到哪天、以及「本周」是哪 7 天；课表内容与调代课记录不受影响。">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="一周从" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <ComboBox x:Name="CbWeekStartDay" Width="88" FontSize="13" VerticalAlignment="Center"
+                                          BorderBrush="{DynamicResource InputBorderBrush}"
+                                          SelectionChanged="CbWeekStartDay_SelectionChanged"/>
+                                <TextBlock Text="开始" FontSize="13" Foreground="{DynamicResource BodyBrush}"
+                                           VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
         </Border>
 
         <!-- 提示 -->
