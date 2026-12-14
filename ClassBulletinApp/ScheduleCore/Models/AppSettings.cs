@@ -277,6 +277,25 @@ public class AppSettings
     /// </summary>
     public bool DeskPinCollapseChromeSet { get; set; }
 
+    /// <summary>
+    /// r270：贴桌面展示态把顶栏整条让给「通知公告」跑马灯（最新两条 + 另有 N 条）。
+    /// <para>关掉就退回旧形态：顶栏仍是「身份名 | 当前标签」，页面顶部由页头自己交代。</para>
+    /// <para>★ 默认开：展示态那一态的顶栏本来只剩一条空白，空着不如播最新通知。</para>
+    /// </summary>
+    public bool DeskPinTopAnnounce { get; set; } = true;
+
+    /// <summary>
+    /// r270：顶栏公告字幕的字号。0 = 自动（按顶栏高度 0.55 倍算，40 高 → 约 22 号）。
+    /// <para>★ 手设值再大也会按 0.62 倍高度压回：那条带子只有 40 高，24 号字再加行距就顶到边了。</para>
+    /// </summary>
+    public int DeskPinAnnounceFontSize { get; set; }
+
+    /// <summary>
+    /// r270：顶栏公告字幕的文字色（#RRGGBB）。空 = 跟顶栏墨色（<c>TitleBarInkBrush</c>），换主题会自动跟着走。
+    /// <para>★ 只在设了值时才写本地值，否则动态资源一断，换主题那条公告就不跟着变了。</para>
+    /// </summary>
+    public string DeskPinAnnounceColor { get; set; } = "";
+
     /// <summary>缺交作业名单便签固定摆放的左上角 X（为空表示未设置，首次弹出时自动定位）。</summary>
     public double? MsWinLeft { get; set; }
 

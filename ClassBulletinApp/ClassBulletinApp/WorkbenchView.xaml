@@ -20,6 +20,9 @@
         <sys:Double x:Key="WbCountdownNameSize">17</sys:Double>
         <sys:Double x:Key="WbCountdownNumberSize">38</sys:Double>
         <sys:Double x:Key="WbCountdownUnitSize">13</sys:Double>
+        <!-- r269：倒计时卡「距离 …」「第 N 周 · 星期几」两行小字。原本跟 WbHintSize（0.9×），
+             卡片只有半列宽时「距离 2027年1月20日」会被折成两行，挤掉事件名的位置 → 单列 0.75× -->
+        <sys:Double x:Key="WbCountdownWhenSize">9.4</sys:Double>
         <Thickness x:Key="WbCardPadding">14,11</Thickness>
         <Thickness x:Key="WbCardPaddingSchedule">14,12</Thickness>
         <Thickness x:Key="WbLinkPadding">4,0</Thickness>
@@ -131,7 +134,8 @@
         </Grid.RowDefinitions>
 
         <!-- 快捷动作放最上面：卡片多了一屏放不下，主操作不能跟着滚到看不见 -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+        <!-- r269：贴桌面展示态整行收起（ShowQuickActions(false)）—— 那一态点不到按钮，白占一行高度 -->
+        <DockPanel x:Name="QuickActionsBar" Grid.Row="0" Margin="0,0,0,10">
             <!-- 右端一句提示：卡片能拖是这一版才有的，不写一句没人会想到去试 -->
             <TextBlock DockPanel.Dock="Right" Text="按住卡片标题可拖动换位置" FontSize="{DynamicResource WbHintSize}"
                        Foreground="{DynamicResource HintBrush}" VerticalAlignment="Center"
@@ -483,14 +487,23 @@
                         </Grid.ColumnDefinitions>
                         <!-- 左列：日期 / 事件 / 周次 三行 -->
                         <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtCdWhen" Text="距离" FontSize="{DynamicResource WbHintSize}"
-                                       Foreground="{DynamicResource WarnSubTextBrush}" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="TxtCdName" Text="" FontSize="{DynamicResource WbCountdownNameSize}"
-                                       FontWeight="SemiBold" Foreground="{DynamicResource WarnTextBrush}"
-                                       TextWrapping="Wrap" Margin="0,3,0,0"/>
-                            <TextBlock x:Name="TxtCdWeek" Text="" FontSize="{DynamicResource WbHintSize}"
-                                       Foreground="{DynamicResource WarnSubTextBrush}" TextWrapping="Wrap"
-                                       Margin="0,5,0,0"/>
+                            <!-- r269b：「距离 2027年1月20日」「第 21 周 · 星期三」这两行不折行 ——
+                                 Viewbox 只缩不放：卡片宽就按资源字号，卡片只占半列时按比例缩到一行装下。
+                                 否则日期会被折成「距离 2027年1月 / 20日」，把事件名挤下去。 -->
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock x:Name="TxtCdWhen" Text="距离" FontSize="{DynamicResource WbCountdownWhenSize}"
+                                           Foreground="{DynamicResource WarnSubTextBrush}" TextWrapping="NoWrap"/>
+                            </Viewbox>
+                            <!-- 事件名同样不折行：卡窄的时候宁可把字缩一点，也别折成「期末考 / 试」 -->
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,3,0,0">
+                                <TextBlock x:Name="TxtCdName" Text="" FontSize="{DynamicResource WbCountdownNameSize}"
+                                           FontWeight="SemiBold" Foreground="{DynamicResource WarnTextBrush}"
+                                           TextWrapping="NoWrap"/>
+                            </Viewbox>
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,5,0,0">
+                                <TextBlock x:Name="TxtCdWeek" Text="" FontSize="{DynamicResource WbCountdownWhenSize}"
+                                           Foreground="{DynamicResource WarnSubTextBrush}" TextWrapping="NoWrap"/>
+                            </Viewbox>
                         </StackPanel>
                         <!-- 右列：「还有 N 个」+ 大数字，垂直居中贴近左列 -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">

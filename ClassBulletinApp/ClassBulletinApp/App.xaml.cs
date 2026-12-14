@@ -19,6 +19,116 @@ public partial class App : System.Windows.Application
     /// </summary>
     public static bool IsDiagnostic { get; private set; }
 
+    // ── 单实例守卫（r271）────────────────────────────────────────────
+    // 同一份数据目录只允许一个实例「写」。两个实例并存时，即便写盘已是原子写，也会互相覆盖
+    // 对方刚改的设置（后保存的赢）；更糟的是设置戳来回跳，界面会以为"被外部改过"而不停重载。
+    static System.Threading.Mutex? _instanceMutex;
+    static System.Threading.EventWaitHandle? _activateSignal;
+
+    /// <summary>本次是「第二实例」：只读启动，不写盘、不抢主实例的窗口。</summary>
+    internal static bool IsSecondaryInstance { get; private set; }
+
+    /// <summary>
+    /// 单实例守卫。返回 <c>true</c> = 同一份数据目录已有实例在跑，本次应当直接退出。
+    /// <para>★ 按<b>数据目录</b>而不是按进程名判重：诊断 / 截图跑在 <c>CB_DATA_DIR</c> 副本上时，
+    /// 和正在用的主实例是两个不同的数据目录，本来就该允许同时跑（否则每轮回归都得先请你关程序）。</para>
+    /// <para>★ 第二实例起来时给主实例发一个信号，让它把窗口提到前台 —— 老师双击两次时看到的是
+    /// 「已经开着」而不是"双击没反应"。</para>
+    /// </summary>
+    static bool InitSingleInstance(string[] args)
+    {
+        try
+        {
+            string hash = InstanceKeyOf(Store.AppDir);
+            _instanceMutex = new System.Threading.Mutex(false, "Local\\ClassBulletinApp-" + hash);
+
+            bool owned;
+            try { owned = _instanceMutex.WaitOne(0, false); }
+            catch (System.Threading.AbandonedMutexException) { owned = true; }   // 上一个崩了：接管
+
+            if (owned)
+            {
+                // 第一实例：挂个监听，第二实例启动时把窗口叫到前面
+                _activateSignal = new System.Threading.EventWaitHandle(
+                    false, System.Threading.EventResetMode.AutoReset, "Local\\ClassBulletinApp-show-" + hash);
+                var th = new System.Threading.Thread(new System.Threading.ThreadStart(ActivateSignalLoop));
+                th.IsBackground = true;
+                th.Name = "cbb-single-instance";
+                th.Start();
+                return false;
+            }
+
+            // 第二实例
+            if (args.Length >= 1 && args[0].StartsWith("--", StringComparison.Ordinal))
+            {
+                // 诊断模式：只读跑完就退，绝不与主实例抢写（主实例的改动它不覆盖）
+                IsSecondaryInstance = true;
+                Store.SuppressWrites = true;
+                return false;
+            }
+
+            try
+            {
+                if (System.Threading.EventWaitHandle.TryOpenExisting(
+                        "Local\\ClassBulletinApp-show-" + hash, out var ev))
+                {
+                    ev.Set();
+                    ev.Dispose();
+                }
+            }
+            catch { }
+            return true;
+        }
+        catch
+        {
+            // 守卫自己坏掉绝不能挡住启动
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 单实例互斥量的键：按数据目录算，同一个目录必然同一个键（尾斜杠、大小写不影响），
+    /// 不同目录必然是不同键。抽出来单独一个方法是为了能被诊断断言。
+    /// </summary>
+    internal static string InstanceKeyOf(string? dir)
+    {
+        string key = (dir ?? "").TrimEnd('\\').ToLowerInvariant();
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        return Convert.ToHexString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(key))).Substring(0, 12);
+    }
+
+    static void ActivateSignalLoop()
+    {
+        var ev = _activateSignal;
+        if (ev == null) return;
+        while (true)
+        {
+            try
+            {
+                if (!ev.WaitOne(500)) continue;
+            }
+            catch { return; }
+            try { Current?.Dispatcher.BeginInvoke(new Action(ActivateMainWindowForSecondary)); } catch { }
+        }
+    }
+
+    static void ActivateMainWindowForSecondary()
+    {
+        try
+        {
+            var w = Current?.MainWindow;
+            if (w == null) return;
+            if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+            if (!w.IsVisible) w.Show();
+            w.Activate();
+            // Windows 会拦 SetForegroundWindow：Topmost 先开再关是最稳的抢前台手法
+            bool top = w.Topmost;
+            w.Topmost = true;
+            w.Topmost = top;
+        }
+        catch { }
+    }
+
     /// <summary>
     /// r162：这次启动是「人在登录窗亲手登录」还是「教室机自动登录」。
     /// 真正的教师默认课表判定在 MainWindow.ApplyOwnScheduleDefault(manual)；
@@ -57,6 +167,14 @@ public partial class App : System.Windows.Application
 
         // 由托盘“退出”显式关闭，关闭所有窗口不再自动退出（便于隐藏到托盘常驻）。
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+        // ★ 单实例守卫：同一份数据目录只允许一个实例写盘。
+        //   诊断 / 截图跑在 CB_DATA_DIR 副本上时算另一份目录，不受影响。
+        if (InitSingleInstance(e.Args))
+        {
+            Shutdown(0);
+            return;
+        }
 
         // 全局异常捕获：避免“打开即闪退”且无任何提示。
         DispatcherUnhandledException += App_DispatcherUnhandledException;
@@ -412,6 +530,12 @@ public partial class App : System.Windows.Application
                     // r131：通知条徽章两态实景（换课红 / 倒计时琥珀），用注入数据不依赖真实底表
                     "notifybadgechange" => DiagNotifyBadge(true),
                     "notifybadgecountdown" => DiagNotifyBadge(false),
+                    // r269：窄条实景（150 = 能拖到的最窄；320 = 倒计时名字让位那一档）
+                    "notifynarrow" => DiagNotifyNarrowShot(150),
+                    "notifynarrow320" => DiagNotifyNarrowShot(320),
+                    // r269b：宽度照旧、只把高度拖细 —— 这才是不「像一块厚矩形」的形态
+                    "notifythin" => DiagNotifyNarrowShot(700, 30),
+                    "notifythinwide" => DiagNotifyNarrowShot(900, 28),
                     // r133：校历 / 调休窗口（列表里带一条补课 + 一条放假，便于看排版）
                     "schoolcalendar" => new SchoolCalendarWindow(DateTime.Today),
                     "homeworkwin" => new HomeworkWindow(),
@@ -456,6 +580,8 @@ public partial class App : System.Windows.Application
                     "workbenchreorder" => DiagWorkbenchReorderView(),
                     // r230：全卡统一底色 + 「通知公告」单张覆盖 + 标题 30 号加粗
                     "workbenchunibg" => DiagWorkbenchUnifiedBgView(),
+                    // r269：倒计时卡两个大字单独设（事件名 12 / 天数 22），别处文字不动
+                    "workbenchcountdownsize" => DiagWorkbenchCountdownSizeShot(),
                     "agendaedit" => DiagAgendaEditWindow(),
                     "agendamanager" => DiagAgendaManagerWindow(),
                     "agendamanagernomerge" => DiagAgendaManagerWindowNoMerge(),
@@ -518,6 +644,8 @@ public partial class App : System.Windows.Application
                     "homeworkeditempty" => new HomeworkEditWindow(new ScheduleCore.Models.HomeworkBoard()),
                     // r226：教室机卡片格式窗 —— 选中「作业公示」并已改 30 号 / 浅黄底
                     "cardstylewinclassroom" => DiagClassroomCardStyleWindow(),
+                    // r269：选中「倒计时」时多出「事件名 / 天数」两行滑杆（0 = 跟卡片）
+                    "cardstylewinclock" => DiagCountdownCardStyleWindow(),
                     // r226：教室机大屏上两张卡各用各的字号/底色，卡头带「编辑 ›」
                     "classroomcards" => DiagClassroomCardStyleView(),
                     // r167：长通知形态 —— 验播报框随内容长高 + 播报词不带字段标签
@@ -1893,6 +2021,279 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // 诊断：--store-check [log] —— 钉死「每次改完代码就丢 FTP 地址」的根因。
+        // 全部在临时数据目录里造，真机 settings.json 只读（EnablePersistence=false 保证不落盘）。
+        // 要回答三件事：
+        //   ① settings.json 的写法是不是唯一的「裸写」点（其它数据文件都走 WriteJsonAtomic）
+        //   ② 它会不会无视 SuppressWrites（诊断 / 截图模式本来只该看，却能改写真机设置）
+        //   ③ 一旦被写成半截 JSON，读的那一头会不会静默回落默认值、再被一次普通保存覆盖回盘
+        if (e.Args.Length >= 1 && string.Equals(e.Args[0], "--store-check", StringComparison.OrdinalIgnoreCase))
+        {
+            string slog = e.Args.Length >= 2 ? e.Args[1]
+                : Path.Combine(Path.GetTempPath(), "ClassBulletinApp.storecheck.log");
+            var sb = new System.Text.StringBuilder();
+            int pass = 0, fail = 0;
+            void Flush() { try { File.WriteAllText(slog, sb.ToString()); } catch { } }
+            void Check(string name, bool ok, string detail = "")
+            {
+                sb.AppendLine((ok ? "PASS " : "FAIL ") + name + (string.IsNullOrEmpty(detail) ? "" : "  " + detail));
+                if (ok) pass++; else fail++;
+                Flush();
+            }
+            void Note(string t) { sb.AppendLine("  · " + t); Flush(); }
+
+            sb.AppendLine("START " + DateTime.Now.ToString("HH:mm:ss"));
+            Flush();
+
+            string tmpDir = Path.Combine(Path.GetTempPath(), "cb-storecheck-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            // ★ 真机锚点必须自己算：设了 CB_DATA_DIR 时 Store.AppDir 指的是副本，不能拿它当真机
+            string realDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ClassBulletinApp");
+            string realSet = Path.Combine(realDir, "settings.json");
+            const string Ftp = "ftp://192.168.3.46:2121/dfzx/";
+            try
+            {
+                // 抬头：把「这次是怎么启动的」记下来，丢的时候能一眼对上是哪份目录
+                string cbEnv = Environment.GetEnvironmentVariable("CB_DATA_DIR") ?? "";
+                sb.AppendLine($"exe        ：{Environment.ProcessPath}");
+                sb.AppendLine($"CB_DATA_DIR：{(cbEnv.Length == 0 ? "(未设 = 直连真机)" : cbEnv)}");
+                sb.AppendLine($"真机目录   ：{realDir}");
+                int sameProc = 0;
+                try { sameProc = System.Diagnostics.Process.GetProcessesByName("ClassBulletinApp").Length; }
+                catch { }
+                sb.AppendLine($"同名进程   ：{sameProc} 个"
+                              + (sameProc > 1 ? "（★ 多个实例在写同一份 settings.json）" : ""));
+                Flush();
+
+                Directory.CreateDirectory(tmpDir);
+                Store.SetAppDir(tmpDir);
+                Store.SuppressWrites = false;
+                Store.EnablePersistence = true;
+
+                string setPath = Path.Combine(tmpDir, "settings.json");
+
+                // ── 基准：正常写 → 读回 ─────────────────────────────────
+                var seed = Store.LoadSettings();          // 空目录 = 全默认值
+                seed.UpdateSourceKind = "Ftp";
+                seed.UpdateFtpUrl = Ftp;
+                seed.UpdateFtpUser = "dfzx";
+                seed.UpdateFtpPassword = "dfzx1234";
+                seed.PublishSourcePath = @"\\192.168.3.46\dfzx";
+                Store.SaveSettings(seed);
+                sb.AppendLine($"基准：settings.json = {new FileInfo(setPath).Length} 字节");
+
+                Store.SetAppDir(tmpDir);                  // 清读缓存
+                var back = Store.LoadSettings();
+                Check("正常写入后能读回 5 个数据源字段",
+                      back.UpdateFtpUrl == Ftp && back.UpdateFtpUser == "dfzx"
+                      && back.UpdateSourceKind == "Ftp" && back.PublishSourcePath.Length > 0,
+                      $"kind={back.UpdateSourceKind} url={back.UpdateFtpUrl} user={back.UpdateFtpUser}");
+
+                // ── ① settings.json 是不是没走原子写 ─────────────────────
+                // WriteJsonAtomic 在独占占用时会吞掉异常并写 LastWriteError；
+                // 裸 File.WriteAllText 会把 IOException 直接抛给调用方，且 LastWriteError 仍是空。
+                Store.SetAppDir(tmpDir);
+                var preLock = Store.LoadSettings();
+                bool threwOnLock = false; string lockMsg = "";
+                try
+                {
+                    using (var fs = new FileStream(setPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        preLock.UpdateConfirmBeforeApply = !preLock.UpdateConfirmBeforeApply;
+                        Store.SaveSettings(preLock);
+                    }
+                }
+                catch (Exception ex) { threwOnLock = true; lockMsg = ex.GetType().Name + ": " + ex.Message; }
+                string lwe = Store.LastWriteError ?? "";
+                Note("独占占用时保存：" + (threwOnLock ? "抛 " + lockMsg : "没抛异常") + "；LastWriteError=「" + lwe + "」");
+                Check("settings.json 走原子写（占用时应被吞掉并记 LastWriteError，而不是把异常抛给界面）",
+                      !threwOnLock && lwe.Length > 0,
+                      threwOnLock ? "★ 裸写：异常直接抛给调用方，界面会崩且不知道原因" : "占用被吞掉并记了 LastWriteError");
+
+                // ── ② 诊断模式的写盘意图：只拦真机，副本照常可写 ──────
+                // 副本（CB_DATA_DIR / SetAppDir）允许写：--ui-check 里几十处「验真的落盘」靠它；
+                // 真机目录一个字节都不能动。
+                Store.SetAppDir(tmpDir);
+                Store.SuppressWrites = true;
+                string beforeSup = File.ReadAllText(setPath);
+                var supObj = Store.LoadSettings();
+                supObj.UpdateFtpUrl = Ftp;                        // 故意压回正确值，方便看是否真写
+                supObj.UpdateConfirmBeforeApply = !supObj.UpdateConfirmBeforeApply;   // 动一个无关字段当哨兵
+                Store.SaveSettings(supObj);
+                string afterSup = File.ReadAllText(setPath);
+                Check("副本目录里诊断模式仍可落盘（--ui-check 的验收项靠它）",
+                      !string.Equals(beforeSup, afterSup, StringComparison.Ordinal),
+                      string.Equals(beforeSup, afterSup, StringComparison.Ordinal)
+                          ? "★ 副本也写不进去，那批验收项会假红" : "写了，符合预期");
+
+                // 真机目录：mtime 不许变。★ 这里故意传入「原样读出来的对象」——
+                // 万一守卫失效真写了，内容与盘上完全一致，不会污染老师的配置。
+                Store.SetAppDir(null);
+                Store.EnablePersistence = true;
+                var realObj = Store.LoadSettings();               // 只读
+                long mt0 = 0; try { mt0 = File.GetLastWriteTime(realSet).Ticks; } catch { }
+                Store.SaveSettings(realObj);
+                long mt1 = 0; try { mt1 = File.GetLastWriteTime(realSet).Ticks; } catch { }
+                Check("诊断模式下真机 settings.json 不被写（mtime 不变）", mt0 == mt1,
+                      mt0 == mt1 ? "" : "★ 诊断模式改了真机设置");
+                Store.SuppressWrites = false;
+                Store.SetAppDir(tmpDir);
+
+                // ── ③ 半截 JSON：会不会回默认、再被覆盖回盘 ──────────────
+                Store.SetAppDir(tmpDir);
+                var good = Store.LoadSettings();
+                good.UpdateFtpUrl = Ftp; good.UpdateSourceKind = "Ftp"; good.UpdateFtpUser = "dfzx";
+                Store.SaveSettings(good);
+
+                // 先摆一份"历史备份"：真机 backup\ 里本来就常态存在快照，恢复能力才有意义
+                string bk0 = Path.Combine(tmpDir, "backup", DateTime.Now.AddMinutes(-5).ToString("yyyyMMdd-HHmmss"));
+                Directory.CreateDirectory(bk0);
+                File.Copy(setPath, Path.Combine(bk0, "settings.json"), true);
+
+                string full = File.ReadAllText(setPath);
+                int cut = Math.Max(1, full.Length * 6 / 10);
+                string truncated = full.Substring(0, cut);
+                File.WriteAllText(setPath, truncated);
+                sb.AppendLine($"造半截 JSON：{full.Length} → {cut} 字节（模拟进程写盘中途被杀）");
+
+                bool threwOnRead = false; string readMsg = "";
+                ScheduleCore.Models.AppSettings? broken = null;
+                try { Store.SetAppDir(tmpDir); broken = Store.LoadSettings(); }
+                catch (Exception ex) { threwOnRead = true; readMsg = ex.GetType().Name + ": " + ex.Message; }
+                Note("读半截 JSON：" + (threwOnRead ? "抛 " + readMsg : "静默返回对象"));
+                if (!threwOnRead && broken != null) Note($"返回对象的 FTP=「{broken.UpdateFtpUrl}」 kind={broken.UpdateSourceKind}");
+
+                bool wiped = false;
+                if (!threwOnRead && broken != null)
+                {
+                    // ★ 最关键的一步：上层任何一次普通保存，会不会把这份空默认值写回盘
+                    try { Store.SaveSettings(broken); } catch { }
+                    string afterWipe = File.ReadAllText(setPath);
+                    wiped = !afterWipe.Contains(Ftp);
+                    Note("用这份对象普通保存一次后，盘上是否还有 FTP：" + (wiped ? "没了" : "还在"));
+                }
+                Check("半截 JSON 不会静默回落默认值、再被一次保存把 FTP 真清掉",
+                      threwOnRead || !wiped,
+                      threwOnRead ? "读就抛（安全）" : (wiped ? "★ 静默回默认 → 覆盖回盘，FTP 真丢" : "未覆盖"));
+                // 修好之后：正本必须重新可解析（不能把半截文件原样留着等人再踩），
+                // 而且那段半截原文要能在 .bad 留证里翻到
+                bool healed = false;
+                try { healed = !string.IsNullOrWhiteSpace(File.ReadAllText(setPath)); }
+                catch { healed = false; }
+                if (healed)
+                {
+                    Store.SetAppDir(tmpDir);
+                    try { healed = Store.LoadSettings() != null; } catch { healed = false; }
+                }
+                Check("半截 JSON 之后正本被修好（盘上重新可解析）", healed,
+                      healed ? $"半截原文 {truncated.Length} 字节已进 .bad" : "★ 盘上仍是坏文件，下次启动还要再崩一次");
+
+                // ── ④ 坏文件有没有留证 / 能不能自动从 backup 恢复 ────────
+                var badKeep = Directory.GetFiles(tmpDir, "settings.json.bad*");
+                Check("坏文件会留证（settings.json.bad-*）", badKeep.Length > 0,
+                      "找到 " + badKeep.Length + " 份" + (badKeep.Length == 0 ? "（丢时无痕迹，事后查不出来）" : ""));
+
+                // 重新摆一份完好文件再往下走：坏文件那条分支已经验过，不能让后面的断言都陪着挂
+                var good2 = new ScheduleCore.Models.AppSettings
+                {
+                    UpdateSourceKind = "Ftp", UpdateFtpUrl = Ftp, UpdateFtpUser = "dfzx"
+                };
+                Store.SaveSettings(good2);
+                string bkDir = Path.Combine(tmpDir, "backup", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                Directory.CreateDirectory(bkDir);
+                File.Copy(setPath, Path.Combine(bkDir, "settings.json"), true);
+                File.WriteAllText(setPath, "{ \"UpdateSourceKind\": \"Ftp\", \"UpdateFtpUrl\": \"ftp");
+                Store.SetAppDir(tmpDir);
+                ScheduleCore.Models.AppSettings? rec = null;
+                try { rec = Store.LoadSettings(); } catch { }
+                Check("坏文件 + 完好 backup 时能自动恢复出 FTP",
+                      rec != null && rec.UpdateFtpUrl == Ftp, $"恢复得到「{rec?.UpdateFtpUrl}」");
+                // ★ 光恢复不够：老师得知道"刚才出过事、已经救回来了"，否则他只会看到 FTP 变空
+                Check("恢复之后会留下给老师看的一句话（RecoveryNote）",
+                      !string.IsNullOrEmpty(Store.RecoveryNote), $"「{Store.RecoveryNote}」");
+
+                // ── ⑤ 空目录（新装 / 被清空）时迁移会不会立刻落盘默认值 ──
+                string freshDir = Path.Combine(tmpDir, "fresh");
+                Directory.CreateDirectory(freshDir);
+                Store.SetAppDir(freshDir);
+                try { Store.LoadSettings(); } catch { }
+                bool created = File.Exists(Path.Combine(freshDir, "settings.json"));
+                Check("没有 settings.json 时只读不写（迁移不该用默认值先落盘）",
+                      !created, created ? "★ 已被迁移写成默认值（FTP 自然是空）" : "没写");
+
+                // ── ⑥ 0 字节窗口：裸写是「先截断再写」，另一个实例恰好在这一瞬读到空文件 ──
+                //    这才是「两个实例并存时设置凭空回默认」最可能的那条路：
+                //    读到的不是坏 JSON（那会抛），而是 0 字节 —— Exists 为真、内容为空 → 当新装。
+                File.WriteAllText(setPath, "");
+                Store.SetAppDir(tmpDir);
+                bool threwEmpty = false; string emptyMsg = "";
+                ScheduleCore.Models.AppSettings? emptyObj = null;
+                try { emptyObj = Store.LoadSettings(); }
+                catch (Exception ex) { threwEmpty = true; emptyMsg = ex.GetType().Name; }
+                Note("读 0 字节文件：" + (threwEmpty ? "抛 " + emptyMsg : $"返回 FTP=「{emptyObj?.UpdateFtpUrl}」"));
+                Check("0 字节 settings.json 不会被当成「新装」回落到空默认值",
+                      threwEmpty || (emptyObj != null && emptyObj.UpdateFtpUrl == Ftp),
+                      threwEmpty ? "抛（不是静默，但也算崩）" : $"取到 FTP=「{emptyObj?.UpdateFtpUrl}」");
+
+                // ── ⑦ 单实例守卫：按数据目录判定，不按进程名 ──────────────
+                // 同目录只能一个实例写；不同目录（CB_DATA_DIR 副本）必须允许并行，
+                // 否则每轮回归都得先请老师关掉程序。
+                string kA = InstanceKeyOf(@"C:\Users\x\AppData\Roaming\ClassBulletinApp");
+                string kA2 = InstanceKeyOf(@"C:\Users\x\AppData\Roaming\ClassBulletinApp\");
+                string kA3 = InstanceKeyOf(@"c:\users\x\appdata\roaming\classbulletinapp");
+                string kB = InstanceKeyOf(@"C:\Users\x\AppData\Local\Temp\cb-copy");
+                Check("单实例守卫按数据目录判重（同目录同键 / 尾斜杠与大小写无关 / 不同目录不同键）",
+                      kA == kA2 && kA == kA3 && kA != kB, $"{kA} · {kA2} · {kA3} · {kB}");
+
+                // ── ⑧ 真机锚点：只读，绝不落盘 ──────────────────────────
+                Store.SetAppDir(null);
+                Store.EnablePersistence = false;          // 读到的任何一个迁移都只会挂在内存里
+                Store.SuppressWrites = true;
+                var real = Store.LoadSettings();
+                long realLen = 0; string realTime = "?";
+                try { var fi = new FileInfo(realSet); realLen = fi.Length; realTime = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"); } catch { }
+                sb.AppendLine($"真机：{realSet}");
+                Note($"文件 {realLen} 字节，mtime {realTime}");
+                Note($"kind={real.UpdateSourceKind} ftpLen={real.UpdateFtpUrl.Length} "
+                     + $"user={(string.IsNullOrEmpty(real.UpdateFtpUser) ? "(空)" : real.UpdateFtpUser)} "
+                     + $"publishEnabled={real.PublishEnabled}");
+                Note($"loadError=「{Store.LastLoadError ?? ""}」 "
+                     + $"writeError=「{Store.LastWriteError ?? ""}」");
+                Check("真机 settings.json 现在带着 FTP 地址",
+                      real.UpdateFtpUrl.StartsWith("ftp", StringComparison.OrdinalIgnoreCase),
+                      $"「{real.UpdateFtpUrl}」");
+
+                // ★ 最能自证的一条：本次启动有没有已经重写真机 settings.json。
+                //   mtime 晚于进程启动 = 启动之后就写了一遍；并发启动时，那个「先截断再写」的窗口
+                //   正好把另一个实例读到的内容清成 0 字节 —— 这就是 FTP 变空的那一瞬间。
+                DateTime startAt = DateTime.Now;
+                try { startAt = System.Diagnostics.Process.GetCurrentProcess().StartTime; } catch { }
+                bool rewroteThisRun = false;
+                try { rewroteThisRun = File.GetLastWriteTime(realSet) >= startAt; } catch { }
+                Note($"进程启动 {startAt:yyyy-MM-dd HH:mm:ss} / settings.json mtime {realTime}");
+                Check("本次启动没有重写真机 settings.json（启动只该读）",
+                      !rewroteThisRun,
+                      rewroteThisRun ? "★ 启动后又写了一遍；多实例并存时这就是截断窗口" : "");
+
+                sb.AppendLine($"RESULT {(fail == 0 ? "PASS" : "FAIL")}  {pass}/{pass + fail}");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXCEPTION " + ex);
+                sb.AppendLine($"RESULT FAIL  {pass}/{pass + fail + 1}");
+            }
+            finally
+            {
+                Store.SetAppDir(null);                    // 一定退回真实目录
+                Store.EnablePersistence = false;
+                Store.SuppressWrites = true;
+                try { Directory.Delete(tmpDir, true); } catch { }
+                Flush();
+            }
+            Shutdown(fail == 0 ? 0 : 1);
+            return;
+        }
+
         // 诊断：--manual-data-check 用真实底表逐班核对「手动录入」网格内容是否等于该班底表。
         // 用户反馈：自动更新后再进手动录入，在班级列表选班，显示的课表与更新后的课表不一致。
         // 这条链路只有「选班 → LoadClassIntoGrid → _data」几步，用真实数据跑一遍就能定位：
@@ -2108,17 +2509,27 @@ public partial class App : System.Windows.Application
 
             // 控制面板拖动边沿必须有下限：XAML 给了 MinWidth/MinHeight，钩子还得把它写进
             // WM_GETMINMAXINFO 的 ptMinTrackSize（handled=true 会吞掉 WPF 自己那一步）。
+            // ★ r267：下限会按工作区自适应（1080p@150% 只有 1280×672），断言改成
+            //   「等于期望的下限」+「窗口本身装得进工作区」——后者才是用户看到的那个 bug。
             Check("MainWindow 拖动最小尺寸", () =>
             {
                 var w = new MainWindow();
-                if (w.MinWidth < 1180 || w.MinHeight < 700)
-                    throw new Exception("控制面板下限太小：" + w.MinWidth + "×" + w.MinHeight);
+                var wa = SystemParameters.WorkArea;
+                double wantW = Math.Min(1180, Math.Max(880, wa.Width - 24));
+                double wantH = Math.Min(700, Math.Max(520, wa.Height - 24));
+                if (Math.Abs(w.MinWidth - wantW) > 0.6 || Math.Abs(w.MinHeight - wantH) > 0.6)
+                    throw new Exception($"控制面板下限不是按工作区算的：{w.MinWidth}×{w.MinHeight}，应为 {wantW}×{wantH}");
+                if (w.MinWidth > 1180.5 || w.MinHeight > 700.5)
+                    throw new Exception("下限不该超过设计值：" + w.MinWidth + "×" + w.MinHeight);
+                if (w.Width > wa.Width + 0.5 || w.Height > wa.Height + 0.5)
+                    throw new Exception($"控制面板装不进工作区：{w.Width}×{w.Height} vs {wa.Width}×{wa.Height}");
+
                 var px = ClassBulletinApp.MainWindow.MinTrackPixels(w.MinWidth, w.MinHeight, 1.0, 1.0);
-                if (px.W < 1180 || px.H < 700)
+                if (Math.Abs(px.W - w.MinWidth) > 1 || Math.Abs(px.H - w.MinHeight) > 1)
                     throw new Exception("ptMinTrackSize 换算错了：" + px.W + "×" + px.H);
-                // 125% DPI：DIP × 1.25 后应向上取整，不能拿 DIP 当物理像素写进结构体
-                var hi = ClassBulletinApp.MainWindow.MinTrackPixels(1180, 700, 1.25, 1.25);
-                if (hi.W != 1475 || hi.H != 875)
+                // 150% DPI：DIP × 1.5 后应向上取整，不能拿 DIP 当物理像素写进结构体
+                var hi = ClassBulletinApp.MainWindow.MinTrackPixels(w.MinWidth, w.MinHeight, 1.5, 1.5);
+                if (hi.W != (int)Math.Ceiling(w.MinWidth * 1.5) || hi.H != (int)Math.Ceiling(w.MinHeight * 1.5))
                     throw new Exception("高 DPI 换算不对：" + hi.W + "×" + hi.H);
                 return w;
             });
@@ -2765,6 +3176,138 @@ public partial class App : System.Windows.Application
                         .GetParent(badge)).ColumnDefinitions.Count;
                     if (btnCol != 0 || badgeCol != hostCols - 1)
                         throw new Exception($"徽章与自动隐藏按钮的位置没对调（按钮列={btnCol}、徽章列={badgeCol}、总列={hostCols}）");
+
+                    w.DiagTodayOverrides = null; w.DiagCountdown = null; w.DiagShowCountdownBadge = null;
+                    return w;
+                }
+                catch { w.DiagTodayOverrides = null; w.DiagCountdown = null; w.DiagShowCountdownBadge = null; try { w.Close(); } catch { } throw; }
+            });
+
+            // r269：通知条能拖到 120 宽 —— 靠的是「窄了就把徽标和按钮一起收小」，不是硬裁。
+            Check("r269 通知条最窄 120：徽标 / 按钮按宽度收，不裁字", () =>
+            {
+                var w = new NotificationWindow();
+                try
+                {
+                    if (w.MinWidth > 120.5) throw new Exception("通知条最小宽度没降到 120：" + w.MinWidth);
+                    if (w.MinHeight > 28.5) throw new Exception("通知条最小高度没降到 28：" + w.MinHeight);
+
+                    var badge = (System.Windows.Controls.Border)typeof(NotificationWindow)
+                        .GetField("Badge", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                        .GetValue(w)!;
+                    var label = (System.Windows.Controls.TextBlock)w.FindName("BadgeLabel")!;
+                    var value = (System.Windows.Controls.TextBlock)w.FindName("BadgeValue")!;
+                    var btn = (System.Windows.Controls.Button)w.FindName("BtnHide")!;
+
+                    var today = DateTime.Today;
+                    w.DiagCountdown = new CountdownBoard { Items =
+                    {
+                        new CountdownItem { Name = "期末考试", TargetDate = today.AddDays(30).ToString("yyyy-MM-dd") }
+                    }};
+                    w.DiagShowCountdownBadge = true;
+                    w.DiagTodayOverrides = new List<LessonOverride>();
+
+                    // ① 宽条（980）：名字照旧显示，字号是常规档
+                    // ★ 高度必须显式给 60：这一段要比的是「宽→窄」，不把高度档拉平就会撞车
+                    //   （窄条 320 那一步如果不带高度，量到的可能是矮条档的 15 号，反而比宽条大）
+                    w.Width = 980;
+                    w.Height = 60;
+                    w.RefreshBadge();
+                    w.ApplyCompactChrome();
+                    if (label.Text != "期末考试" || label.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("宽条上倒计时名字不该让位：" + label.Text);
+                    string wideName = label.Text;
+                    double wideFs = value.FontSize;
+
+                    // ② 窄到 320：名字让位（那一侧已写着「还有 30 天」，全名在 ToolTip），字号变小
+                    w.Width = 320;
+                    w.RefreshBadge();
+                    w.ApplyCompactChrome();
+                    if (label.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("窄条上倒计时名字还占着位置（会把文字区挤没）");
+                    if (value.Text != "还有 30 天")
+                        throw new Exception("窄条上徽标值不对：" + value.Text);
+                    if (!(value.FontSize < wideFs - 0.3))
+                    {
+                        var mq = (System.Windows.Controls.TextBlock)w.FindName("TxtMarquee")!;
+                        throw new Exception($"窄条上徽标字号没变小：{value.FontSize} vs {wideFs}"
+                            + $" [H={w.Height}/A={w.ActualHeight} W={w.Width}/AW={w.ActualWidth}"
+                            + $" marquee={mq.FontSize} pad={badge.Padding.Top} margin={badge.Margin.Top}]");
+                    }
+                    if (wideName != "期末考试") throw new Exception("宽条上名字被改了：" + wideName);
+
+                    // ③ 300 以下：「自动隐藏」换成两个字的短词，徽标内边距再收一档，
+                    //    倒计时值也从「还有 30 天」压成「30天」—— 窄条上这几个字占的是正文的位置
+                    w.Width = 220;
+                    w.ApplyCompactChrome();
+                    if (btn.Visibility == System.Windows.Visibility.Visible
+                        && btn.Content?.ToString() != "隐藏" && btn.Content?.ToString() != "常驻")
+                        throw new Exception("窄条上按钮没换成短词：" + btn.Content);
+                    if (badge.Padding.Left > 7)
+                        throw new Exception("窄条上徽标内边距没收：" + badge.Padding.Left);
+                    if (value.Text != "30天")
+                        throw new Exception("窄条上徽标值没压缩成「30天」：" + value.Text);
+                    if (badge.Visibility != System.Windows.Visibility.Visible)
+                        throw new Exception("220 宽时徽标还在正常档，不该让位");
+
+                    // ④ 200 以下：徽标整颗让位（它比正文还宽）；170 以下按钮也收起
+                    w.Width = 150;
+                    w.ApplyCompactChrome();
+                    if (btn.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("150 宽时按钮还没收起");
+                    if (badge.Visibility != System.Windows.Visibility.Collapsed)
+                        throw new Exception("150 宽时徽标还占着三分之二宽度（正文被挤成一个省略号）");
+
+                    // ⑤ 换课徽标在窄条上要说「换课 3」，不能只剩一个孤立数字
+                    w.Width = 200;
+                    string cls0 = Store.LoadSettings().ScheduleKind == "Teacher"
+                        ? (Store.LoadSettings().SelectedTeacher ?? "")
+                        : (Store.LoadSettings().SelectedClass ?? "七年级(9)班");
+                    int idx0 = SchoolCalendar.Resolve(Store.LoadSchedule(), today,
+                        Store.LoadSettings().SemesterStartMonday).DayIdx;
+                    w.DiagTodayOverrides = new List<LessonOverride>
+                    {
+                        new LessonOverride { ClassName = cls0, DayIdx = idx0, Period = 2, Subject = "语文", Source = "manual" }
+                    };
+                    w.RefreshBadge();
+                    w.ApplyCompactChrome();
+                    if (label.Text != "换课")
+                        throw new Exception("窄条上换课徽标文案不明确：" + label.Text);
+                    if (value.Text != "1")
+                        throw new Exception("窄条上换课数不对：" + value.Text);
+
+                    // ⑥ r269b：高度才是「一块厚矩形」的根因 —— 拖矮之后徽标上下留白 / 字号 / 圆角
+                    //    必须一起收，否则 28 高的条子里 20 号字会被上下切掉。
+                    w.Width = 320;
+                    w.Height = 60;
+                    w.DiagCountdown = new CountdownBoard { Items =
+                    {
+                        new CountdownItem { Name = "期末考试", TargetDate = today.AddDays(30).ToString("yyyy-MM-dd") }
+                    }};
+                    w.DiagTodayOverrides = new List<LessonOverride>();
+                    w.DiagShowCountdownBadge = true;
+                    w.RefreshBadge();
+                    w.ApplyCompactChrome();
+                    double tallFs = value.FontSize;
+                    double tallBox = badge.Padding.Top + badge.Margin.Top + tallFs;
+
+                    w.Height = 32;
+                    w.ApplyCompactChrome();
+                    if (badge.Padding.Top > 0.5)
+                        throw new Exception("矮条上徽标上下留白没收：" + badge.Padding.Top);
+                    if (badge.Margin.Top > 2.5)
+                        throw new Exception("矮条上徽标上下外边距没收：" + badge.Margin.Top);
+                    if (badge.CornerRadius.TopLeft > 7.5)
+                        throw new Exception("矮条上徽标圆角没收：" + badge.CornerRadius.TopLeft);
+                    if (!(value.FontSize <= 12.5))
+                        throw new Exception("矮条上徽标字号太大（应 ≤ 12）：" + value.FontSize);
+                    if (btn.Visibility == System.Windows.Visibility.Visible && btn.Padding.Top > 1.5)
+                        throw new Exception("矮条上按钮上下内边距没收：" + btn.Padding.Top);
+                    if (!(w.DiagMarqueeFontSize <= 19))
+                        throw new Exception("矮条上字幕字号没跟着降（32 高应 ≤19）：" + w.DiagMarqueeFontSize);
+                    // 整体高度必须真的变矮（留白 + 外边距 + 字号一起算），否则 28 高的条子里字会被切
+                    if (!(badge.Padding.Top + badge.Margin.Top + value.FontSize < tallBox - 0.5))
+                        throw new Exception($"矮条上徽标没整体变矮：{badge.Padding.Top + badge.Margin.Top + value.FontSize} vs {tallBox}");
 
                     w.DiagTodayOverrides = null; w.DiagCountdown = null; w.DiagShowCountdownBadge = null;
                     return w;
@@ -3603,6 +4146,227 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r267：贴桌面「铺满工作区 + 窗口区域裁掉图标带」——不再砍窗口宽度（会被 MinWidth 顶回去）
+            // r268：让位的上限换成「内容最小宽 880」而不是窗口最小宽 1180，空间不足时自动收窄外壳
+            Check("r267/r268 贴桌面铺满工作区：区域裁到让位处 / 上限按内容宽钳制 / 空间不足自动收窄 / 退出归零", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 0 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+
+                var wa = SystemParameters.WorkArea;
+                if (!svc.Enter()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                try
+                {
+                    // ① 窗口矩形必须等于工作区：砍宽度的老做法会在 150% 缩放下溢出屏幕右侧
+                    if (Math.Abs(w.Left - wa.Left) > 1.5 || Math.Abs(w.Top - wa.Top) > 1.5
+                        || Math.Abs(w.Width - wa.Width) > 1.5 || Math.Abs(w.Height - wa.Height) > 1.5)
+                        throw new Exception($"贴桌面没铺满工作区：({w.Left},{w.Top}) {w.Width}×{w.Height}"
+                            + $" vs ({wa.Left},{wa.Top}) {wa.Width}×{wa.Height}");
+                    if (w.Width > wa.Width + 0.5 || w.Left + w.Width > wa.Left + wa.Width + 1)
+                        throw new Exception("贴桌面右边缘超出工作区：" + (w.Left + w.Width) + " > " + (wa.Left + wa.Width));
+
+                    // ② 让位宽度落在 [0, 工作区宽 − 最小内容宽 − 16]
+                    // ★ r268（A）：上限不再拿 MinWidth 1180 压 —— 那会把三列图标压成 84，
+                    //   连一列（87 DIP）都盖不住。现在只保内容宽 880 和探测自身上限。
+                    double cap = Math.Min(DesktopIconProbe.MaxDip, Math.Max(0, wa.Width - DeskPinService.MinContentDip - 16));
+                    if (svc.IconReserveDip < -0.01 || svc.IconReserveDip > cap + 0.5)
+                        throw new Exception($"让位宽度越界：{svc.IconReserveDip}（上限 {cap:0.#}）");
+                    if (Math.Abs(w.DiagDeskPinInset - svc.IconReserveDip) > 0.6)
+                        throw new Exception($"主窗让位 {w.DiagDeskPinInset} 与服务 {svc.IconReserveDip} 不一致");
+                    if (svc.IconReserveDip > 0 && Math.Abs(w.Width - wa.Width) > 1.5)
+                        throw new Exception("给图标让位时把窗口宽度砍窄了：" + w.Width);
+
+                    // ③ 区域真的被切了：左边界 = 让位宽度 × DPI（不是只改了个变量）
+                    var box = w.DiagRegionBox();
+                    var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(w);
+                    double scale = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1;
+                    int wantLeft = (int)Math.Round(svc.IconReserveDip * scale);
+                    if (svc.IconReserveDip >= 1)
+                    {
+                        if (box.R <= 0) throw new Exception("有让位但没有设置窗口区域（图标带会被窗口盖住）");
+                        if (Math.Abs(box.L - wantLeft) > 2)
+                            throw new Exception($"区域左边界 {box.L} != 让位 {wantLeft}（物理像素）");
+                        if (box.R < (int)(w.Width * scale) - 2)
+                            throw new Exception("区域右边界没到窗口右缘：" + box.R);
+                    }
+                    else if (box.R > 0)
+                    {
+                        throw new Exception("没有让位（inset=0）却还留着区域，改回矩形才对");
+                    }
+
+                    // ④ 上限钳制：推到 9999 必须停在 cap 上，且内容不会被挤没
+                    double clamped = w.DiagClampInset(9999);
+                    if (clamped > cap + 0.5)
+                        throw new Exception($"让位没被钳到上限：{clamped} > {cap:0.#}");
+                    if (cap > 0 && clamped < cap - 1)
+                        throw new Exception($"让位没钳到位：{clamped} 应到 {cap:0.#}");
+
+                    // ④b r268（B）：让位后卡片装不下完整外壳（1180）时必须自动收窄外壳，
+                    //   否则 1080p@150% 的侧栏 + 顶栏会把内容挤到 900 出头，卡片被压扁。
+                    bool tight = svc.IconReserveDip > 0 && wa.Width - svc.IconReserveDip < 1180;
+                    if (tight && !w.DiagChromeCollapsed)
+                        throw new Exception($"让位 {svc.IconReserveDip} 后只剩 {wa.Width - svc.IconReserveDip}，外壳没自动收窄");
+                }
+                finally { svc.Exit(); }
+
+                // ⑤ 退出后让位归零、区域交还给圆角/矩形
+                if (Math.Abs(w.DiagDeskPinInset) > 0.01)
+                    throw new Exception("退出贴桌面后让位没归零：" + w.DiagDeskPinInset);
+                var after = w.DiagRegionBox();
+                if (after.R > 0 && after.L > 2)
+                    throw new Exception("退出贴桌面后区域还留着左侧裁切：" + after.L);
+                w.Close();
+                return null;
+            });
+
+            // r273：按轮滚 —— 换行扁平化 / 组轮不截断 / 置顶优先轮转 / 没有分屏残留
+            Check("r273 跑马灯按轮滚：不截字 / 组轮 / 置顶优先 / 两处锚点", () =>
+            {
+                // ① 硬换行必须压平（唯一真正的「后半截被截」）
+                string flat = MarqueeRoller.Flatten("第一行\r\n第二行。第三行");
+                if (flat.Contains('\r') || flat.Contains('\n') || !flat.Contains(' '))
+                    throw new Exception("正文换行没压平：" + flat);
+
+                // ② 单条超宽也不截断：至少取一条，原样留给滚动
+                var one = MarqueeRoller.TakeRound(new[] { "超长的一条" }, _ => 5000, 600, 20);
+                if (one.Count != 1 || one[0] != "超长的一条")
+                    throw new Exception("单条超宽被丢掉或截断了");
+
+                // ③ 多条按宽度凑一轮，剩下的留到下一轮
+                var items = Enumerable.Range(1, 10).Select(i => "第" + i + "条").ToList();
+                var round = MarqueeRoller.TakeRound(items, _ => 200, 600, 20);
+                if (round.Count < 2 || round.Count > 3)
+                    throw new Exception("一轮条数不对：" + round.Count);
+
+                // ④ 置顶每轮第一；普通项按游标绕回
+                var ordered = new[] { "置顶", "A", "B", "C" };
+                var r0 = MarqueeRoller.Rotate(ordered, x => x == "置顶", 0);
+                var r1 = MarqueeRoller.Rotate(ordered, x => x == "置顶", 1);
+                if (r0[0] != "置顶" || r1[0] != "置顶" || r1[1] != "B")
+                    throw new Exception("置顶 / 轮转顺序不对：" + string.Join(",", r1));
+
+                // ⑤ 两处没有分屏残留；滚动速度滑块仍是像素/秒
+                var nw = new NotificationWindow();
+                if (nw.FindName("PageChip") != null) throw new Exception("通知条还留着分屏页码");
+                nw.Close();
+                var mw = new MainWindow { InitialTabIndex = 9 };
+                if (mw.FindName("AnnouncePager") != null) throw new Exception("顶栏还留着分屏页码");
+                if (mw.FindName("LpNotSpeed") is System.Windows.Controls.Slider sl
+                    && (sl.Minimum != 40 || sl.Maximum != 400))
+                    throw new Exception("滚动速度滑块范围被改了（应保持 40~400 像素/秒）");
+                mw.Close();
+
+                // ⑥ 真进展示态：顶栏确实有字，且动画终点越过一个视口宽（不是只滚一屏）
+                var w = new MainWindow { InitialTabIndex = 9 };
+                var svc = w.DiagDeskPin;
+                if (svc == null || !svc.Enter()) throw new Exception("进贴桌面失败");
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
+                    new Action(() => { }), System.Windows.Threading.DispatcherPriority.Loaded);
+                if (w.DiagAnnounceText.Length == 0) throw new Exception("顶栏公告没有文字");
+                // 短通知一轮就装得下时 targetX=0、duration=0，这是预期的静止轮；
+                // 装不下则必须滚过一个视口宽（否则还是「只看到一屏」）。
+                if (w.DiagAnnounceTargetX == 0 && w.DiagAnnounceDuration != 0)
+                    throw new Exception("静止轮却记了时长");
+                if (w.DiagAnnounceTargetX < 0 && w.DiagAnnounceTargetX > -100)
+                    throw new Exception("顶栏动画终点只到 " + w.DiagAnnounceTargetX + "，没有越过视口");
+                svc.Exit();
+                w.Close();
+                return null;
+            });
+
+            // r269：贴桌面展示态「只留卡片」+ 顶栏换成身份名 —— 且编辑态 / 退出必须原样还回来。
+            Check("r270 贴桌面：顶栏做通知公告 + 页头合成一行（编辑态还原 + 刷新不覆盖）", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 9 };
+                var svc = w.DiagDeskPin;
+                if (svc == null) throw new Exception("主窗没有贴桌面服务");
+
+                // ① 普通态：应用名 + 页头两行，顶栏公告区不出现
+                if (w.DiagHeaderName != "班级公布栏")
+                    throw new Exception("没进贴桌面就改了顶栏应用名：" + w.DiagHeaderName);
+                if (w.DiagLeanActive)
+                    throw new Exception("没进贴桌面就是展示态形态了");
+                if (w.DiagHeaderInline)
+                    throw new Exception("普通态页头不该是「一行」形态");
+                if (w.DiagAnnounceOn)
+                    throw new Exception("普通态顶栏不该出现公告区");
+                // 开关必须真的在设置页上（用户点名要的）
+                if (w.FindName("LpChkDeskPinAnnounce") is not System.Windows.Controls.CheckBox)
+                    throw new Exception("设置 → 外观 → 贴桌面 里没有「顶栏做通知公告」开关");
+                if (w.FindName("LpCbDeskPinAnnounceSize") is not System.Windows.Controls.ComboBox)
+                    throw new Exception("设置 → 外观 → 贴桌面 里没有「公告字号」下拉");
+                if (w.FindName("LpBtnDeskPinAnnounceColor") is not System.Windows.Controls.Button)
+                    throw new Exception("设置 → 外观 → 贴桌面 里没有「公告颜色」取色按钮");
+
+                if (!svc.Enter()) throw new Exception("进贴桌面失败：" + svc.DiagLastError);
+                string subLean0 = "";
+                try
+                {
+                    // ② 展示态：页头一行（标题左、日期右）+ 顶栏公告可见 + 快捷动作行收起
+                    if (!w.DiagLeanActive)
+                        throw new Exception("贴桌面展示态没切成「顶栏公告 + 页头一行」");
+                    if (!w.DiagHeaderInline)
+                        throw new Exception("展示态页头没有合成一行（副标题还在第二行）");
+                    if (w.TxtTodaySubtitle.Visibility != Visibility.Visible)
+                        throw new Exception("展示态副标题被藏起来了（方案 A 要它显示在标题右侧）");
+                    if (Math.Abs(w.TodayHeaderGrid.Margin.Bottom - 16) > 0.01)
+                        throw new Exception($"页头与卡片间距应为 16，实际 {w.TodayHeaderGrid.Margin.Bottom}");
+                    if (w.DiagAnnounceText.Length == 0)
+                        throw new Exception("顶栏公告区是空的");
+                    if (!w.DiagAnnounceOn)
+                        throw new Exception("顶栏公告区没显示（默认开关是开的）");
+
+                    // ③ 顶栏左侧那组整组收起（让位给公告），文字仍写着身份名，退出能还原
+                    string id = w.DiagDeskPinIdentity();
+                    if (w.DiagHeaderName != id)
+                        throw new Exception($"贴桌面顶栏没换成身份名：{w.DiagHeaderName} vs {id}");
+                    if ((w.TxtPageTitle?.Text ?? "").Length == 0)
+                        throw new Exception("身份名后面那段标签名没了");
+
+                    // ④ 刷新链跑一遍（这就是「页标题自己回来」的那个入口）：
+                    //    展示态的排布与短版副标题都不许被覆盖
+                    // 展示态副标题：先刷一次（真实运行时启动就会刷），再记下短版作为基准，
+                    // 然后模仿每分钟那一次再刷一遍 —— 基准不许被覆盖
+                    w.DiagRefreshToday();
+                    subLean0 = w.TxtTodaySubtitle.Text;
+                    if (subLean0.Length == 0) throw new Exception("展示态副标题是空的");
+                    w.DiagRefreshToday();
+                    if (!w.DiagHeaderInline)
+                        throw new Exception("刷新一次后页头又变回两行了");
+                    if (Math.Abs(w.TodayHeaderGrid.Margin.Bottom - 16) > 0.01)
+                        throw new Exception("刷新一次后页头间距被改回去了");
+                    if (!string.Equals(w.TxtTodaySubtitle.Text, subLean0, StringComparison.Ordinal))
+                        throw new Exception($"刷新一次后副标题被换掉了：{w.TxtTodaySubtitle.Text} vs {subLean0}");
+
+                    // ⑤ 浮起编辑：完整外壳 + 顶栏公告收起 + 页头回两行
+                    svc.EnterEdit();
+                    if (w.DiagLeanActive)
+                        throw new Exception("浮起编辑时还是展示态形态");
+                    if (w.DiagHeaderInline)
+                        throw new Exception("浮起编辑时页头还是一行（要还给完整外壳）");
+                    if (w.DiagAnnounceText.Length != 0)
+                        throw new Exception("浮起编辑时顶栏公告还占着位置");
+
+                    // ⑥ 沉回展示态：重新切回
+                    svc.LeaveEdit();
+                    if (!w.DiagLeanActive)
+                        throw new Exception("沉回展示态后没重新切回「顶栏公告 + 页头一行」");
+                }
+                finally { svc.Exit(); }
+
+                // ⑦ 退出：应用名、页头两行全还原
+                if (w.DiagHeaderName != "班级公布栏")
+                    throw new Exception("退出贴桌面后顶栏没还原：" + w.DiagHeaderName);
+                if (w.DiagLeanActive)
+                    throw new Exception("退出贴桌面后还是展示态形态");
+                if (w.DiagHeaderInline)
+                    throw new Exception("退出贴桌面后页头还是一行");
+                w.Close();
+                return null;
+            });
+
+
             // r249c：浮起编辑修复——托盘两入口 / 编辑态角标 / 热键独立注册（不再 && 短路）。
             Check("r249c 浮起编辑：托盘兜底入口 + 编辑态角标 + 热键独立注册", () =>
             {
@@ -4399,12 +5163,13 @@ public partial class App : System.Windows.Application
                     if (!w.DiagChromeCollapsed) throw new Exception("开了收窄却没生效");
 
                     // ② 四块尺寸逐条验
-                    if (Math.Abs(titleBar.MinHeight - 36) > 0.1)
-                        throw new Exception("顶栏没收窄到 36：" + titleBar.MinHeight);
+                    // r270：36 → 40（这条带子现在要装「公告」跑马灯，40 才有 22 号字）
+                    if (Math.Abs(titleBar.MinHeight - 40) > 0.1)
+                        throw new Exception("顶栏没收窄到 40：" + titleBar.MinHeight);
                     if (Math.Abs(navRail.MinWidth - 56) > 0.1)
                         throw new Exception("侧栏没收窄到 56：" + navRail.MinWidth);
-                    if (Math.Abs(btnClose.Height - 36) > 0.1)
-                        throw new Exception("窗控件没跟着降到 36：" + btnClose.Height);
+                    if (Math.Abs(btnClose.Height - 40) > 0.1)
+                        throw new Exception("窗控件没跟着降到 40：" + btnClose.Height);
                     if (subNav.Visibility != System.Windows.Visibility.Collapsed)
                         throw new Exception("二级条没收起（白占 62px）");
                     if (Math.Abs(statusHost.Padding.Top - 3) > 0.1 || Math.Abs(txtStatus.FontSize - 12) > 0.1)
@@ -4513,8 +5278,8 @@ public partial class App : System.Windows.Application
                     if (actionBtn.Visibility != System.Windows.Visibility.Collapsed)
                         throw new Exception("编辑态不该还留着浮动入口");
                     if (!svc.LeaveEdit()) throw new Exception("沉回失败");
-                    if (Math.Abs(titleBar.MinHeight - 36) > 0.1)
-                        throw new Exception("沉回后外壳没收窄回去");
+                    if (Math.Abs(titleBar.MinHeight - 40) > 0.1)
+                        throw new Exception("沉回后外壳没收窄回去：" + titleBar.MinHeight);
                     if (!w.DiagTitleBarCaptionHidden || !w.DiagTitleBarContextHidden)
                         throw new Exception("沉回后顶栏又露出控件（透明通知条会透出按钮）");
 
@@ -10403,6 +11168,115 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r269：倒计时卡的「事件名 / 天数」两个大字以前根本不接逐卡字号 ——
+            //   拖「倒计时」那张卡的字号，只有「距离 / 第 N 周」在动，两个大字原地不动。
+            Check("r269 倒计时卡字号：整卡缩放带动两个大字 / 可单独设（离线）", () =>
+            {
+                var m = new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = WorkspaceModuleKeys.Normalize(null, null),
+                    Countdown = new WorkspaceCards.CountdownLead
+                    {
+                        Name = "期末考试", Number = "30", Unit = "天",
+                        WhenText = "距离 12月20日", WeekText = "第 15 周 · 星期日"
+                    }
+                };
+                var v = new WorkbenchView();
+                v.Render(m);
+
+                // ① 默认外观一字不动：17 / 38
+                if (Math.Abs(v.DiagCountdownNameSize - 17) > 0.01 || Math.Abs(v.DiagCountdownNumberSize - 38) > 0.01)
+                    throw new Exception($"默认字号被改了：{v.DiagCountdownNameSize}/{v.DiagCountdownNumberSize}（应 17/38）");
+                double baseName = v.DiagCountdownNameSize, baseNum = v.DiagCountdownNumberSize;
+
+                // ② 整卡字号压到 10 号：两个大字必须跟着缩（这就是用户报的「调不了」）
+                m.CardStyles = new Dictionary<string, WorkbenchCardStyle>
+                {
+                    [WorkspaceModuleKeys.Countdown] = new WorkbenchCardStyle { Size = 10 }
+                };
+                v.Render(m);
+                if (!(v.DiagCountdownNumberSize < baseNum - 1))
+                    throw new Exception("整卡字号调小后「天数」没跟着缩：" + v.DiagCountdownNumberSize);
+                if (!(v.DiagCountdownNameSize < baseName - 0.5))
+                    throw new Exception("整卡字号调小后「事件名」没跟着缩：" + v.DiagCountdownNameSize);
+
+                // ③ 单独设两个：精确落到 12 / 20，且不受整卡字号影响
+                m.CardStyles[WorkspaceModuleKeys.Countdown] = new WorkbenchCardStyle
+                {
+                    CountdownNameSize = 12,
+                    CountdownNumberSize = 20
+                };
+                v.Render(m);
+                if (Math.Abs(v.DiagCountdownNameSize - 12) > 0.01 || Math.Abs(v.DiagCountdownNumberSize - 20) > 0.01)
+                    throw new Exception($"单独设的字号没生效：{v.DiagCountdownNameSize}/{v.DiagCountdownNumberSize}");
+
+                // ④ 只设一个，另一个仍跟卡片
+                m.CardStyles[WorkspaceModuleKeys.Countdown] = new WorkbenchCardStyle { CountdownNumberSize = 22 };
+                v.Render(m);
+                if (Math.Abs(v.DiagCountdownNumberSize - 22) > 0.01)
+                    throw new Exception("只设天数没生效：" + v.DiagCountdownNumberSize);
+                if (Math.Abs(v.DiagCountdownNameSize - 17) > 0.01)
+                    throw new Exception("只设天数时事件名被连累：" + v.DiagCountdownNameSize);
+
+                // ⑤ 清掉覆盖 → 回到默认（跟卡片）
+                m.CardStyles.Clear();
+                v.Render(m);
+                if (Math.Abs(v.DiagCountdownNameSize - 17) > 0.01 || Math.Abs(v.DiagCountdownNumberSize - 38) > 0.01)
+                    throw new Exception($"清掉覆盖后没回到默认：{v.DiagCountdownNameSize}/{v.DiagCountdownNumberSize}");
+                return null;
+            });
+
+            // r269b：「距离 2027年1月20日」这行小字比其它提示再小一档，卡片真的窄了也不折成两行。
+            Check("r269b 倒计时卡小字：距离 / 第 N 周比提示小一档，跟着卡片缩（离线）", () =>
+            {
+                var m = new WorkbenchModel
+                {
+                    ColumnCount = 3,
+                    Modules = WorkspaceModuleKeys.Normalize(null, null),
+                    Countdown = new WorkspaceCards.CountdownLead
+                    {
+                        Name = "期末考试", Number = "38", Unit = "天",
+                        WhenText = "距离 2027年1月20日", WeekText = "第 21 周 · 星期三"
+                    }
+                };
+                var v = new WorkbenchView();
+                v.Render(m);
+
+                // ① 默认就比提示字（WbHintSize = 正文 0.9×）小：9.4 < 11.25
+                double when0 = v.DiagCountdownWhenSize;
+                double hint = (double)v.Resources["WbHintSize"];
+                if (!(when0 < hint - 0.5))
+                    throw new Exception($"距离那行没比提示小：{when0} vs 提示 {hint}");
+                if (when0 > 9.6)
+                    throw new Exception("距离那行默认字号太大（应 ≤ 9.5）：" + when0);
+
+                // ② 整卡字号压到 10：这行跟着缩到 7.5
+                m.CardStyles = new Dictionary<string, WorkbenchCardStyle>
+                {
+                    [WorkspaceModuleKeys.Countdown] = new WorkbenchCardStyle { Size = 10 }
+                };
+                v.Render(m);
+                if (!(v.DiagCountdownWhenSize < when0 - 0.3))
+                    throw new Exception("整卡字号调小后距离那行没跟着缩：" + v.DiagCountdownWhenSize);
+
+                // ③ 单独设事件名 / 天数不该动它（这是两套不同的旋钮；没设整卡字号 → 回落到跟卡片）
+                m.CardStyles[WorkspaceModuleKeys.Countdown] = new WorkbenchCardStyle
+                {
+                    CountdownNameSize = 12, CountdownNumberSize = 20
+                };
+                v.Render(m);
+                if (Math.Abs(v.DiagCountdownWhenSize - when0) > 0.01)
+                    throw new Exception("单独设两个大字时距离那行被连累了：" + v.DiagCountdownWhenSize);
+
+                // ④ 清掉覆盖 → 回默认
+                m.CardStyles.Clear();
+                v.Render(m);
+                if (Math.Abs(v.DiagCountdownWhenSize - when0) > 0.01)
+                    throw new Exception("清掉覆盖后距离那行没回默认：" + v.DiagCountdownWhenSize);
+                return null;
+            });
+
             Check("r209 原课调空后同节去别班代课，教师视图要显示代课而不是空白（离线）", () =>
             {
                 const string who = "诊断代课教师";
@@ -16024,6 +16898,23 @@ public partial class App : System.Windows.Application
         return new MainWindow { InitialTabIndex = 9 };
     }
 
+    /// <summary>r269：倒计时卡「事件名 12 / 天数 22」的实景 —— 只压这两处，卡片其它文字照旧。</summary>
+    private static Window DiagWorkbenchCountdownSizeShot()
+    {
+        PrepareWorkbenchShotData();
+        var st = Store.LoadSettings();
+        st.WorkspaceCardStyles = new Dictionary<string, WorkbenchCardStyle>
+        {
+            [WorkspaceModuleKeys.Countdown] = new WorkbenchCardStyle
+            {
+                CountdownNameSize = 12,
+                CountdownNumberSize = 22
+            }
+        };
+        Store.SaveSettings(st);
+        return new MainWindow { InitialTabIndex = 9, Height = 1000, Width = 1400 };
+    }
+
     /// <summary>r226：教室机卡片格式窗 —— 选中「作业公示」，已改 30 号 + 浅黄底。</summary>
     private static Window DiagClassroomCardStyleWindow()    {
         PrepareWorkbenchShotData();
@@ -16034,6 +16925,15 @@ public partial class App : System.Windows.Application
         win.DiagSelect(WorkspaceModuleKeys.ClassroomHomework);
         win.DiagSetSize(30);
         win.DiagSetBackgroundValue("#FFF7E6");
+        return win;
+    }
+
+    /// <summary>r269：倒计时卡的卡片格式窗 —— 选中「倒计时」，多出「事件名 / 天数」两行滑杆。</summary>
+    private static Window DiagCountdownCardStyleWindow()
+    {
+        PrepareWorkbenchShotData();
+        var win = new WorkbenchCardStyleWindow(true);
+        win.DiagSelect(WorkspaceModuleKeys.Countdown);
         return win;
     }
 
@@ -16678,6 +17578,35 @@ public partial class App : System.Windows.Application
                 }};
             }
             w.RefreshBadge();
+        };
+        return w;
+    }
+
+    /// <summary>
+    /// r269 诊断截图：通知条被拖窄之后的样子（150 = 最小；320 = 倒计时名字让位那一档）。
+    /// <para>★ 只在截图进程里改窗口宽度，不写设置 —— 老师真实拖动时走的也是同一个
+    /// <c>ApplyCompactChrome()</c>，这里拍到什么，拖动时就能看到什么。</para>
+    /// </summary>
+    private static Window DiagNotifyNarrowShot(double width, double height = 0)
+    {
+        var w = new NotificationWindow { Width = width };
+        if (height > 0) w.Height = height;
+        var today = DateTime.Today;
+        w.Loaded += (_, _) =>
+        {
+            w.Width = width;
+            if (height > 0) w.Height = height;
+            w.DiagShowCountdownBadge = true;
+            w.DiagTodayOverrides = new List<LessonOverride>();
+            w.DiagCountdown = new CountdownBoard { Items =
+            {
+                new CountdownItem { Name = "期末考试", TargetDate = today.AddDays(30).ToString("yyyy-MM-dd") }
+            }};
+            w.RefreshBadge();
+            // 截图里要看到「按这个尺寸收好」的形态：ApplyLayout 会把 Height 改回存档值，
+            // 所以设完尺寸必须再收一次（真实拖动时走的是同一条 Window_SizeChanged）
+            w.ApplyCompactChrome();
+            w.UpdateLayout();
         };
         return w;
     }

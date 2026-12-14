@@ -42,6 +42,8 @@ public partial class NotificationWindow : Window, IGlassSurface
     /// <summary>诊断（--ui-check）用：确认「移上去变透明」这条链真的接上了（穿透态下肉眼很难验证）。</summary>
     internal HoverFader? Fader => _fader;
 
+    /// <summary>诊断：字幕此刻的磅值（r269b：条子拖矮之后必须跟着降）。</summary>
+    internal double DiagMarqueeFontSize => TxtMarquee.FontSize;
     /// <summary>诊断：真实通知条底色的不透明度（0~1）。用来锁「调底色不许动文字」。</summary>
     internal double DiagBarBgAlpha
         => Bar.Background is SolidColorBrush sb ? sb.Color.A / 255.0 : 1.0;
@@ -160,7 +162,7 @@ public partial class NotificationWindow : Window, IGlassSurface
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         ApplyCurrentLayout();
-        AppEvents.NotificationChanged += StartMarquee;
+        AppEvents.NotificationChanged += OnNotificationChangedForMarquee;
         AppEvents.LayoutChanged += OnLayoutChanged;
         AppEvents.ReminderDanmaku += OnReminderDanmaku;
         // r131：徽章三条刷新链 —— 调代课变动、倒计时便签变动、 crosses midnight。
@@ -172,7 +174,8 @@ public partial class NotificationWindow : Window, IGlassSurface
             if (_badgeDay != DateTime.Today) { _badgeDay = DateTime.Today; RefreshBadge(); }
         };
         _dayRolloverTimer.Start();
-        MarqueeHost.SizeChanged += (_, _) => StartMarquee();
+        MarqueeHost.SizeChanged += (_, _) => RestartMarqueeSameRound();
+        ApplyCompactChrome();
         StartMarquee();
         RefreshBadge();
     }
@@ -224,6 +227,7 @@ public partial class NotificationWindow : Window, IGlassSurface
         TxtMarquee.FontSize = Math.Max(12, _layout.FontSize);
         ApplyBarStyle(_layout);
         BtnHide.Content = _layout.AutoHide ? "常驻显示" : "自动隐藏";
+        ApplyCompactChrome();   // r269：按当前宽度决定按钮 / 徽标的形态（窄条上先收小）
         _hider?.Dispose();
         _hider = (_layout.AutoHide || _layout.AutoHideDuringClass)
             ? new AutoHider(this, _layout, () => _layout.AutoHide || (_layout.AutoHideDuringClass && WeekHelper.IsClassTimeNow(_schedule, _className)))
@@ -311,19 +315,56 @@ public partial class NotificationWindow : Window, IGlassSurface
     {
         if (!IsLoaded || string.IsNullOrWhiteSpace(text)) return;
         _danmakuTimer?.Stop();
+        // ★ r273：提醒占条期间停掉轮滚（空轮计时器），结束后从头重建一轮
+        _roundIdleTimer?.Stop();
+        _marqueeFsBeforeDanmaku = TxtMarquee.FontSize;
         TxtMarquee.Text = text;
         TxtMarquee.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
         double tw = TxtMarquee.DesiredSize.Width;
         double hostW = MarqueeHost.ActualWidth;
+        if (hostW <= 0) hostW = Math.Max(80, ActualWidth - 120);
+
+        // ★ r269：文案比条子长时绝不能「居中 + 两端裁掉」—— 那是提醒被吃掉半句的根因。
+        //   先按比例把字号压到装得下（不低于 12 号），实在压不下去再左端起滚。
+        if (tw > hostW && tw > 0)
+        {
+            double fs = TxtMarquee.FontSize;
+            double fit = Math.Max(12, Math.Floor(fs * hostW / tw));
+            if (fit < fs)
+            {
+                TxtMarquee.FontSize = fit;
+                TxtMarquee.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+                tw = TxtMarquee.DesiredSize.Width;
+            }
+        }
+
         var tt = new TranslateTransform();
         TxtMarquee.RenderTransform = tt;
-        tt.X = hostW > 0 ? (hostW - tw) / 2 : 0;   // 弹幕居中显示，不滚动
+        if (tw <= hostW)
+        {
+            tt.X = (hostW - tw) / 2;   // 装得下就居中，不滚
+        }
+        else
+        {
+            // 压到 12 号还装不下（超长文案）：左端对齐慢慢滚一遍，不做静默裁切。
+            // ★ 开头先停 1.2 秒再起滚：一上屏就从半句中间滚起来，读的人永远接不上第一句。
+            double speed = Math.Max(20, Store.LoadSettings().NotificationLayout?.MarqueeSpeed ?? 120) * 0.6;
+            double dur = Math.Max(6, tw / Math.Max(20, speed));
+            var move = new DoubleAnimation(0, hostW - tw, TimeSpan.FromSeconds(dur))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+                BeginTime = TimeSpan.FromSeconds(1.2)
+            };
+            tt.BeginAnimation(TranslateTransform.XProperty, move);
+        }
 
         _danmakuTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(3, seconds)) };
         _danmakuTimer.Tick += (_, _) =>
         {
             _danmakuTimer?.Stop();
             _danmakuTimer = null;
+            // 字号是弹幕临时压小的，必须还原 —— StartMarquee 把当前 FontSize 当基准用
+            if (_marqueeFsBeforeDanmaku > 0) TxtMarquee.FontSize = _marqueeFsBeforeDanmaku;
             StartMarquee();   // 恢复为正常通知滚动
         };
         _danmakuTimer.Start();
@@ -361,75 +402,174 @@ public partial class NotificationWindow : Window, IGlassSurface
     /// </summary>
     internal const int MarqueeMax = 2;
 
-    private void StartMarquee()
+    // ==================== r273 按轮滚的跑马灯 ====================
+    // 每轮 = 按实际宽度凑出来的「一批通知」（约 2.5 个视口宽，至少一条、单条超宽也不截断），
+    // 横向滚完这批再换下一批。不做分屏 / 页码 / 定格，也不改速度（MarqueeSpeed 120）。
+
+    private readonly List<Notification> _roundPicked = new();
+    private int _roundCursor;                 // 普通通知的轮转游标
+    private bool _roundDirty;                 // 队列变了：下一轮换新清单，不在半句处重启
+    private int _roundGen;                    // 代次：重建后旧动画的 Completed 不许再动
+    private DispatcherTimer? _roundIdleTimer;
+    private double _roundTargetX;             // 诊断：动画终点必须越过 -textW，否则还是「只看到一屏」
+    private double _roundDuration;
+
+    internal double DiagMarqueeTargetX => _roundTargetX;
+    internal double DiagMarqueeDuration => _roundDuration;
+    internal int DiagMarqueeRoundCount => _roundGen;
+    internal int DiagMarqueePickedCount => _roundPicked.Count;
+
+    /// <summary>台账变了：不打断正在滚的这一轮，下一轮再重建队列。</summary>
+    private void OnNotificationChangedForMarquee() { _roundDirty = true; }
+
+    private void StartMarquee() => BuildRound(keepCursor: false);
+
+    /// <summary>宽度变了：按同一批通知重切，但游标不动（不跳回第一条）。</summary>
+    private void RestartMarqueeSameRound() => BuildRound(keepCursor: true);
+
+    private void BuildRound(bool keepCursor)
     {
         if (!IsLoaded) return;
-        var l = Store.LoadSettings().NotificationLayout;
-        var live = Store.LoadNotifications().Where(x => x.IsLive).ToList();
-        var notifs = live.OrderByDescending(n => n.Pinned)
-                         .ThenByDescending(n => n.CreatedAt)
-                         .Take(MarqueeMax)
-                         .ToList();
-        int more = live.Count - notifs.Count;
-
-        // r72：跑马灯用 Inlines 逐条渲染，标题 / 正文各自带自己的格式。
-        // 仍是一个 TextBlock，滚动用的 Measure / TranslateTransform 口径完全不变。
-        TxtMarquee.Inlines.Clear();
-        double baseSize = TxtMarquee.FontSize > 0 ? TxtMarquee.FontSize : Math.Max(12, l.FontSize);
-        if (notifs.Count == 0)
+        _roundGen++;
+        int gen = _roundGen;
+        _roundIdleTimer?.Stop();
+        try
         {
-            TxtMarquee.Inlines.Add(new Run("暂无通知（双击通知条可编辑）"));
-        }
-        else
-        {
-            for (int i = 0; i < notifs.Count; i++)
+            var l = Store.LoadSettings().NotificationLayout;
+            ApplyMarqueeFont();
+            double hostW = MarqueeHost.ActualWidth;
+            if (hostW <= 0)
             {
-                var n = notifs[i];
-                if (i > 0) TxtMarquee.Inlines.Add(new Run("　　　◆　　　"));
-                if (!string.IsNullOrEmpty(n.Title))
-                {
-                    var r = new Run(n.Title + "：")
-                    {
-                        FontSize = HwTextRender.ScaleSize(n.TitleStyle, baseSize),
-                        FontWeight = HwTextRender.BoldOr(n.TitleStyle, true) ? FontWeights.Bold : FontWeights.Normal
-                    };
-                    if (!string.IsNullOrWhiteSpace(n.TitleStyle?.Color))
-                        r.Foreground = ThemeHelper.Brush(n.TitleStyle!.Color, Colors.White);
-                    TxtMarquee.Inlines.Add(r);
-                }
-                var rc = new Run(n.Content ?? "")
-                {
-                    FontSize = HwTextRender.ScaleSize(n.ContentStyle, baseSize),
-                    FontWeight = HwTextRender.BoldOr(n.ContentStyle, false) ? FontWeights.Bold : FontWeights.Normal
-                };
-                if (!string.IsNullOrWhiteSpace(n.ContentStyle?.Color))
-                    rc.Foreground = ThemeHelper.Brush(n.ContentStyle!.Color, Colors.White);
-                TxtMarquee.Inlines.Add(rc);
+                Dispatcher.BeginInvoke(new Action(StartMarquee));
+                return;
             }
-            if (more > 0) TxtMarquee.Inlines.Add(new Run("　　　◆　　　另有 " + more + " 条"));
+
+            var live = Store.LoadNotifications().Where(x => x.IsLive).ToList();
+            var ordered = live.OrderByDescending(n => n.Pinned)
+                              .ThenByDescending(n => n.CreatedAt)
+                              .ToList();
+            if (_roundDirty || !keepCursor) _roundCursor = 0;
+            _roundDirty = false;
+
+            int pinnedCount = ordered.Count(n => n.Pinned);
+            var candidates = MarqueeRoller.Rotate(ordered, n => n.Pinned, _roundCursor);
+            const string sep = "　◆　";
+            const string suffix = "　◆　另有 000 条 · 下轮继续";
+            double sepW = MeasureMarqueeText(sep);
+            double reserveW = MeasureMarqueeText(suffix);
+            // 至少留一个视口宽：一条超长通知独占一轮时，宽度上限失效，但内容绝不截
+            double budget = Math.Max(hostW, hostW * 2.5 - reserveW);
+
+            var picked = MarqueeRoller.TakeRound(candidates, MeasureNoticeText, budget, sepW);
+            _roundPicked.Clear();
+            _roundPicked.AddRange(picked);
+
+            // 游标只按「真正用掉的普通项」前进；置顶项每轮都在最前，不计入轮转
+            int usedRest = Math.Max(0, picked.Count - pinnedCount);
+            int restCount = Math.Max(1, live.Count - pinnedCount);
+            _roundCursor = (_roundCursor + usedRest) % restCount;
+
+            TxtMarquee.Inlines.Clear();
+            double baseSize = TxtMarquee.FontSize;
+            if (picked.Count == 0)
+            {
+                TxtMarquee.Inlines.Add(new Run("暂无通知（双击通知条可编辑）") { FontSize = baseSize });
+            }
+            else
+            {
+                for (int i = 0; i < picked.Count; i++)
+                {
+                    if (i > 0) TxtMarquee.Inlines.Add(new Run(sep) { FontSize = baseSize });
+                    AppendNoticeRuns(picked[i], baseSize);
+                }
+                int more = live.Count - picked.Count;
+                if (more > 0)
+                    TxtMarquee.Inlines.Add(new Run("　◆　另有 " + more + " 条 · 下轮继续") { FontSize = baseSize });
+            }
+
+            TxtMarquee.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            double textW = TxtMarquee.DesiredSize.Width;
+            var tt = new TranslateTransform();
+            TxtMarquee.RenderTransform = tt;
+
+            if (textW <= hostW)
+            {
+                // 一轮只有很短的一条：本轮不滚，6 秒后照常换下一批（保持轮换）
+                tt.X = 0;
+                _roundTargetX = 0;
+                _roundDuration = 0;
+                StartIdleTimer(6, gen);
+                return;
+            }
+
+            double speed = Math.Max(20, l.MarqueeSpeed);
+            double dur = Math.Max(6, (textW + hostW) / speed);
+            var anim = new DoubleAnimation(hostW, -textW - 30, TimeSpan.FromSeconds(dur));
+            anim.Completed += (_, _) =>
+            {
+                if (gen == _roundGen && IsLoaded) BuildRound(keepCursor: true);
+            };
+            tt.BeginAnimation(TranslateTransform.XProperty, anim);
+            _roundTargetX = -textW - 30;
+            _roundDuration = dur;
         }
+        catch { }
+    }
 
-        TxtMarquee.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        double textW = TxtMarquee.DesiredSize.Width;
-        double hostW = MarqueeHost.ActualWidth;
-        if (hostW <= 0) { Dispatcher.BeginInvoke(new Action(StartMarquee)); return; }
-
-        var tt = new TranslateTransform();
-        TxtMarquee.RenderTransform = tt;
-
-        if (textW <= hostW)
+    private void StartIdleTimer(double seconds, int gen)
+    {
+        _roundIdleTimer?.Stop();
+        _roundIdleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        _roundIdleTimer.Tick += (_, _) =>
         {
-            tt.X = (hostW - textW) / 2; // 短文本居中，不滚动
-            return;
-        }
-
-        double speed = Math.Max(20, l.MarqueeSpeed);
-        double dur = Math.Max(6, (textW + hostW) / speed);
-        var anim = new DoubleAnimation(hostW, -textW - 30, TimeSpan.FromSeconds(dur))
-        {
-            RepeatBehavior = RepeatBehavior.Forever
+            if (gen != _roundGen || !IsLoaded) return;
+            _roundIdleTimer?.Stop();
+            BuildRound(keepCursor: true);
         };
-        tt.BeginAnimation(TranslateTransform.XProperty, anim);
+        _roundIdleTimer.Start();
+    }
+
+    /// <summary>用真实字体 / 字号量文本宽度（组轮的测量注入点）。</summary>
+    private double MeasureMarqueeText(string s)
+    {
+        var probe = new TextBlock
+        {
+            Text = s,
+            FontFamily = TxtMarquee.FontFamily,
+            FontSize = TxtMarquee.FontSize,
+            FontWeight = TxtMarquee.FontWeight,
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        probe.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        return probe.DesiredSize.Width;
+    }
+
+    private double MeasureNoticeText(Notification n)
+    {
+        string title = (n.Title ?? "").Trim();
+        string body = MarqueeRoller.Flatten(n.Content);
+        return MeasureMarqueeText(title.Length == 0 ? body
+            : body.Length == 0 ? title : title + "：" + body);
+    }
+
+    /// <summary>逐条画 Inlines：标题 / 正文各自保留自己的字号、加粗、颜色。</summary>
+    private void AppendNoticeRuns(Notification n, double baseSize)
+    {
+        string title = (n.Title ?? "").Trim();
+        string body = MarqueeRoller.Flatten(n.Content);
+        if (title.Length > 0)
+        {
+            var tr = new Run(title + "：") { FontSize = HwTextRender.ScaleSize(n.TitleStyle, baseSize) };
+            tr.FontWeight = HwTextRender.BoldOr(n.TitleStyle, true) ? FontWeights.Bold : FontWeights.Normal;
+            if (!string.IsNullOrWhiteSpace(n.TitleStyle?.Color))
+                tr.Foreground = ThemeHelper.Brush(n.TitleStyle!.Color, Colors.White);
+            TxtMarquee.Inlines.Add(tr);
+        }
+        var br = new Run(body) { FontSize = HwTextRender.ScaleSize(n.ContentStyle, baseSize) };
+        br.FontWeight = HwTextRender.BoldOr(n.ContentStyle, false) ? FontWeights.Bold : FontWeights.Normal;
+        if (!string.IsNullOrWhiteSpace(n.ContentStyle?.Color))
+            br.Foreground = ThemeHelper.Brush(n.ContentStyle!.Color, Colors.White);
+        TxtMarquee.Inlines.Add(br);
     }
 
     // ==================== r131 徽章：换课 > 倒计时 > 隐藏 ====================
@@ -484,7 +624,8 @@ public partial class NotificationWindow : Window, IGlassSurface
             {
                 ShowBadge("今日换课", todayList.Count.ToString(), "#C0392B", "#FFD166", "#7A2B12",
                     tooltip: "点开看今天的调课 / 代课明细（只统计当前"
-                             + (teacherMode ? "教师「" : "班「") + (who ?? "") + "」）");
+                             + (teacherMode ? "教师「" : "班「") + (who ?? "") + "」）",
+                    kind: BadgeKind.Changes);
                 _badgeKind = BadgeKind.Changes;
                 _badgeChanges = todayList;
                 return;
@@ -501,7 +642,11 @@ public partial class NotificationWindow : Window, IGlassSurface
                     int days = next.DaysLeft();
                     string val = days == 0 ? "就是今天" : "还有 " + days + " 天";
                     ShowBadge(ShortName(next.Name), val, "#E08A1E", "#FFE0A3", "#7A4A00",
-                        tooltip: "点开看倒计时（共 " + board.SortedItems().Count + " 条）；关闭此徽章请到 布局设置 → 通知悬浮窗");
+                        // r269：徽标上只放得下 6 个字，全名写进 ToolTip —— 窄条上名字整个让位时也不丢信息
+                        tooltip: "「" + next.Name + "」" + val
+                                 + "（共 " + board.SortedItems().Count + " 条）；点开看全部；"
+                                 + "关闭此徽章请到 布局设置 → 通知悬浮窗",
+                        kind: BadgeKind.Countdown);
                     _badgeKind = BadgeKind.Countdown;
                     _badgeChanges = null;
                     return;
@@ -530,25 +675,160 @@ public partial class NotificationWindow : Window, IGlassSurface
         return s.Length <= 6 ? s : s.Substring(0, 6) + "…";
     }
 
-    private void ShowBadge(string label, string value, string bg, string valueBg, string valueFg, string tooltip)
+    private void ShowBadge(string label, string value, string bg, string valueBg, string valueFg, string tooltip,
+                           BadgeKind kind = BadgeKind.None)
     {
-        BadgeLabel.Text = label;
-        BadgeValue.Text = value;
+        _badgeKind = kind;   // ★ 先落种类：下面的 StyleBadgeText 要按种类决定窄条上写什么
+        _badgeLabelRaw = label ?? "";
+        _badgeValueRaw = value ?? "";
         // 徽章字号跟着通知条字幕字号走（至少 16、至多与字幕齐平），大屏远距离才看得清
-        double baseFs = TxtMarquee.FontSize > 0 ? TxtMarquee.FontSize : 28;
-        double badgeFs = Math.Max(16, Math.Min(baseFs, 34));
-        BadgeLabel.FontSize = badgeFs;
-        BadgeValue.FontSize = Math.Max(14, badgeFs - 2);
+        // ★ r270：改成按「设置里的字幕字号 + 条子高度」算，不再读 TxtMarquee.FontSize。
+        //   读当前值会取决于「这一次是先 RefreshBadge 还是先收 chrome」：
+        //   收 chrome 会把字幕按高度封顶（60 高 → 34.8），于是同一个徽标在两种调用顺序下
+        //   差出一倍，窄条上反而比宽条更大。口径必须和 ApplyMarqueeFont 一致、且不依赖时序。
+        var nl = Store.LoadSettings().NotificationLayout;
+        double baseFs = Math.Max(12, nl?.FontSize ?? 24);
+        double h0 = Height > 4 ? Height : 60;
+        baseFs = Math.Max(10, Math.Min(baseFs, h0 * 0.58));
+        _badgeBaseFs = Math.Max(16, Math.Min(baseFs, 34));
+        BadgeValue.Text = _badgeValueRaw;
         Badge.Background = ThemeHelper.Brush(bg, System.Windows.Media.Color.FromRgb(0xC0, 0x39, 0x2B));
         BadgeValue.Background = ThemeHelper.Brush(valueBg, System.Windows.Media.Color.FromRgb(0xFF, 0xD1, 0x66));
         BadgeValue.Foreground = ThemeHelper.Brush(valueFg, System.Windows.Media.Color.FromRgb(0x7A, 0x2B, 0x12));
         Badge.ToolTip = tooltip;
         Badge.Visibility = Visibility.Visible;
+        StyleBadgeText();     // r269：字号 / 文案按当前条子宽度决定
+    }
+
+    /// <summary>
+    /// r269：徽标按条子的宽度 / 高度自适应变小。
+    /// <para>★ 宽度：换课徽标窄了写「换课 3」（不丢信息）；倒计时徽标的名字在窄条上直接让位 ——
+    /// 那一侧本来就写着字，名字去 ToolTip 和点开弹层里看，比挤成「期末考…」好。</para>
+    /// <para>★ 高度（r269b）：条子拖矮之后真正「像一块厚矩形」的是高度 —— 徽标上下留白、
+    /// 字号、圆角一起收，条子才可能真的变细一条。</para>
+    /// </summary>
+    private void StyleBadgeText()
+    {
+        if (BadgeLabel == null || BadgeValue == null) return;
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        if (double.IsNaN(w) || w <= 0) w = 360;
+        double h = ActualHeight > 0 ? ActualHeight : Height;
+        if (double.IsNaN(h) || h <= 0) h = 54;
+
+        // 宽度分档（条子能拖到 120）
+        bool narrow = w < 360;    // 名字让位
+        bool tiny = w < 300;      // 值压成「30天」、字号再降一档
+        bool chip = w < 200;      // 徽标整颗让位：200 以下它已经比正文还宽
+        // 高度分档（真正决定「厚不厚」的是这一组）
+        bool slim = h < 46;       // 比常规矮：上下留白全收
+        bool wafer = h < 36;      // 极矮：字号再降一档
+
+        string label = _badgeLabelRaw;
+        string value = _badgeValueRaw;
+        if (_badgeKind == BadgeKind.Changes && tiny) label = "换课";
+        else if (_badgeKind == BadgeKind.Countdown && narrow) label = "";
+        // ★ 窄条上「还有 30 天」压成「30天」：这几个字占掉的是通知正文的位置
+        if (tiny && _badgeKind == BadgeKind.Countdown)
+            value = value.Replace("还有 ", "").Replace(" ", "");
+        BadgeLabel.Text = label;
+        BadgeLabel.Visibility = string.IsNullOrEmpty(label) ? Visibility.Collapsed : Visibility.Visible;
+        BadgeValue.Text = value;
+
+        // ★ 200 以下徽标让位：那一档它要占掉三分之二宽度，正文被挤成一个省略号 ——
+        //   通知条的本职是「有话说」，状态（倒计时 / 换课）在工具提示和点开弹层里都还在。
+        Badge.Visibility = (_badgeKind == BadgeKind.None || chip)
+            ? Visibility.Collapsed : Visibility.Visible;
+
+        double fs = tiny ? 12 : narrow ? Math.Max(13, Math.Min(_badgeBaseFs * 0.6, 20)) : _badgeBaseFs;
+        if (slim) fs = Math.Min(fs, wafer ? 12 : 15);      // 矮条上字不能顶满上下留白
+        fs = Math.Max(10, fs);
+        BadgeLabel.FontSize = fs;
+        BadgeValue.FontSize = Math.Max(wafer ? 10 : 11, fs - (tiny || slim ? 0 : 2));
+
+        double padX = tiny ? 4 : 6, padY = slim ? 0 : tiny ? 1 : 1;
+        BadgeValue.Padding = new Thickness(padX, padY, padX, padY);
+        BadgeValue.Margin = new Thickness(tiny || slim ? 4 : 7, 0, 0, 0);
+
+        double boxX = tiny ? 6 : narrow ? 8 : 10;
+        double boxY = slim ? 0 : tiny ? 1 : narrow ? 2 : 3;
+        Badge.Padding = new Thickness(boxX, boxY, boxX, boxY);
+        double mY = slim ? 2 : tiny ? 3 : narrow ? 4 : 5;
+        Badge.Margin = new Thickness(tiny ? 4 : narrow ? 6 : 8, mY, narrow ? 2 : 2, mY);
+        Badge.CornerRadius = new CornerRadius(Math.Max(4, Math.Min(slim ? 7 : 9, h / 2 - 1)));
+
+        // 窄条上连左右各 6 的槽内边距也一并收掉：150 宽时那 12 像素就是正文的一整行
+        if (BarGrid != null) BarGrid.Margin = tiny ? new Thickness(3, 0, 3, 0) : new Thickness(6, 0, 6, 0);
+    }
+
+    /// <summary>
+    /// r269b：条子高度决定字幕字号 —— 24 号字放进 28 高的细带里上下会被切掉。
+    /// <para>★ 取 <see cref="FrameworkElement.Height"/> 而不是 ActualHeight：首次排版前 ActualHeight
+    /// 还是 0，只有 Height 是确定的；用户拖边沿改高度时两者同步更新。</para>
+    /// </summary>
+    private void ApplyMarqueeFont()
+    {
+        var l = Store.LoadSettings().NotificationLayout;
+        double fs = Math.Max(12, l.FontSize);
+        if (Height > 4) fs = Math.Max(10, Math.Min(fs, Height * 0.58));
+        TxtMarquee.FontSize = fs;
+    }
+
+    /// <summary>
+    /// r269：宽度 / 高度决定形态 —— 能拖到 120 宽、也能拖成一条细带，
+    /// 靠的都是「小了就把按钮和徽标一起收」，而不是硬裁。
+    /// <para>宽度分档：≥360 原样；300–360 徽标名字让位、按钮两个字的短词；200–300 值压成「30天」、
+    /// 字号再降一档；&lt;200 徽标整颗让位（它比正文还宽）；&lt;170 按钮也整颗收起
+    /// （「设置 → 显示 → 通知悬浮窗」里还有同一个开关，功能不会丢）。</para>
+    /// <para>高度分档（r269b）：&lt;46 上下留白全收、字号降一档；&lt;36 再降一档 ——
+    /// 真正让条子看起来像「一块厚矩形」的是高度，不是宽度。</para>
+    /// </summary>
+    internal void ApplyCompactChrome()
+    {
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        if (double.IsNaN(w) || w <= 0) return;
+        double h = ActualHeight > 0 ? ActualHeight : Height;
+        if (double.IsNaN(h) || h <= 0) h = 54;
+        bool btnTiny = w < 240;
+        bool btnGone = w < 170;
+        bool shortBar = h < 44;
+        if (BtnHide != null)
+        {
+            BtnHide.Visibility = (btnGone || _clickThrough) ? Visibility.Collapsed : Visibility.Visible;
+            if (!btnGone)
+            {
+                bool auto = _layout?.AutoHide == true;
+                BtnHide.Content = auto
+                    ? (btnTiny ? "常驻" : "常驻显示")
+                    : (btnTiny ? "隐藏" : "自动隐藏");
+                BtnHide.FontSize = (btnTiny || shortBar) ? 11 : 12;
+                BtnHide.Padding = (btnTiny || shortBar)
+                    ? new Thickness(btnTiny ? 6 : 8, shortBar ? 1 : 2, btnTiny ? 6 : 8, shortBar ? 1 : 2)
+                    : new Thickness(8, 3, 8, 3);
+                BtnHide.Margin = new Thickness(0, 0, btnTiny ? 3 : 6, 0);
+            }
+        }
+        ApplyMarqueeFont();   // 高度变了字幕也要跟着让，否则细带上下会切字
+        StyleBadgeText();
+    }
+
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ApplyCompactChrome();
+        // ★ 宽度一变就按同一批通知重切（游标不动），别跳回第一条
+        RestartMarqueeSameRound();
     }
 
     private enum BadgeKind { None, Changes, Countdown }
     private BadgeKind _badgeKind = BadgeKind.None;
     private List<LessonOverride>? _badgeChanges;
+
+    // r269：徽标原文与「常规宽度下的字号」。窄条上要按宽度重排，不能在 ShowBadge 里一次写死。
+    private string _badgeLabelRaw = "";
+    private string _badgeValueRaw = "";
+    private double _badgeBaseFs = 28;
+
+    // r269：弹幕会把字号压小以装进窄条，数秒后必须还原成布局里的字号
+    private double _marqueeFsBeforeDanmaku;
 
     /// <summary>点徽章弹出详情；再点收起。</summary>
     private void Badge_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -634,9 +914,10 @@ public partial class NotificationWindow : Window, IGlassSurface
         _hider?.Dispose();
         _fader?.Dispose();
         _danmakuTimer?.Stop();
+        _roundIdleTimer?.Stop();
         _badgePopupTimer?.Stop();
         _dayRolloverTimer?.Stop();
-        AppEvents.NotificationChanged -= StartMarquee;
+        AppEvents.NotificationChanged -= OnNotificationChangedForMarquee;
         AppEvents.LayoutChanged -= OnLayoutChanged;
         AppEvents.ReminderDanmaku -= OnReminderDanmaku;
         AppEvents.ScheduleChanged -= OnBadgeDataChanged;

@@ -398,6 +398,18 @@ public partial class WorkbenchView : UserControl
     }
 
     /// <summary>
+    /// r269：贴桌面展示态整行收起快捷动作（发布内容 / 消息台账 / 周课程表 / 设置模块 / 检查更新）。
+    /// <para>★ 那一态窗口是<b>点击穿透</b>的，按钮本来就点不到，留着只白占约 40 DIP；
+    /// 收掉之后卡片区在 1080p@150% 上能多出一成高度。浮起编辑（Ctrl+Alt+E）一律还原 ——
+    /// 发布、台账这些动作都在那一态做。</para>
+    /// </summary>
+    public void ShowQuickActions(bool show)
+    {
+        if (QuickActionsBar == null) return;
+        QuickActionsBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
     /// 教室机与教师机共用一套卡片和拖动布局，只把「谁的工作台」这层文案 / 动作换掉。
     /// ★ 两套文案都要显式写：同一个控件在切账号时会从教室模式切回教师模式。
     /// </summary>
@@ -515,6 +527,9 @@ public partial class WorkbenchView : UserControl
         // 天数再大也得给左边的事件名留位置：封顶 72 号，否则右列只剩一个数字
         Resources["WbCountdownNumberSize"] = Math.Min(38 * k, 72);
         Resources["WbCountdownUnitSize"] = Math.Min(13 * k, body * 1.1);
+        // r269：「距离 …」「第 N 周 · 星期几」比其它提示再小一档（0.75× 正文，原来 0.9×）——
+        //   倒计时卡经常只占半列，这一行放不下就折成两行，把事件名挤下去。
+        Resources["WbCountdownWhenSize"] = Math.Max(6, Math.Min(9.5 * k, body * 0.75));
 
         Resources["WbCardPadding"] = new Thickness(14 * kp, 11 * kp, 14 * kp, 11 * kp);
         Resources["WbCardPaddingSchedule"] = new Thickness(14 * kp, 12 * kp, 14 * kp, 12 * kp);
@@ -594,6 +609,26 @@ public partial class WorkbenchView : UserControl
                 card.Resources["WbHintSize"] = Math.Max(6, size * 0.9);
                 // 卡内文字链同样只到 18 号：一张卡里按钮比正文更抢眼，就本末倒置了
                 card.Resources["WbLinkSize"] = Math.Min(Math.Max(7, size * 0.9), 18);
+                // r269：倒计时卡的两个大字跟着卡片字号走（与全局 ApplyWorkbenchDisplay 同一套比例）。
+                //   以前这三个键不在 CardFontKeys 里，逐卡拖字号只有「距离 / 第 N 周」在动，
+                //   事件名 17 和天数 38 原地不动 —— 看起来就是「这张卡调不了字号」。
+                card.Resources["WbCountdownNameSize"] = Math.Min(size * 1.36, size * 1.4);
+                card.Resources["WbCountdownNumberSize"] = Math.Min(size * 3.04, 72);
+                card.Resources["WbCountdownUnitSize"] = Math.Max(6, Math.Min(size * 1.04, size * 1.1));
+                card.Resources["WbTodoSize"] = Math.Min(size * 1.6, size * 1.8);
+                card.Resources["WbCountdownWhenSize"] = Math.Max(6, size * 0.75);
+            }
+
+            // r269：倒计时卡还能单独设「事件名」「天数」两个字号（0 = 跟卡片）。
+            //   放在 size 判断之外：老师经常只想压这两个大字，其它文字一个都不想动。
+            if (kv.Key == WorkspaceModuleKeys.Countdown)
+            {
+                if (s.CountdownNameSize > 0)
+                    card.Resources["WbCountdownNameSize"] =
+                        Math.Clamp(s.CountdownNameSize, WorkbenchTextStyle.MinSize, 96);
+                if (s.CountdownNumberSize > 0)
+                    card.Resources["WbCountdownNumberSize"] =
+                        Math.Clamp(s.CountdownNumberSize, WorkbenchTextStyle.MinSize, 96);
             }
 
             if (!string.IsNullOrWhiteSpace(s.Color) && TryColor(s.Color, out var ink))
@@ -709,7 +744,13 @@ public partial class WorkbenchView : UserControl
     private static readonly string[] CardFontKeys =
     {
         "WbRowSize", "WbBodySize", "WbStrongSize", "WbTitleSize",
-        "WbMetaSize", "WbSmallSize", "WbHintSize", "WbLinkSize"
+        "WbMetaSize", "WbSmallSize", "WbHintSize", "WbLinkSize",
+        // r269：倒计时卡的两个大字 + 「天」单位 + 待办大数字，以前不在这张清单里，
+        //   逐卡拖字号只把「距离 / 第 N 周」压小，事件名（17）和天数（38）纹丝不动 ——
+        //   老师看起来就是「这张卡的字号调不了」。
+        "WbCountdownNameSize", "WbCountdownNumberSize", "WbCountdownUnitSize", "WbTodoSize",
+        // r269：「距离 …」「第 N 周」两行小字也单列一档（比其它提示小），必须一起清、一起接
+        "WbCountdownWhenSize"
     };
 
     private static readonly string[] CardBrushKeys =
@@ -1312,6 +1353,30 @@ public partial class WorkbenchView : UserControl
     internal double DiagRowFontSize => (double)Resources["WbRowSize"];
     internal double DiagCardTitleFontSize => (double)Resources["WbTitleSize"];
     internal string DiagContentWeight => Resources["WbContentWeight"]?.ToString() ?? "";
+
+    /// <summary>
+    /// r269：倒计时卡这两个字号 —— 优先取<b>这张卡</b>自己的资源（逐卡覆盖），没设过就回落视图级（跟卡片）。
+    /// ★ 不去读 TxtCdNumber.FontSize：DynamicResource 在离屏视图里要等布局才解析，
+    ///   诊断拿它做断言会时对时错；这里断的是「绑定到哪个尺寸」，XAML 那边一直是 DynamicResource。
+    /// </summary>
+    internal double DiagCountdownNameSize
+        => CardCountdown.Resources.Contains("WbCountdownNameSize")
+            ? (double)CardCountdown.Resources["WbCountdownNameSize"]
+            : (double)Resources["WbCountdownNameSize"];
+
+    internal double DiagCountdownNumberSize
+        => CardCountdown.Resources.Contains("WbCountdownNumberSize")
+            ? (double)CardCountdown.Resources["WbCountdownNumberSize"]
+            : (double)Resources["WbCountdownNumberSize"];
+
+    /// <summary>r269：倒计时卡「距离 …」「第 N 周」两行小字的字号（口径同上：逐卡优先，回落视图级）。</summary>
+    internal double DiagCountdownWhenSize
+        => CardCountdown.Resources.Contains("WbCountdownWhenSize")
+            ? (double)CardCountdown.Resources["WbCountdownWhenSize"]
+            : (double)Resources["WbCountdownWhenSize"];
+
+    /// <summary>r269：贴桌面展示态那一行快捷动作是不是还露着。</summary>
+    internal bool DiagQuickActionsVisible => QuickActionsBar.Visibility == Visibility.Visible;
     internal string DiagContentColor
         => (Resources["WbContentBrush"] as System.Windows.Media.SolidColorBrush)?.Color.ToString() ?? "";
     internal string DiagLessonScopeButton => BtnLessonScope.Content.ToString() ?? "";

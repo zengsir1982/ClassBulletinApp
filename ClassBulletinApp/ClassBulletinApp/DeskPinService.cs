@@ -339,6 +339,68 @@ public sealed class DeskPinService : IDisposable
     internal static DeskPinService? Current { get; private set; }
 
     /// <summary>
+    /// r268（A）：让位之后「卡片至少还要剩下多少」（DIP）。低于这个宽度连侧栏 + 一张卡都摆不下。
+    /// <para>★ 这是一个「地板」而不是「上限」：预留最多吃到 <c>工作区宽 − 880 − 16</c>，
+    /// 剩下全归卡片。以前拿 1180 当硬顶，直接导致 150% 缩放下只让出 84 DIP。</para>
+    /// </summary>
+    internal const double MinContentDip = 880;
+
+    /// <summary>
+    /// r267：本次贴桌面要让给左侧桌面图标的宽度（DIP）。0 = 不让位（整屏铺满）。
+    /// <para>★ 为什么把「让多少」单独记出来、而不是直接把窗口砍窄：
+    /// 窗口有 <c>MinWidth</c>（1180），砍到 1043 会被 <c>WM_GETMINMAXINFO</c> 顶回去，
+    /// 变成「宽度回来了、左边界还在预留处」，右边缘直接溢出屏幕 205px（1080p@150% + 三列图标实测）。
+    /// 现在窗口恒等于工作区，由主窗裁窗口区域 + 内容右移来实现让位，宽度永不受最小宽度约束。</para>
+    /// </summary>
+    public double IconReserveDip { get; private set; }
+
+    /// <summary>
+    /// r267：把窗口铺到当前工作区，并重新量一次图标区。
+    /// <para>★ 只改窗口矩形与 <see cref="IconReserveDip"/>，不碰样式 / 钩子 / 热键，
+    /// 所以分辨率变化后可以随时重跑（改缩放同理）。</para>
+    /// </summary>
+    void ApplyPinGeometry()
+    {
+        var wa = SystemParameters.WorkArea;   // 已是 DIP
+        if (!double.IsFinite(wa.Width) || wa.Width < 100) return;
+
+        _w.WindowState = WindowState.Normal;
+        _w.Left = wa.Left; _w.Top = wa.Top;
+        _w.Width = wa.Width; _w.Height = wa.Height;
+
+        IconReserveDip = 0;
+        var st = Store.LoadSettings();
+        if (!st.DeskPinAvoidIcons) return;
+
+        // ★ 不再写死 96：量桌面图标真实右边界（按 DPI 换算成 DIP），
+        // 两列图标 / 125% 缩放都避得开。手动覆盖值 > 0 时直接用它。
+        double reserve = DesktopIconProbe.Measure(st.DeskPinIconReserveDip);
+        // ★ r268（A）：不再拿「窗口最小宽度 1180」压预留。
+        //   1080p@150% 的工作区只有 1280，1180 一压就只剩 84 DIP —— 连一列图标（87）都不够，
+        //   三列图标全在窗口底下。窗口本身早已铺满工作区，跟 MinWidth 没有冲突，
+        //   唯一会真的被挤坏的是「卡片内容」；所以这里只留一条 880 的地板，其余交给内容去自适应。
+        reserve = Math.Min(reserve, Math.Max(0, wa.Width - MinContentDip - 16));
+        reserve = Math.Min(reserve, DesktopIconProbe.MaxDip);
+        IconReserveDip = Math.Round(reserve, 1);
+    }
+
+    /// <summary>
+    /// r267：分辨率 / 缩放变了，重新铺一次（图标列数会变，预留宽度必须跟着重测）。
+    /// <para>★ 私有字段 <c>_active</c> 为 false 时什么都不做 —— 没贴桌面就别动窗口。</para>
+    /// </summary>
+    public bool ReapplyGeometry()
+    {
+        if (!_active || _disposed) return false;
+        try
+        {
+            ApplyPinGeometry();
+            StateChanged?.Invoke(this, true);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
     /// 进入贴桌面。★ 必须等窗口句柄创建出来（OnSourceInitialized 之后）才能调用。
     /// </summary>
     public bool Enter()
@@ -362,23 +424,7 @@ public sealed class DeskPinService : IDisposable
             _oldL = _w.Left; _oldT = _w.Top; _oldW = _w.Width; _oldH = _w.Height;
 
             // 矩形取工作区（已让出任务栏）。★ 用 DIP，不要再乘 DPI —— WPF 的 Left/Top 就是 DIP。
-            var wa = SystemParameters.WorkArea;
-            _w.WindowState = WindowState.Normal;
-            if (!double.IsNaN(wa.Width) && wa.Width > 100)
-            {
-                double left = wa.Left, top = wa.Top, width = wa.Width, height = wa.Height;
-                var st = Store.LoadSettings();
-                if (st.DeskPinAvoidIcons)
-                {
-                    // ★ 不再写死 96：量桌面图标真实右边界（按 DPI 换算成 DIP），
-                    // 两列图标 / 125% 缩放都避得开。手动覆盖值 > 0 时直接用它。
-                    double reserve = DesktopIconProbe.Measure(st.DeskPinIconReserveDip);
-                    reserve = Math.Min(reserve, width * 0.4);   // 再兜一道：绝不让窗口被挤没
-                    left += reserve;
-                    width -= reserve;
-                }
-                _w.Left = left; _w.Top = top; _w.Width = width; _w.Height = height;
-            }
+            ApplyPinGeometry();
 
             SetEx(_hwnd, new IntPtr(_oldEx | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
             // 复用现成的 WS_EX_TRANSPARENT + 局部命中钩子；关掉穿透时老师能直接点面板

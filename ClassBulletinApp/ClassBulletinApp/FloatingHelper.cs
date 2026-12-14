@@ -144,7 +144,10 @@ public static class FloatingHelper
         // 尺寸先收进当前屏幕（防止历史存档里的超大尺寸把窗口撑出屏幕）
         var area = w.IsLoaded ? WorkAreaDip(w) : sa;
         wW = Math.Clamp(wW, 120, Math.Max(120, area.Width));
-        wH = Math.Clamp(wH, 60, Math.Max(60, area.Height));
+        // r269b：高度下限跟着窗口自己的 MinHeight 走 —— 通知条拖成 28 高的一条细带之后，
+        //   重启 / 换布局都还被这里的 60 顶回去，等于「拖了白拖」。其它浮窗 MinHeight 没设就仍旧 60。
+        double floorH = w.MinHeight > 4 ? w.MinHeight : 60;
+        wH = Math.Clamp(wH, floorH, Math.Max(floorH, area.Height));
 
         if (l.HasFreePosition)
         {

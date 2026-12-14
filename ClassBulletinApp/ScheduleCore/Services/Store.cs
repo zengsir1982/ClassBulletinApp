@@ -145,6 +145,27 @@ public static class Store
     /// </summary>
     public static string? LastWriteError { get; private set; }
 
+    /// <summary>最近一次读 settings.json 出的问题（空文件 / 坏 JSON / 从备份恢复）。
+    /// <para>与 <see cref="LastWriteError"/> 分开：启动时"设置读坏了"必须能被界面说出来，
+    /// 不能让老师以为"我的 FTP 地址自己没了"。</para></summary>
+    public static string? LastLoadError { get; private set; }
+
+    /// <summary>
+    /// 读坏过设置、并且已经做过处置（从备份恢复 / 退回默认值）时留下的一句话，给界面显示一次。
+    /// <para>★ 必须是"粘"的：<see cref="LoadSettings"/> 之后还会被调用很多次，
+    /// 而那时读到的已经是修好的文件，<see cref="LastLoadError"/> 会被清空 —— 
+    /// 用那个字段做提示的话，老师永远看不到。</para>
+    /// </summary>
+    public static string? RecoveryNote { get; private set; }
+
+    /// <summary>取走这条提示（取一次就清，避免每次切页都弹）。</summary>
+    public static string? TakeRecoveryNote()
+    {
+        var n = RecoveryNote;
+        RecoveryNote = null;
+        return n;
+    }
+
     /// <summary>
     /// 原子写 JSON：先写 .tmp，再 Move 覆盖，最后回读校验。
     /// <para>整文件 File.WriteAllText 一旦中途失败会留下半截 JSON，
@@ -154,10 +175,10 @@ public static class Store
     /// 原子写 JSON：tmp → 同目录 Move（覆盖）→ 回读校验。
     /// 二期班级内容同步的本机台账也复用这一份，保证「写盘失败绝不报已保存」。
     /// </summary>
-    public static bool WriteJsonAtomic<T>(string path, T value)
+    public static bool WriteJsonAtomic<T>(string path, T value, bool ignoreSuppress = false)
     {
         // 诊断 / 截图模式（--ui-check、--shot）必须彻底静默，绝不改数据副本以外的内容
-        if (SuppressWrites) { LastWriteError = "诊断模式禁止写盘"; return false; }
+        if (SuppressWrites && !ignoreSuppress) { LastWriteError = "诊断模式禁止写盘"; return false; }
         try
         {
             Ensure();
@@ -580,11 +601,28 @@ public static class Store
             _deferredSettings = s;
             return;
         }
+
+        // ★ 诊断 / 截图模式（--ui-check、--shot…）：默认一个字节都不写。
+        //   这条守卫以前只在 WriteJsonAtomic 里有，而 settings.json 走的是裸 File.WriteAllText，
+        //   于是"只该看"的诊断跑完照样改了设置（r271 起收口到这里）。
+        //   但跑在数据副本上时（CB_DATA_DIR / SetAppDir）验收需要真落盘，所以只拦真机目录。
+        if (SuppressWrites && _appDirOverride == null)
+        {
+            _deferredSettings = s;      // 改动留住，等持久化真正打开再写
+            return;
+        }
+
         _deferredSettings = null;
         Ensure();
-        File.WriteAllText(SettingsPath, JsonSerializer.Serialize(s, Opt));
+
+        // ★ 原子写：tmp → Move → 回读校验。整文件 File.WriteAllText 是"先截断成 0 字节再写"，
+        //   另一个实例/进程恰好在这个窗口里读，就会读到空文件 → 当成新装 → 回默认值 → FTP 地址丢。
+        //   写失败绝不装成功：缓存不更新，界面下次读到的是盘上的真值。
+        if (!WriteJsonAtomic(SettingsPath, s, ignoreSuppress: _appDirOverride != null)) return;
+
         _settingsCache = s;                       // 刚写进去的就是当前值，直接当缓存
         _settingsCacheStamp = StampOf(SettingsPath);
+        _settingsCacheAt = DateTime.UtcNow;
         _settingsCacheValid = true;
     }
 
@@ -600,42 +638,150 @@ public static class Store
         bool cached = _settingsCacheValid && _settingsCache != null
                       && stamp == _settingsCacheStamp
                       && (DateTime.UtcNow - _settingsCacheAt).TotalSeconds < 2;
-        var s = cached ? _settingsCache! : (ReadJsonOrNull<AppSettings>(path) ?? new());
+        bool trusted = true;
+        var s = cached ? _settingsCache! : LoadSettingsOrRecover(path, out trusted);
 
         if (!cached)
         {
-            // 旧版本的设置界面允许存 0~1440，而运行期只认 5~720 —— 于是"设 3 实际按 5 跑"，
-            // 设置窗显示的还不是真实生效值。自愈成合法区间并落盘，两处就永远一致了。
-            if (NormalizeUpdateInterval(s)) SaveSettings(s);
-            // 教室机新增「本机锁定班级」：老机器用当时显示的班级初始化一次，Rev 防止以后被下拉覆盖
-            if (UpgradeBoardSyncClassKey(s)) SaveSettings(s);
-            // 「课表变化提醒」的新默认值（全屏大字 / 15 秒 / 语音关）也要落到老配置上，否则改了默认
-            // 只有新装的机器生效，老机器还按 5 秒小窗跑。
-            if (UpgradeChangeReminderDefaults(s)) SaveSettings(s);
-            // 「常驻显示透明度」改默认为不透明：老配置里存着 0.55，只改模型默认值对老机器无效。
-            if (UpgradeOverlayOpacityDefaults(s)) SaveSettings(s);
-            // 通知条默认「置顶常驻 + 鼠标穿透 + 悬停变透明」：老配置里 ClickThrough/HoverFade 都是 false。
-            if (UpgradeNotificationOverlayDefaults(s)) SaveSettings(s);
-            // 「作业公示 / 缺交名单」默认字号改为特大：老数据里存着标准档(0)，只改模型默认值对老机器无效。
-            if (UpgradeBoardFontDefaults(s)) SaveSettings(s);
-            // r232：班级工作台标题 / 卡片正文改成「24 黑色加粗 / 20 黑色」，老机器也是同样的问题。
-            if (UpgradeWorkbenchFontDefaults(s)) SaveSettings(s);
-            // 「全局玻璃底色」：出厂默认关闭，只把越界的通透度规范回合法区间。
-            if (UpgradeGlassDefaults(s)) SaveSettings(s);
-            // r74：悬浮窗与普通窗口通透度拆成两个字段，老配置先把老值复制过来，观感不变。
-            if (UpgradeGlassSplit(s)) SaveSettings(s);
-            // 通知条「开机默认显示 + 上课时间自动隐藏」：老配置里 AutoShowNotification /
-            // AutoHideDuringClass 都明明白白存着 false，只改模型默认值对已装机器一个字节都不生效。
-            // ★ 必须排在 UpgradeNotificationOverlayDefaults 之后：那个方法会把上课自动隐藏压回 false。
-            if (UpgradeNotificationShowDefaults(s)) SaveSettings(s);
-            // 通知条字号默认 28 → 24：只改模型默认值对已装机器不生效（settings.json 里存着 28）
-            if (UpgradeNotificationFontSizeDefault(s)) SaveSettings(s);
+            // ★ 下面这一串自愈**只在真的读到了设置**时才允许落盘。
+            //   拿到的是默认值（文件缺失 / 读坏了且没有备份）时写回去，等于把整份配置
+            //   —— 含 FTP 地址、账号、发布源 —— 一次性清成出厂值，而且做得无声无息。
+            if (trusted)
+            {
+                // 旧版本的设置界面允许存 0~1440，而运行期只认 5~720 —— 于是"设 3 实际按 5 跑"，
+                // 设置窗显示的还不是真实生效值。自愈成合法区间并落盘，两处就永远一致了。
+                if (NormalizeUpdateInterval(s)) SaveSettings(s);
+                // 教室机新增「本机锁定班级」：老机器用当时显示的班级初始化一次，Rev 防止以后被下拉覆盖
+                if (UpgradeBoardSyncClassKey(s)) SaveSettings(s);
+                // 「课表变化提醒」的新默认值（全屏大字 / 15 秒 / 语音关）也要落到老配置上，否则改了默认
+                // 只有新装的机器生效，老机器还按 5 秒小窗跑。
+                if (UpgradeChangeReminderDefaults(s)) SaveSettings(s);
+                // 「常驻显示透明度」改默认为不透明：老配置里存着 0.55，只改模型默认值对老机器无效。
+                if (UpgradeOverlayOpacityDefaults(s)) SaveSettings(s);
+                // 通知条默认「置顶常驻 + 鼠标穿透 + 悬停变透明」：老配置里 ClickThrough/HoverFade 都是 false。
+                if (UpgradeNotificationOverlayDefaults(s)) SaveSettings(s);
+                // 「作业公示 / 缺交名单」默认字号改为特大：老数据里存着标准档(0)，只改模型默认值对老机器无效。
+                if (UpgradeBoardFontDefaults(s)) SaveSettings(s);
+                // r232：班级工作台标题 / 卡片正文改成「24 黑色加粗 / 20 黑色」，老机器也是同样的问题。
+                if (UpgradeWorkbenchFontDefaults(s)) SaveSettings(s);
+                // 「全局玻璃底色」：出厂默认关闭，只把越界的通透度规范回合法区间。
+                if (UpgradeGlassDefaults(s)) SaveSettings(s);
+                // r74：悬浮窗与普通窗口通透度拆成两个字段，老配置先把老值复制过来，观感不变。
+                if (UpgradeGlassSplit(s)) SaveSettings(s);
+                // 通知条「开机默认显示 + 上课时间自动隐藏」：老配置里 AutoShowNotification /
+                // AutoHideDuringClass 都明明白白存着 false，只改模型默认值对已装机器一个字节都不生效。
+                // ★ 必须排在 UpgradeNotificationOverlayDefaults 之后：那个方法会把上课自动隐藏压回 false。
+                if (UpgradeNotificationShowDefaults(s)) SaveSettings(s);
+                // 通知条字号默认 28 → 24：只改模型默认值对已装机器不生效（settings.json 里存着 28）
+                if (UpgradeNotificationFontSizeDefault(s)) SaveSettings(s);
+            }
+            else
+            {
+                // 没读到真值：改动只挂内存，等有真值/用户动手再说，绝不拿默认值覆盖盘
+                _deferredSettings = s;
+            }
             _settingsCache = s;
             _settingsCacheStamp = StampOf(path);
             _settingsCacheAt = DateTime.UtcNow;
             _settingsCacheValid = true;
         }
         return s;
+    }
+
+    /// <summary>
+    /// 读 settings.json。<paramref name="trusted"/> = 真拿到了盘上的设置（含从备份救回的）；
+    /// false 表示只能退回出厂默认值 —— 此时调用方**不允许**把它写回盘。
+    /// <para>★ 为什么要专门区分：`ReadJsonOrNull` 对「0 字节 / 半截 JSON」分别会返回 null 和抛异常，
+    /// 两种都会让上层拿到一份 `new AppSettings()`。而旧实现紧接着的自愈迁移会立刻 SaveSettings，
+    /// 于是「一次读坏」就变成「整份配置永久变成出厂值」—— FTP 地址就是这样没的。</para>
+    /// </summary>
+    static AppSettings LoadSettingsOrRecover(string path, out bool trusted)
+    {
+        trusted = false;
+        LastLoadError = null;
+
+        if (File.Exists(path))
+        {
+            try
+            {
+                var got = ReadJsonOrNull<AppSettings>(path);
+                if (got != null) { trusted = true; return got; }
+                LastLoadError = "settings.json 是空文件（多半是另一个实例正在写盘的中途）";
+            }
+            catch (Exception ex)
+            {
+                LastLoadError = "settings.json 读不出来：" + ex.Message;
+            }
+
+            // 坏文件先留证，别让"丢的那一刻"什么痕迹都不剩
+            string keepName = "";
+            try
+            {
+                string keep = path + ".bad-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                if (!File.Exists(keep)) File.Copy(path, keep, true);
+                keepName = Path.GetFileName(keep);
+            }
+            catch { }
+
+            var saved = TryRestoreFromBackup();
+            if (saved != null)
+            {
+                trusted = true;
+                LastLoadError = (LastLoadError ?? "settings.json 损坏") + "；已从备份恢复";
+                RecoveryNote = "设置文件读坏了，已从备份恢复"
+                               + (keepName.Length > 0 ? "（坏文件留证：" + keepName + "）" : "")
+                               + "。请到「设置 → 自动更新」确认数据源地址还在，空的话请重新填一次。";
+                // 立刻把正本修好，下次启动不用再走一遍恢复
+                WriteJsonAtomic(path, saved, ignoreSuppress: _appDirOverride != null);
+                return saved;
+            }
+
+            RecoveryNote = "设置文件读坏了，而且没有可用备份，已按出厂默认值启动。"
+                           + "请到「设置 → 自动更新」重新填写数据源地址，并检查班级 / 显示相关设置。";
+            return new AppSettings();
+        }
+
+        // 文件不存在：真新装是这样，但「被同步盘 / 清理工具删掉」也长这样 —— 有备份就先救
+        var bk = TryRestoreFromBackup();
+        if (bk != null)
+        {
+            trusted = true;
+            LastLoadError = "settings.json 不存在；已从备份恢复";
+            RecoveryNote = "settings.json 不见了，已从备份恢复。"
+                           + "请到「设置 → 自动更新」确认数据源地址仍然正确。";
+            WriteJsonAtomic(path, bk, ignoreSuppress: _appDirOverride != null);
+            return bk;
+        }
+        return new AppSettings();
+    }
+
+    /// <summary>
+    /// 从 <c>backup\yyyyMMdd-HHmmss\settings.json</c> 里取最近一份能解析的。
+    /// 目录名带时间戳，按名字倒序即按时间倒序。
+    /// </summary>
+    static AppSettings? TryRestoreFromBackup()
+    {
+        try
+        {
+            string root = DefaultBackupRoot;
+            if (!Directory.Exists(root)) return null;
+            var dirs = Directory.GetDirectories(root)
+                                .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
+                                .ToList();
+            foreach (var d in dirs)
+            {
+                string f = Path.Combine(d, "settings.json");
+                if (!File.Exists(f)) continue;
+                try
+                {
+                    var got = ReadJsonOrNull<AppSettings>(f);
+                    if (got != null) return got;
+                }
+                catch { /* 这一份也坏了就往前找 */ }
+            }
+        }
+        catch { }
+        return null;
     }
 
     static LightModeProfile? _lightCache;

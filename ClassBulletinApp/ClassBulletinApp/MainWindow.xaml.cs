@@ -8,9 +8,11 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using ScheduleCore.Models;
 using ScheduleCore.Services;
@@ -150,7 +152,7 @@ public partial class MainWindow : Window
         // ★ 四个都要在：浮动按钮 + 确认条底板 + 条上两个按钮。
         //   底板漏了的话，点确认条空白处会穿到桌面，看着像「确认条坏了」。
         _deskPin.Interactive = new FrameworkElement[]
-            { BtnDeskPinAction, DeskPinConfirm, BtnDeskPinConfirmUnlock, BtnDeskPinConfirmCancel, BtnEditLock, _voiceChip };
+            { BtnDeskPinAction, DeskPinConfirm, BtnDeskPinConfirmUnlock, BtnDeskPinConfirmCancel, BtnEditLock, _voiceChip, DeskPinInsetGrip };
 
         // 触摸中继：贴桌面穿透态下，手指点白名单按钮由窗口消息层直接派发 Click。
         // ★ 为什么必须自己来：穿透窗口（WS_EX_TRANSPARENT + NOACTIVATE）上 WPF 的
@@ -187,8 +189,14 @@ public partial class MainWindow : Window
         ApplyDockLayout();
         _deskPin.StateChanged += (_, active) =>
         {
-            if (active) ApplyWindowRegion(0);     // 贴桌面时收掉圆角，别看成一张浮窗
+            // r267：贴桌面不再「砍窄窗口」（那会被 MinWidth 顶回去、右边缘溢出屏幕），
+            //   改成「窗口铺满工作区 + 窗口区域从让位宽度开始切」。
+            // r268（A）：让位按图标真实需要给足，不再被 1180 压成 84 —— 卡片窄一点，图标完整露出来。
+            _deskPinNeedDip = active ? _deskPin.IconReserveDip : 0;
+            _deskPinInsetDip = _deskPinNeedDip;
+            if (active) ApplyShellGeometry();     // 贴桌面时顺带把圆角收掉（原来单独调 ApplyWindowRegion(0)）
             else ApplyShellStyle();               // 退出后按用户原设置画回来
+            ApplyDeskPinGrip(active);
             RefreshDeskPinChrome();               // r250：进出贴桌面都要重算是否折叠外壳
         };
         // r249c：编辑态进出 → 挂起 / 恢复锁定。★ _locked 不动，只是临时放行鼠标和点击。
@@ -211,6 +219,11 @@ public partial class MainWindow : Window
         {
             if (_deskPin?.IsActive == true || _dockOverrideRight != null) ApplyDockLayout();
         };
+
+        // r267：分辨率 / 缩放变了必须重排 —— 原来整个工程没有任何监听，
+        //   程序开着把缩放从 100% 改到 150%，窗口还按 1400×900 DIP 摆着，直接整块跑出屏幕。
+        //   ★ SystemEvents 是静态事件，OnClosing 里必须解绑，否则留一个已关窗的强引用。
+        try { Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged; } catch { }
 
         _deskPin.EditIdleWarning += (_, seconds) =>
         {
@@ -258,6 +271,8 @@ public partial class MainWindow : Window
             }
             // r250：编辑态必须把完整外壳还回来 —— 老师浮起来就是为了切页、改设置、改通知
             RefreshDeskPinChrome();
+            // r267：图标区调整条只在编辑态露出来（展示态留一条线在屏幕上没有意义）
+            ApplyDeskPinGrip(_deskPin.IsActive);
             if (editing) SetEditHint(EditHintDefault);
             // r260：编辑态结束 = 编辑态那一套（状态栏提示 / 「锁定并沉回」胶囊 / 长按环）一次收干净。
             //   此前只在 StopDeskPin 里收，于是「点胶囊沉回」这条路把胶囊一路留在屏上，
@@ -295,6 +310,8 @@ public partial class MainWindow : Window
         AppEvents.QuickOpenBoard += OnQuickOpenBoard;
         AppEvents.QuickToolsStateQuery += OnQuickToolsStateQuery;
         AppEvents.QuickCheckUpdate += OnQuickCheckUpdate;
+        // r270：通知一改（发布 / 同步 / 删除），贴桌面顶栏那条公告要立刻跟着变
+        AppEvents.NotificationChanged += OnNotificationChangedForAnnounce;
 
         // 球上右键「隐藏」时，这里的勾选要跟着取消（球是常驻窗口，两边状态必须一致）
         AppEvents.HandwritingBallChanged += OnHandwritingBallChanged;
@@ -370,22 +387,52 @@ public partial class MainWindow : Window
     /// 调出来的。屏幕改成 125% 缩放后，系统只给程序 1536×830 左右的逻辑画布，900 大于 830，
     /// 而 <c>CenterScreen</c> 会忠实居中，于是顶部工具栏和底部按钮各被切掉一截 —— 而且窗口本身
     /// 没有滚动条，用户既看不到也拖不动，只能改系统缩放。</para>
-    /// <para>预留 24 DIP 余量，避免窗口边框贴住任务栏；大屏上不触发任何改动。</para>
+    /// <para>★ r267：原来写的是 <c>maxH = Math.Max(MinHeight, wa.Height - 24)</c> ——
+    /// <c>MinHeight=700</c> 会反过来赢过 <c>wa.Height-24</c>，于是 1080p@150%（工作区只有 672 DIP）
+    /// 上「收尺寸」这一步等于没做：窗口仍是 700 高，上下各切掉 14 DIP，顶栏和底栏同时看不见。
+    /// 现在先把下限本身降到装得下，再收尺寸 —— 下限让步给屏幕，而不是让屏幕让步给下限。</para>
     /// </summary>
     private void FitToWorkArea()
     {
         try
         {
             var wa = SystemParameters.WorkArea;          // 已是 DIP，跟随当前 DPI
-            double maxH = Math.Max(MinHeight, wa.Height - 24);
-            double maxW = Math.Max(MinWidth, wa.Width - 24);
-            if (Height > maxH) Height = maxH;
-            if (Width > maxW) Width = maxW;
+            if (!double.IsFinite(wa.Width) || wa.Width < 100) return;
+
+            // 下限先自适应：1080p@150% → 1280×672 的工作区，1180×700 根本装不下
+            MinWidth = Math.Min(1180, Math.Max(880, wa.Width - 24));
+            MinHeight = Math.Min(700, Math.Max(520, wa.Height - 24));
+
+            if (Width > wa.Width - 24) Width = Math.Max(MinWidth, wa.Width - 24);
+            if (Height > wa.Height - 24) Height = Math.Max(MinHeight, wa.Height - 24);
         }
         catch
         {
             // 取不到工作区（极老的系统 / 远程会话）就保持 XAML 原尺寸，至少不会崩
         }
+    }
+
+    /// <summary>
+    /// r267：屏幕分辨率 / 缩放变了。重算三样东西：窗口尺寸下限（工作区可能变小）、
+    /// 外壳几何（让位与区域）、贴桌面的矩形与图标区（图标列数会跟着变）。
+    /// <para>★ 事件在别的线程抛，必须切回 UI 线程；再等一帧，让系统先把新的工作区摆好。</para>
+    /// </summary>
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        try
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    FitToWorkArea();
+                    ApplyShellGeometry();
+                    if (_deskPin?.IsActive == true) _deskPin.ReapplyGeometry();
+                }
+                catch { }
+            }), System.Windows.Threading.DispatcherPriority.Background);
+        }
+        catch { }
     }
 
     /// <summary>球被隐藏后，把控制面板里的勾选和托盘菜单的勾选一起同步。</summary>
@@ -790,8 +837,8 @@ public partial class MainWindow : Window
         {
             ShellShadow.Visibility = Visibility.Collapsed;
             ShellShadow.Effect = null;
-            ShellShadow.Margin = new Thickness(0);
-            ShellFrame.Margin = new Thickness(0);
+            // ★ r267：外边距改由 ApplyShellGeometry() 统一写（基础边距 + 贴桌面让位）
+            _shellBaseMarginDip = 0;
             ShellFrame.CornerRadius = new CornerRadius(0);
             ShellFrame.BorderThickness = new Thickness(0);
             ShellFrame.BorderBrush = null;
@@ -831,7 +878,7 @@ public partial class MainWindow : Window
             RefreshNavForeground();
 
             _shellRadiusDip = (int)Math.Round(Math.Clamp(st.ShellCornerRadius, 0, 18));
-            ApplyWindowRegion(_shellRadiusDip);
+            ApplyShellGeometry();
             return;
         }
 
@@ -847,8 +894,8 @@ public partial class MainWindow : Window
         // 留白 = 投影要落的地方；直角档不留，否则窗口边上会多一圈透明缝
         double gutter = radius > 0 ? 18 : 0;
 
-        ShellShadow.Margin = new Thickness(gutter);
-        ShellFrame.Margin = new Thickness(gutter);
+        // ★ r267：外边距改由 ApplyShellGeometry() 统一写（基础边距 + 贴桌面让位）
+        _shellBaseMarginDip = gutter;
         ShellShadow.CornerRadius = new CornerRadius(radius);
         ShellFrame.CornerRadius = new CornerRadius(radius);
 
@@ -891,6 +938,7 @@ public partial class MainWindow : Window
         }
 
         UpdateShellClip();
+        ApplyShellGeometry();
         ApplyGlowSweep(glass && style == WindowShellStyles.Glow && !edge
             ? Math.Clamp(st.ShellGlowStrength, 0, 100) : 0);
         RefreshNavForeground();
@@ -916,7 +964,10 @@ public partial class MainWindow : Window
     private void UpdateShellClip()
     {
         if (ShellFrame == null) return;
-        double r = ShellFrame.CornerRadius.TopLeft;
+        // ★ r267：贴桌面让位时四角会被改成 (0,r,r,0)，只看 TopLeft 会误判成「直角→不裁」，
+        //   右侧圆角里就会顶出白纸的直角。取四角最大值。
+        var c = ShellFrame.CornerRadius;
+        double r = Math.Max(Math.Max(c.TopLeft, c.TopRight), Math.Max(c.BottomLeft, c.BottomRight));
         if (r <= 0.1)
         {
             ShellFrame.Clip = null;
@@ -929,35 +980,121 @@ public partial class MainWindow : Window
     // ---------- r231 不开分层窗口也要圆角：窗口区域裁切 ----------
     private int _shellRadiusDip;
 
+    /// <summary>r267：外壳自己算出来的基础外边距（分层=投影留白 18 / 非分层=0）。</summary>
+    private double _shellBaseMarginDip;
+
+    /// <summary>
+    /// r267：贴桌面时让给左侧桌面图标的宽度（DIP）。0 = 整屏铺满。
+    /// <para>★ 窗口矩形恒等于工作区，这一条只决定「窗口区域从哪儿开始」和「卡片右移多少」，
+    /// 所以再大的预留都不会把窗口顶出屏幕。</para>
+    /// </summary>
+    private double _deskPinInsetDip;
+
+    /// <summary>r268：进贴桌面时量到的「图标真实需要多少」（DIP）。面板用它告出「需 237」。</summary>
+    private double _deskPinNeedDip;
+
+    /// <summary>供诊断读：当前让位宽度（DIP）与外壳基础边距。</summary>
+    internal double DiagDeskPinInset => _deskPinInsetDip;
+    internal double DiagShellBaseMargin => _shellBaseMarginDip;
+
+    /// <summary>诊断用：读回窗口区域的外接矩形（物理像素）。全 0 = 当前没设区域。</summary>
+    internal (int L, int T, int R, int B) DiagRegionBox()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return (0, 0, 0, 0);
+        try
+        {
+            if (GetWindowRgnBox(hwnd, out RECT r) == 0) return (0, 0, 0, 0);
+            return (r.Left, r.Top, r.Right, r.Bottom);
+        }
+        catch { return (0, 0, 0, 0); }
+    }
+
+    /// <summary>诊断用：走一次真实的钳制链路，返回落定的让位宽度（不落盘）。</summary>
+    internal double DiagClampInset(double dip)
+    {
+        PreviewDeskPinInset(dip);
+        return _deskPinInsetDip;
+    }
+
+    /// <summary>
+    /// r267：外壳几何的唯一出口 —— 基础外边距 + 贴桌面让位 + 窗口区域，一次算完。
+    /// <para>★ 为什么必须收敛到一个方法：<see cref="ApplyShellStyle"/> 自己会写
+    /// <c>ShellFrame.Margin</c>（分层 18、非分层 0），贴桌面又要把卡片整体右移。
+    /// 两处各写一次必然互相覆盖 —— 表现就是「换一次窗口风格，图标区又盖回去了」。</para>
+    /// </summary>
+    private void ApplyShellGeometry()
+    {
+        if (ShellFrame == null) return;
+
+        double margin = _shellBaseMarginDip;
+        double inset = double.IsFinite(_deskPinInsetDip) ? Math.Max(0, _deskPinInsetDip) : 0;
+        var box = new Thickness(margin + inset, margin, margin, margin);
+        ShellFrame.Margin = box;
+        if (ShellShadow != null) ShellShadow.Margin = box;
+
+        // 贴桌面时一律直角（别看成一张浮窗，r231 的口径）；让位后左边是窗口裁出来的直边，
+        // 圆角只留给右侧，否则左上角的圆弧会和那条直边错开几个像素。
+        double r = _deskPin?.IsActive == true ? 0 : ShellRadiusOnFrame();
+        ShellFrame.CornerRadius = inset > 0 ? new CornerRadius(0, r, r, 0) : new CornerRadius(r);
+        if (ShellShadow != null) ShellShadow.CornerRadius = new CornerRadius(r);
+
+        UpdateShellClip();
+        ApplyWindowRegion(_deskPin?.IsActive == true ? 0 : _shellRadiusDip);
+    }
+
+    /// <summary>从当前 CornerRadius 反推外壳圆角（四角可能被让位改成不对称，取最大值）。</summary>
+    private double ShellRadiusOnFrame()
+    {
+        if (ShellFrame == null) return 0;
+        var c = ShellFrame.CornerRadius;
+        return Math.Max(Math.Max(c.TopLeft, c.TopRight), Math.Max(c.BottomLeft, c.BottomRight));
+    }
+
     /// <summary>
     /// 用 <c>SetWindowRgn</c> 把窗口裁成圆角。这是「关掉软件渲染还想要圆角」的唯一办法 ——
     /// 区域由合成器裁，窗口本身的硬件渲染不受影响。
     /// <para>★ 代价一：区域裁切没有抗锯齿，圆角边缘是 1px 台阶。小圆角（4~8）反而比大圆角更明显。</para>
     /// <para>★ 代价二：没法在窗口外面画投影（外面已经被裁掉了），只能靠系统给的那层窗口阴影。</para>
     /// <para>★ 圆角值 0 / 最大化 / 全屏 → 传 IntPtr.Zero 取消区域，窗口回到普通矩形。</para>
+    /// <para>★ r267：左边界再按 <see cref="_deskPinInsetDip"/> 往里切一刀。切掉的那一条
+    /// <b>既看不见也点不到</b>（鼠标消息根本不进窗口），桌面图标照常显示、照常双击 ——
+    /// 这就是「窗口铺满工作区也不盖图标」的全部机密。贴桌面让位时即使该直角也不能取消区域，
+    /// 否则那条图标带又归窗口所有，立刻被盖住。</para>
     /// </summary>
     private void ApplyWindowRegion(int radiusDip)
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
-        if (radiusDip <= 0 || _isFull || WindowState == WindowState.Maximized)
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
+        double sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
+        int inset = (int)Math.Round(Math.Max(0, double.IsFinite(_deskPinInsetDip) ? _deskPinInsetDip : 0) * sx);
+
+        bool square = radiusDip <= 0 || _isFull || WindowState == WindowState.Maximized;
+        if (square && inset <= 0)
         {
             SetWindowRgn(hwnd, IntPtr.Zero, true);   // 取消区域 = 恢复矩形
             return;
         }
 
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
-        double sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
-        int w = (int)Math.Round(ActualWidth * sx);
-        int h = (int)Math.Round(ActualHeight * sy);
+        // ★ 优先用显式 Width/Height：诊断 / 截图辅助的窗口没 Show 过，ActualWidth 还是 0，
+        //   拿 0 算区域会直接返回（区域没设，贴桌面那条图标带又被盖回去）。
+        double wd = double.IsFinite(Width) && Width > 0 ? Width : ActualWidth;
+        double hd = double.IsFinite(Height) && Height > 0 ? Height : ActualHeight;
+        int w = (int)Math.Round(wd * sx);
+        int h = (int)Math.Round(hd * sy);
         if (w <= 0 || h <= 0) return;
-        int r = Math.Max(1, (int)Math.Round(radiusDip * sx));
+        int r = square ? 0 : Math.Max(1, (int)Math.Round(radiusDip * sx));
 
         // CreateRoundRectRgn 的 w/h 是「椭圆」的宽高，所以要 2r；
         // 右下角 +1 是把最后一行 / 一列包进去（区域矩形是左闭右开）。
-        IntPtr rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+        // ★ inset > 0 只出现在贴桌面（那里 radius 恒为 0），所以直接给矩形区域；
+        //   将来若允许「贴桌面 + 圆角」同时成立，这里要改成 CombineRgn(RGN_AND) 求交。
+        IntPtr rgn = r > 0
+            ? CreateRoundRectRgn(inset, 0, w + 1, h + 1, r * 2, r * 2)
+            : CreateRectRgn(inset, 0, w + 1, h + 1);
         if (rgn == IntPtr.Zero) return;
         // ★ SetWindowRgn 成功之后区域归系统所有，绝不能再 DeleteObject；只有失败时才自己删，否则泄漏 GDI 句柄。
         if (SetWindowRgn(hwnd, rgn, true) == 0) DeleteObject(rgn);
@@ -966,8 +1103,9 @@ public partial class MainWindow : Window
     private void ShellFrame_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateShellClip();
-        // 非分层时窗口区域要跟着尺寸重算，否则拉伸完圆角还留在原来的位置
-        if (!_layeredShell) ApplyWindowRegion(_shellRadiusDip);
+        // 非分层时窗口区域要跟着尺寸重算，否则拉伸完圆角还留在原来的位置。
+        // ★ r267：改走 ApplyShellGeometry()，否则这里会把贴桌面的让位宽度冲掉（只按圆角重裁）。
+        if (!_layeredShell) ApplyShellGeometry();
     }
 
     // ---------- r231 外壳诊断接口（--ui-check 用，不参与运行时逻辑） ----------
@@ -980,6 +1118,51 @@ public partial class MainWindow : Window
     // r250 折叠外壳诊断钩子
     internal bool DiagChromeCollapsed => _chromeCollapsed;
     internal bool DiagLocked => _locked;
+
+    // r269 贴桌面「只留卡片」与顶栏身份名诊断钩子
+    /// <summary>顶栏左侧那一段此刻写的是什么（普通态 = 班级公布栏，贴桌面 = 身份名）。</summary>
+    internal string DiagHeaderName => TxtAppName?.Text ?? "";
+    /// <summary>
+    /// 贴桌面展示态是否已经切到「顶栏做公告 + 页头一行」：快捷动作行收起、
+    /// 页标题与副标题在同一行、顶栏公告区可见。
+    /// <para>★ r270 改口径：r269 在这里判的是「页标题 / 副标题都 Collapsed」，
+    /// 用户把页头要回来后这条判据就反了 —— 判据必须跟着形态走，否则诊断会一直红。</para>
+    /// </summary>
+    internal bool DiagLeanActive
+        => TxtTodayPageTitle != null && TxtTodayPageTitle.Visibility == Visibility.Visible
+           && TxtTodaySubtitle != null && Grid.GetRow(TxtTodaySubtitle) == 0
+           && WorkbenchRoot?.DiagQuickActionsVisible != true;
+    /// <summary>r270：顶栏公告区此刻是否真的在显示（开关关掉时为 false）。</summary>
+    internal bool DiagAnnounceOn => TitleBarAnnounce != null && TitleBarAnnounce.Visibility == Visibility.Visible;
+    /// <summary>r270：页头是否处于「一行」形态（诊断用，不依赖上面那串组合）。</summary>
+    internal bool DiagHeaderInline
+        => TxtTodaySubtitle != null && Grid.GetRow(TxtTodaySubtitle) == 0 && Grid.GetColumn(TxtTodaySubtitle) == 1;
+    /// <summary>r270：顶栏公告此刻显示的正文（空 = 没在展示态）。</summary>
+    /// <summary>
+    /// 诊断：顶栏公告真实显示的字。r273 起文字写在 Inlines 里（标题加粗 + 正文），
+    /// <c>TextBlock.Text</c> 读不回来，必须按 Run 拼，否则 r270 会假红。
+    /// </summary>
+    internal string DiagAnnounceText
+    {
+        get
+        {
+            if (TxtAnnounce == null) return "";
+            if (TxtAnnounce.Inlines.Count == 0) return TxtAnnounce.Text ?? "";
+            var sb = new System.Text.StringBuilder();
+            foreach (var inline in TxtAnnounce.Inlines)
+            {
+                if (inline is Run r) sb.Append(r.Text);
+                else if (inline is LineBreak) sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+    }
+    /// <summary>r270：顶栏公告区的实际字号（按顶栏高度封顶后）。</summary>
+    internal double DiagAnnounceFontSize => TxtAnnounce?.FontSize ?? 0;
+    /// <summary>r270：诊断直接跑一次「今日页刷新」——它就是每分钟把页头改回去的那个入口。</summary>
+    internal void DiagRefreshToday() { try { RefreshTodayPage(); } catch { } }
+    /// <summary>身份名的原始结果（诊断拿来对照顶栏，避免依赖本机有没有老师名）。</summary>
+    internal string DiagDeskPinIdentity() => DeskPinIdentity();
     /// <summary>r251：诊断覆盖「沉回补锁」开关，避免依赖诊断数据是不是教室机。</summary>
     private bool? _diagRelockOnIdle;
     internal void DiagSetRelockOnIdle(bool? v) => _diagRelockOnIdle = v;
@@ -1456,6 +1639,14 @@ public partial class MainWindow : Window
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
 
+    // r267：贴桌面让位 —— 矩形区域（左边界从让位宽度开始）
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+
+    // r267：诊断读回窗口区域的外接矩形（验「真的切了」而不是只改了变量）
+    [DllImport("user32.dll")]
+    private static extern int GetWindowRgnBox(IntPtr hWnd, out RECT lprc);
+
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
 
@@ -1584,6 +1775,174 @@ public partial class MainWindow : Window
         return true;
     }
 
+    // ---------- r267：贴桌面「图标区」调整条 ----------
+
+    private bool _gripDrag;
+    private double _gripStartX, _gripStartDip;
+    private long _gripRegionTick;
+
+    /// <summary>让位宽度的上限：卡片至少还要留 <see cref="DeskPinService.MinContentDip"/>。</summary>
+    private double MaxDeskPinInset()
+    {
+        double w = double.IsFinite(Width) && Width > 0 ? Width : ActualWidth;
+        return Math.Max(0, w - DeskPinService.MinContentDip - 16);
+    }
+
+    /// <summary>
+    /// r268（B）：让位之后卡片装不下「完整外壳」时返回 true。
+    /// <para>★ 典型场景：1080p@150%（工作区 1280）+ 三列图标（让位 237）→ 卡片只剩 1043，
+    /// 侧栏带文字（104~140）会把内容挤到 900 出头。这时自动切成收窄外壳（侧栏 104→56、
+    /// 顶栏 52→36），等于凭空多出 48~84 DIP，和正常 1180 的手感几乎一样。</para>
+    /// <para>★ 只影响展示态：浮起编辑时仍然还完整外壳，老师要切页、改设置。</para>
+    /// </summary>
+    private bool DeskPinShellIsTight()
+        => _deskPinInsetDip > 0 && SystemParameters.WorkArea.Width - _deskPinInsetDip < 1180;
+
+    /// <summary>
+    /// r267：显示 / 收起「图标区」调整条。只在「贴桌面 + 浮起编辑」时露出来 ——
+    /// 展示态留一条线在屏幕上没有意义，还容易被当成脏东西。
+    /// </summary>
+    private void ApplyDeskPinGrip(bool active)
+    {
+        if (DeskPinInsetGrip == null) return;
+        bool show = active && _deskPin?.IsEditing == true;
+        _gripDrag = false;
+        DeskPinInsetGrip.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+        DeskPinInsetGrip.Margin = new Thickness(Math.Max(0, _deskPinInsetDip), 0, 0, 0);
+        UpdateGripReadout();
+    }
+
+    /// <summary>面板读数：当前让位 + 图标实际需要。不够时把「需」标红，别让老师以为探测坏了。</summary>
+    private void UpdateGripReadout()
+    {
+        if (TxtGripValue != null)
+            TxtGripValue.Text = ((int)Math.Round(Math.Max(0, _deskPinInsetDip))).ToString();
+        if (TxtGripNeed == null) return;
+        TxtGripNeed.Text = "需 " + (int)Math.Round(Math.Max(0, _deskPinNeedDip));
+        bool enough = _deskPinInsetDip + 1 >= Math.Max(1, _deskPinNeedDip);
+        TxtGripNeed.Foreground = (TryFindResource(enough ? "MutedBrush" : "DangerBrush") as Brush)
+                                 ?? System.Windows.Media.Brushes.Gray;
+    }
+
+    private void Grip_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_deskPin?.IsEditing != true) return;
+        _gripDrag = true;
+        _gripStartX = e.GetPosition(this).X;
+        _gripStartDip = Math.Max(0, _deskPinInsetDip);
+        DeskPinInsetGrip?.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void Grip_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_gripDrag) return;
+        PreviewDeskPinInset(_gripStartDip + (e.GetPosition(this).X - _gripStartX));
+    }
+
+    private void Grip_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_gripDrag) return;
+        _gripDrag = false;
+        DeskPinInsetGrip?.ReleaseMouseCapture();
+        CommitDeskPinInset(_deskPinInsetDip);
+    }
+
+    /// <summary>拖动中被别的东西抢走捕获（Alt+Tab、右键菜单）：按当前值落盘，别丢一个半路状态。</summary>
+    private void Grip_LostCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_gripDrag) return;
+        _gripDrag = false;
+        CommitDeskPinInset(_deskPinInsetDip);
+    }
+
+    /// <summary>
+    /// 拖动中的实时预览。★ 只挪「画」不挪「布局」：改 Margin 会整棵外壳重排
+    /// （一屏几十张卡），教室机上拖一下就卡；TranslateTransform 走合成线程，全程跟手。
+    /// 区域（SetWindowRgn）要跟着走，否则拖出来的那一条还归窗口，图标看不见。
+    /// </summary>
+    private void PreviewDeskPinInset(double dip)
+    {
+        if (_deskPin?.IsActive != true) return;
+        double max = Math.Min(DesktopIconProbe.MaxDip, MaxDeskPinInset());
+        dip = Math.Round(Math.Clamp(dip, 0, max), 1);
+
+        double delta = dip - _deskPinInsetDip;
+        _deskPinInsetDip = dip;
+        if (ShellFrame != null)
+            ShellFrame.RenderTransform = Math.Abs(delta) < 0.01
+                ? Transform.Identity : new TranslateTransform(delta, 0);
+
+        if (DeskPinInsetGrip != null) DeskPinInsetGrip.Margin = new Thickness(dip, 0, 0, 0);
+        UpdateGripReadout();
+
+        // 区域重算节流到 ~16ms：一次 SetWindowRgn 是全窗区域更新，按指针事件频率调用会闪。
+        long now = Environment.TickCount64;
+        if (now - _gripRegionTick >= 16)
+        {
+            _gripRegionTick = now;
+            ApplyWindowRegion(_deskPin?.IsActive == true ? 0 : _shellRadiusDip);
+        }
+    }
+
+    /// <summary>松手才真正重排 + 落盘：这时卡片宽度才对齐新的让位。</summary>
+    private void CommitDeskPinInset(double dip)
+    {
+        dip = Math.Round(Math.Clamp(dip, 0, Math.Min(DesktopIconProbe.MaxDip, MaxDeskPinInset())), 1);
+        if (ShellFrame != null) ShellFrame.RenderTransform = Transform.Identity;
+        _deskPinInsetDip = dip;
+        ApplyShellGeometry();          // 这一次真的重排（一次，不抖）
+        if (DeskPinInsetGrip != null) DeskPinInsetGrip.Margin = new Thickness(dip, 0, 0, 0);
+        UpdateGripReadout();
+
+        try
+        {
+            var s = Store.LoadSettings();
+            s.DeskPinIconReserveDip = dip;   // 0 = 自动（下次进贴桌面重新测）
+            Store.SaveSettings(s);
+        }
+        catch { }
+
+        TxtStatus.Text = dip <= 0
+            ? "图标区已改回「自动」：下次进贴桌面重新测量图标真实宽度"
+            : "图标区已设为 " + (int)Math.Round(dip) + " 像素 — 拖动竖线或点 ± 继续调，「自动」恢复测量";
+    }
+
+    /// <summary>触摸屏上拖不精确时的微调：每次 ±8 像素。</summary>
+    private void Grip_Nudge(object sender, RoutedEventArgs e)
+    {
+        if (_deskPin?.IsEditing != true) return;
+        double step = 0;
+        if (sender is FrameworkElement el && el.Tag != null)
+            double.TryParse(el.Tag.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out step);
+        PreviewDeskPinInset(Math.Max(0, _deskPinInsetDip) + step);
+        CommitDeskPinInset(_deskPinInsetDip);
+    }
+
+    /// <summary>恢复自动：设置清 0，再让服务按自动口径重测一次（也顺带重铺矩形）。</summary>
+    private void Grip_Auto(object sender, RoutedEventArgs e)
+    {
+        if (_deskPin?.IsEditing != true) return;
+        try
+        {
+            var s = Store.LoadSettings();
+            s.DeskPinIconReserveDip = 0;
+            Store.SaveSettings(s);
+        }
+        catch { }
+        ShellFrame.RenderTransform = Transform.Identity;
+        // ReapplyGeometry 内部会抛 StateChanged(true)，让位 / 区域 / 读数 / 外壳收窄在那里统一重算。
+        bool ok = _deskPin?.ReapplyGeometry() == true;
+        _deskPinNeedDip = _deskPin?.IconReserveDip ?? 0;
+        UpdateGripReadout();
+        TxtStatus.Text = !ok
+            ? "图标区改为自动测量：重测没跑起来，退出再进一次贴桌面"
+            : _deskPinInsetDip <= 0
+                ? "图标区改为自动测量：这次没测到图标宽度，可以手动拖或点 +"
+                : "图标区改为自动测量（本次 " + (int)Math.Round(_deskPinInsetDip) + " 像素）";
+    }
+
     /// <summary>编辑态提示（r259 起写在状态栏，不再有右上角角标）。</summary>
     private const string EditHintDefault = "编辑中：30 秒无操作自动沉回 · Esc 沉回 · 右下角「锁定并沉回」";
 
@@ -1671,6 +2030,416 @@ public partial class MainWindow : Window
     internal static bool ShouldRelockOnIdle(bool isClassroomMachine, ScheduleCore.Models.AppSettings st)
         => st.DeskPinRelockOnIdleSet ? st.DeskPinRelockOnIdle : isClassroomMachine;
 
+    // ---------- r269：贴桌面「只留卡片」 + 顶栏身份名 ----------
+
+    /// <summary>顶栏左侧那一段：普通态是应用名，贴桌面换成「这屏是谁的」。</summary>
+    private void ApplyDeskPinHeader(bool active)
+    {
+        if (TxtAppName == null) return;
+        string want = active ? DeskPinIdentity() : "班级公布栏";
+        if (!string.Equals(TxtAppName.Text, want, StringComparison.Ordinal)) TxtAppName.Text = want;
+        // 身份名比「班级公布栏」长，窄卡片上让它自己省略，不许把顶栏撑出去
+        TxtAppName.MaxWidth = active ? 320 : double.PositiveInfinity;
+        TxtAppName.TextTrimming = TextTrimming.CharacterEllipsis;
+    }
+
+    /// <summary>
+    /// 这一屏是谁的：教室机 = 本机锁定的班级名（如「八年级(22)班」）；教师机 = 「某某老师」。
+    /// 都取不到就退回应用名，绝不在大屏上留一段空白。
+    /// </summary>
+    private string DeskPinIdentity()
+    {
+        try
+        {
+            var st = Store.LoadSettings();
+            string cls = (st.BoardSyncClassKey ?? "").Trim();
+            if (cls.Length == 0) cls = (st.SelectedClass ?? "").Trim();
+            if (BoardSyncService.IsClassroomMachine && cls.Length > 0) return cls;
+
+            string me = ResolveOwnTeacherName(UserSession.Current, Store.LoadTeacherSchedule(), false) ?? "";
+            if (me.Length == 0) me = (UserSession.Current?.Caption ?? "").Trim();
+            if (me.Length > 0) return me.EndsWith("老师", StringComparison.Ordinal) ? me : me + "老师";
+            if (cls.Length > 0) return cls;
+        }
+        catch { }
+        return "班级公布栏";
+    }
+
+    /// <summary>
+    /// 贴桌面展示态：顶栏整条换成「通知公告」，页头恢复显示并合成一行（标题 + 右侧日期）。
+    /// <para>★ 只认「贴桌面 && 非编辑态」：浮起编辑（Ctrl+Alt+E）必须还原完整外壳，
+    /// 老师就是要在那一态切页、发布、改设置。</para>
+    /// <para>★ r270 改口径（用户要求）：r269 的「页头整块收起、只留卡片」撤销 ——
+    /// 大屏上没有一个页名，卡片区看起来像一堵没有开头的墙。现在顶栏去做公告，
+    /// 页头让出 46 DIP 回来，但合成一行（标题左、日期右），不再是原来的双行大标题。</para>
+    /// </summary>
+    private void ApplyDeskPinLean(bool active)
+    {
+        bool lean = active && _deskPin?.IsEditing == false;
+        _leanHeaderOn = lean;
+        // 顶栏公告是可选件（设置 → 外观 → 贴桌面）：关掉就退回「身份名 | 当前标签」
+        bool announce = lean && Store.LoadSettings().DeskPinTopAnnounce;
+
+        RefreshTitleAnnounce();
+        ApplyLeanHeaderLayout();
+        ApplyHeaderSubtitleText();
+
+        try { WorkbenchRoot?.ShowQuickActions(!lean); } catch { }
+        if (TodayScroller != null)
+            // r270：上 12 / 下 6。上面比下面松一点 —— 标题行自己还有 16 的下边距，
+            //       合起来就是「标题离卡片 22、离顶栏 12」，读起来属于下面的内容。
+            TodayScroller.Margin = lean ? new Thickness(10, 12, 10, 6) : new Thickness(20);
+
+        // 只有顶栏真的在播公告，浮窗通知条才需要让位（否则同一句话一处都没了）
+        ParkNotificationForLean(announce);
+    }
+
+    // ---------- r270：贴桌面展示态的「一行页头」 ----------
+
+    /// <summary>此刻是否处于贴桌面展示态（顶栏做公告、页头合成一行的那一态）。</summary>
+    private bool LeanNow => _deskPin?.IsActive == true && _deskPin.IsEditing == false;
+
+    /// <summary>
+    /// 页头的排布：普通态两行（标题 / 副标题各一行）；展示态一行（标题左、日期右）。
+    /// <para>★ 只改布局与间距，不改字号 —— 页标题字号本来就是用户可设的
+    /// （教师机 5–48、教室机大屏档位），这里再压一档会把他的设置吃掉。</para>
+    /// </summary>
+    private void ApplyLeanHeaderLayout()
+    {
+        if (TodayHeaderGrid == null || TxtTodayPageTitle == null || TxtTodaySubtitle == null) return;
+        if (_leanHeaderOn)
+        {
+            Grid.SetRow(TxtTodayPageTitle, 0);
+            Grid.SetColumn(TxtTodayPageTitle, 0);
+            Grid.SetColumnSpan(TxtTodayPageTitle, 1);
+            TxtTodayPageTitle.VerticalAlignment = System.Windows.VerticalAlignment.Bottom;
+
+            Grid.SetRow(TxtTodaySubtitle, 0);
+            Grid.SetColumn(TxtTodaySubtitle, 1);
+            Grid.SetColumnSpan(TxtTodaySubtitle, 1);
+            // 底对齐 + 2 的微垫：20 号标题与 13 号日期字底齐平，日期会显得往上飘
+            TxtTodaySubtitle.Margin = new Thickness(14, 0, 0, 2);
+            TxtTodaySubtitle.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
+            TxtTodaySubtitle.VerticalAlignment = System.Windows.VerticalAlignment.Bottom;
+            TxtTodaySubtitle.TextWrapping = TextWrapping.NoWrap;
+            TxtTodaySubtitle.TextTrimming = TextTrimming.CharacterEllipsis;
+
+            // 上小下大：16 的下边距让标题"属于下面的内容"
+            TodayHeaderGrid.Margin = new Thickness(0, 0, 0, 16);
+        }
+        else
+        {
+            Grid.SetRow(TxtTodayPageTitle, 0);
+            Grid.SetColumn(TxtTodayPageTitle, 0);
+            Grid.SetColumnSpan(TxtTodayPageTitle, 2);
+            TxtTodayPageTitle.ClearValue(FrameworkElement.VerticalAlignmentProperty);
+
+            Grid.SetRow(TxtTodaySubtitle, 1);
+            Grid.SetColumn(TxtTodaySubtitle, 0);
+            Grid.SetColumnSpan(TxtTodaySubtitle, 2);
+            // ★ 不能 ClearValue：XAML 里那个 "0,4,0,0" 本身就是本地值，清掉会变成 0
+            TxtTodaySubtitle.Margin = new Thickness(0, 4, 0, 0);
+            TxtTodaySubtitle.ClearValue(FrameworkElement.HorizontalAlignmentProperty);
+            TxtTodaySubtitle.ClearValue(FrameworkElement.VerticalAlignmentProperty);
+            TxtTodaySubtitle.ClearValue(TextBlock.TextWrappingProperty);
+            TxtTodaySubtitle.ClearValue(TextBlock.TextTrimmingProperty);
+
+            TodayHeaderGrid.Margin = new Thickness(0, 0, 0, 18);
+        }
+    }
+
+    /// <summary>
+    /// 副标题此刻该显示哪一版。★ 唯一出口：刷新链每分钟都会重算一次副标题，
+    /// 任何「直接写 TxtTodaySubtitle.Text」的写法都会在几秒后把展示态的短版覆盖成长版
+    /// （r269 的「页标题自己回来」就是同一类毛病：刷新链绕过了展示态的口径）。
+    /// </summary>
+    private void ApplyHeaderSubtitleText()
+    {
+        if (TxtTodaySubtitle == null) return;
+        string want = _leanHeaderOn ? _headerSubLean : _headerSubFull;
+        if (!string.Equals(TxtTodaySubtitle.Text, want, StringComparison.Ordinal))
+            TxtTodaySubtitle.Text = want;
+    }
+
+    private string _headerSubFull = "";
+    private string _headerSubLean = "";
+
+    /// <summary>记下两种版本的副标题并按当前状态落一个（刷新链只调这个，不直写 Text）。</summary>
+    private void SetHeaderSubtitle(string full, string leanShort)
+    {
+        _headerSubFull = full ?? "";
+        _headerSubLean = string.IsNullOrWhiteSpace(leanShort) ? _headerSubFull : leanShort;
+        ApplyHeaderSubtitleText();
+    }
+
+    // ---------- r270：顶栏「通知公告」跑马灯 ----------
+
+    private int _announceRetry;
+
+    /// <summary>
+    /// 顶栏公告区的显隐与内容。只在贴桌面展示态出现：那一态顶栏本来只剩一条空白，
+    /// 正好把「最新两条通知」放上去；浮窗通知条同时收起来，避免同一句话在大屏上出现两遍。
+    /// </summary>
+    private void RefreshTitleAnnounce()
+    {
+        if (TitleBarAnnounce == null) return;
+        // 展示态 + 开关打开，两个条件缺一不可（开关在 设置 → 外观 → 贴桌面）
+        bool lean = LeanNow && Store.LoadSettings().DeskPinTopAnnounce;
+        TitleBarAnnounce.Visibility = lean ? Visibility.Visible : Visibility.Collapsed;
+        // 展示态顶栏让给公告：左侧那组「色块 + 应用名 | 标签名」整组收起
+        if (TitleBarTitleGroup != null)
+            TitleBarTitleGroup.Visibility = lean ? Visibility.Collapsed : Visibility.Visible;
+        if (!lean)
+        {
+            _announceIdleTimer?.Stop();
+            if (TxtAnnounce != null) TxtAnnounce.Text = "";
+            return;
+        }
+
+        string text = BuildAnnounceText();
+        if (TxtAnnounce != null)
+        {
+            if (!string.Equals(TxtAnnounce.Text, text, StringComparison.Ordinal))
+                TxtAnnounce.Text = text;
+        }
+        _announceRetry = 4;
+        // ★ 不能当场量宽度：这一态刚由 Collapsed 变 Visible，ActualWidth 还是 0。
+        //   推到 Loaded 优先级再跑一次，等布局真的给了新宽度。
+        Dispatcher.BeginInvoke(new Action(StartAnnounceMarquee), DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// 公告正文。与悬浮通知条同一份数据、同一条口径：置顶优先 → 最新，最多
+    /// <see cref="NotificationWindow.MarqueeMax"/> 条，再多就补一句「另有 N 条」。
+    /// <para>★ 顶栏这一行只做纯文字：标题样式 / 逐条颜色在这条 40 高的带子上没有意义，
+    /// 反而会和顶栏墨色打架。</para>
+    /// </summary>
+    private string BuildAnnounceText()
+    {
+        try
+        {
+            var live = Store.LoadNotifications().Where(x => x.IsLive).ToList();
+            var top = live.OrderByDescending(n => n.Pinned)
+                          .ThenByDescending(n => n.CreatedAt)
+                          .Take(NotificationWindow.MarqueeMax)
+                          .ToList();
+            if (top.Count == 0) return "暂无通知";
+            var parts = new List<string>();
+            foreach (var n in top)
+            {
+                string title = (n.Title ?? "").Trim();
+                string body = (n.Content ?? "").Trim().Replace("\r", " ").Replace("\n", " ");
+                string one = title.Length == 0 ? body : body.Length == 0 ? title : title + "：" + body;
+                if (one.Length > 0) parts.Add(one);
+            }
+            string s = string.Join("　　◆　　", parts);
+            int more = live.Count - top.Count;
+            if (more > 0) s += "　　◆　　另有 " + more + " 条";
+            return s.Length == 0 ? "暂无通知" : s;
+        }
+        catch { return "暂无通知"; }
+    }
+
+    /// <summary>
+    /// 顶栏跑马灯：装得下就左端对齐不动；装不下才滚。
+    /// <para>★ 字号按顶栏实际高度封顶（0.55×）：顶栏收窄态 40 高 → 22 号，
+    /// 再大的字号会把 40 的带子撑破，字上下被切掉。</para>
+    /// </summary>
+    // ==================== r273 顶栏「按轮滚」公告 ====================
+    // 与悬浮通知条同一套口径：一轮按宽度凑约 2 个视口宽的通知，横向滚完再换下一批。
+    // 不做分屏 / 页码 / 定格；速度沿用 MarqueeSpeed × 0.8（顶栏原来就是 96 px/s）。
+
+    private int _announceCursor;
+    private bool _announceDirty;
+    private int _announceGen;
+    private DispatcherTimer? _announceIdleTimer;
+    private double _announceTargetX;
+    private double _announceDuration;
+
+    internal double DiagAnnounceTargetX => _announceTargetX;
+    internal double DiagAnnounceDuration => _announceDuration;
+    internal int DiagAnnounceRoundCount => _announceGen;
+
+    private void StartAnnounceMarquee() => BuildAnnounceRound(keepCursor: false);
+
+    /// <summary>宽度变了：同一批重排，游标不动。</summary>
+    private void RestartAnnounceSameRound() => BuildAnnounceRound(keepCursor: true);
+
+    private void BuildAnnounceRound(bool keepCursor)
+    {
+        if (TxtAnnounce == null || AnnounceHost == null || !LeanNow) return;
+        var st = Store.LoadSettings();
+        if (!st.DeskPinTopAnnounce) return;
+        _announceGen++;
+        int gen = _announceGen;
+        _announceIdleTimer?.Stop();
+        try
+        {
+            // 文字色。空值必须重新挂回动态资源，否则换主题后公告不跟着变。
+            if (string.IsNullOrWhiteSpace(st.DeskPinAnnounceColor))
+                TxtAnnounce.SetResourceReference(TextBlock.ForegroundProperty, "TitleBarInkBrush");
+            else
+                TxtAnnounce.Foreground = ThemeHelper.Brush(st.DeskPinAnnounceColor,
+                    System.Windows.Media.Color.FromRgb(0x1B, 0x28, 0x36));
+
+            double h = TitleBar?.ActualHeight ?? 0;
+            if (h <= 8) h = 40;
+            int want = st.DeskPinAnnounceFontSize;
+            double auto = Math.Clamp(h * 0.55, 12, 22);
+            double fs = want > 0 ? want : auto;
+            TxtAnnounce.FontSize = Math.Clamp(fs, 10, Math.Max(12, h * 0.62));
+
+            double hostW = AnnounceHost.ActualWidth;
+            if (hostW <= 1)
+            {
+                if (_announceRetry-- > 0)
+                    Dispatcher.BeginInvoke(new Action(StartAnnounceMarquee), DispatcherPriority.Loaded);
+                return;
+            }
+            _announceRetry = 4;
+
+            var live = Store.LoadNotifications().Where(x => x.IsLive).ToList();
+            var ordered = live.OrderByDescending(n => n.Pinned)
+                              .ThenByDescending(n => n.CreatedAt)
+                              .ToList();
+            if (_announceDirty || !keepCursor) _announceCursor = 0;
+            _announceDirty = false;
+
+            int pinnedCount = ordered.Count(n => n.Pinned);
+            var candidates = MarqueeRoller.Rotate(ordered, n => n.Pinned, _announceCursor);
+            const string sep = "　◆　";
+            const string suffix = "　◆　另有 000 条 · 下轮继续";
+            double sepW = MeasureAnnounceText(sep);
+            double reserveW = MeasureAnnounceText(suffix);
+            double budget = Math.Max(hostW, hostW * 2.0 - reserveW);
+            var picked = MarqueeRoller.TakeRound(candidates, MeasureAnnounceNotice, budget, sepW);
+
+            int usedRest = Math.Max(0, picked.Count - pinnedCount);
+            int restCount = Math.Max(1, live.Count - pinnedCount);
+            _announceCursor = (_announceCursor + usedRest) % restCount;
+
+            TxtAnnounce.Inlines.Clear();
+            if (picked.Count == 0)
+            {
+                TxtAnnounce.Inlines.Add(new Run("暂无通知"));
+            }
+            else
+            {
+                for (int i = 0; i < picked.Count; i++)
+                {
+                    var n = picked[i];
+                    if (i > 0) TxtAnnounce.Inlines.Add(new Run(sep));
+                    string title = (n.Title ?? "").Trim();
+                    string body = MarqueeRoller.Flatten(n.Content);
+                    if (title.Length > 0) TxtAnnounce.Inlines.Add(new Run(title + "：") { FontWeight = FontWeights.Bold });
+                    TxtAnnounce.Inlines.Add(new Run(body));
+                }
+                int more = live.Count - picked.Count;
+                if (more > 0) TxtAnnounce.Inlines.Add(new Run("　◆　另有 " + more + " 条 · 下轮继续"));
+            }
+
+            TxtAnnounce.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            double textW = TxtAnnounce.DesiredSize.Width;
+            var tt = TxtAnnounce.RenderTransform as TranslateTransform;
+            if (tt == null) { tt = new TranslateTransform(); TxtAnnounce.RenderTransform = tt; }
+            tt.BeginAnimation(TranslateTransform.XProperty, null);
+            tt.X = 0;
+
+            if (textW <= hostW)
+            {
+                _announceTargetX = 0;
+                _announceDuration = 0;
+                StartAnnounceIdleTimer(6, gen);
+                return;
+            }
+
+            double speed = Math.Max(40, st.NotificationLayout?.MarqueeSpeed ?? 120) * 0.8;
+            double dur = Math.Max(8, (textW + hostW) / speed);
+            var anim = new DoubleAnimation(hostW, -textW - 32, TimeSpan.FromSeconds(dur));
+            anim.Completed += (_, _) =>
+            {
+                if (gen == _announceGen && LeanNow) BuildAnnounceRound(keepCursor: true);
+            };
+            tt.BeginAnimation(TranslateTransform.XProperty, anim);
+            _announceTargetX = -textW - 32;
+            _announceDuration = dur;
+        }
+        catch { }
+    }
+
+    private void StartAnnounceIdleTimer(double seconds, int gen)
+    {
+        _announceIdleTimer?.Stop();
+        _announceIdleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        _announceIdleTimer.Tick += (_, _) =>
+        {
+            if (gen != _announceGen || !LeanNow) return;
+            _announceIdleTimer?.Stop();
+            BuildAnnounceRound(keepCursor: true);
+        };
+        _announceIdleTimer.Start();
+    }
+
+    private double MeasureAnnounceText(string s)
+    {
+        var probe = new TextBlock
+        {
+            Text = s,
+            FontFamily = TxtAnnounce.FontFamily,
+            FontSize = TxtAnnounce.FontSize,
+            FontWeight = TxtAnnounce.FontWeight,
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        probe.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        return probe.DesiredSize.Width;
+    }
+
+    private double MeasureAnnounceNotice(Notification n)
+    {
+        string title = (n.Title ?? "").Trim();
+        string body = MarqueeRoller.Flatten(n.Content);
+        return MeasureAnnounceText(title.Length == 0 ? body
+            : body.Length == 0 ? title : title + "：" + body);
+    }
+
+    private void AnnounceHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!LeanNow) return;
+        RestartAnnounceSameRound();
+    }
+
+    /// <summary>通知台账变了：不打断正在滚的一轮，下一轮重建队列。</summary>
+    private void OnNotificationChangedForAnnounce()
+    {
+        _announceDirty = true;
+    }
+
+    /// <summary>
+    /// 展示态把浮窗通知条收起来（顶栏已经在播同一句话），退出时按原样放回。
+    /// <para>★ 只 Hide / Show 窗口，绝不动 <c>AutoShowNotification</c> 那套设置 ——
+    /// 用户的开关是用户的选择，这里只是「这一态暂时不需要它」。</para>
+    /// </summary>
+    private void ParkNotificationForLean(bool lean)
+    {
+        if (_notifWin == null) { _notifParkedForLean = false; return; }
+        if (lean)
+        {
+            if (_notOn && _notifWin.IsVisible)
+            {
+                _notifWin.Hide();
+                _notifParkedForLean = true;
+            }
+        }
+        else if (_notifParkedForLean)
+        {
+            _notifParkedForLean = false;
+            if (_notOn && _notifWin != null) { try { _notifWin.Show(); } catch { } }
+        }
+    }
+
+    private bool _notifParkedForLean;
+    private bool _leanHeaderOn;
+
     /// <summary>
     /// r250：按当前状态重算「收窄外壳」。三处调用：进出贴桌面、进出编辑态、设置窗保存。
     /// <para>收窄态 = 贴桌面 且 不在编辑态 且 设置允许。编辑态一定恢复完整外壳，
@@ -1680,11 +2449,16 @@ public partial class MainWindow : Window
     {
         try
         {
+            // r269：顶栏身份名 + 「只留卡片」跟收窄态同一批重算，三处入口自然全覆盖。
+            ApplyDeskPinHeader(_deskPin?.IsActive == true);
+            ApplyDeskPinLean(_deskPin?.IsActive == true);
+
             if (TitleBar == null || NavRail == null || SubNavStrip == null || StatusBarHost == null) return;
 
             bool want = _deskPin?.IsActive == true
                         && _deskPin.IsEditing == false
-                        && ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, Store.LoadSettings());
+                        && (ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, Store.LoadSettings())
+                            || DeskPinShellIsTight());   // r268（B）：空间不够时也自动收窄
 
             if (want != _chromeCollapsed)
             {
@@ -1718,15 +2492,16 @@ public partial class MainWindow : Window
             _chromePreStatusFont = TxtStatus.FontSize;
             _chromePreStatusWrap = TxtStatus.TextWrapping;
 
-            // 顶栏：收窄 + 只剩标题。
+            // 顶栏：收窄 + 只剩一条（r270：36 → 40，这条带子现在要装「公告」跑马灯，
+            // 40 高才能让封顶后的字号到 22 号，150% 大屏上看得清；多出的 4 DIP 从页头让）。
             // ★ r256：两组整组收起才是「干净的一条顶」—— 只逐项藏几个控件的话，窗控按钮和
             //   教师 / 班级下拉还会留在顶栏右端，透明通知条一压上去就会露出来。
-            TitleBar.MinHeight = 36;
+            TitleBar.MinHeight = 40;
             HideForCompact(TitleBarCaptionButtons);
             HideForCompact(TitleBarContextPanel);
-            BtnMinimize.Height = 36;
-            BtnMaximize.Height = 36;
-            BtnClose.Height = 36;
+            BtnMinimize.Height = 40;
+            BtnMaximize.Height = 40;
+            BtnClose.Height = 40;
             HideForCompact(BtnMySchedule);
             HideForCompact(BtnShowClassCombo);
             HideForCompact(TxtCurrentMode);
@@ -2641,6 +3416,22 @@ public partial class MainWindow : Window
         catch { }
         // 升级后一次性说明：窗口已显示，Owner 已就位
         ShowUpgradeNoticeOnce();
+
+        // ★ r271：设置文件读坏过（已从备份恢复 / 退回默认值）必须让老师看见一句话。
+        //   不提示的话，他只会发现"FTP 地址又没了"，而现场其实已经留证、也能救回来。
+        //   走 ApplicationIdle：启动期还有别的例行提示在写 TxtStatus，抢在它们后面才不会一闪而过。
+        try
+        {
+            var recovery = Store.TakeRecoveryNote();
+            if (!string.IsNullOrEmpty(recovery))
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try { TxtStatus.Text = recovery; } catch { }
+                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+        }
+        catch { }
         // r249：教室机第一次开机问一次「要不要贴桌面」；诊断 / 截图模式跳过（模态框会挂死自动化）。
         AskDeskPinOnClassroomOnce();
         // 软件自身更新已改为纯手动：只有「关于 → 检查更新」才联网，不再启动后自动弹窗。
@@ -2903,6 +3694,9 @@ public partial class MainWindow : Window
         _notOn = true;
         SetNotificationVisible(true);
         UpdateToggleLabels();
+        // r270：展示态里顶栏正在播公告 —— 这时候又把浮条打开，同一句话会在大屏上出现两遍。
+        // 先按展示态让位，退出展示态时 ParkNotificationForLean(false) 会照原样放回来。
+        ParkNotificationForLean(LeanNow && Store.LoadSettings().DeskPinTopAnnounce);
     }
 
     private void HideNotificationWin()
@@ -4682,6 +5476,10 @@ public partial class MainWindow : Window
             LpRbDeskPinUnlockConfirm.IsChecked = !hold;
             LpChkDeskPinRestore.IsChecked = s.DeskPinRestoreOnShowDesktop;
             LpChkDeskPinCollapse.IsChecked = ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, s);
+            LpChkDeskPinAnnounce.IsChecked = s.DeskPinTopAnnounce;
+            SelectComboByTag(LpCbDeskPinAnnounceSize, s.DeskPinAnnounceFontSize.ToString());
+            _lpAnnounceColor = s.DeskPinAnnounceColor ?? "";
+            UpdateLpAnnounceColorSwatch();
             LpRbDeskAboveIcons.IsChecked = !string.Equals(s.DeskPinLayer, "belowIcons", StringComparison.OrdinalIgnoreCase);
         }
         finally { _lpLoading = false; }
@@ -4736,6 +5534,12 @@ public partial class MainWindow : Window
         s.DeskPinRestoreOnShowDesktop = LpChkDeskPinRestore.IsChecked == true;
         s.DeskPinCollapseChrome = LpChkDeskPinCollapse.IsChecked == true;
         s.DeskPinCollapseChromeSet = true;
+        s.DeskPinTopAnnounce = LpChkDeskPinAnnounce.IsChecked == true;
+        s.DeskPinAnnounceColor = _lpAnnounceColor ?? "";
+        s.DeskPinAnnounceFontSize = 0;
+        if (LpCbDeskPinAnnounceSize?.SelectedItem is System.Windows.Controls.ComboBoxItem ai
+            && int.TryParse(ai.Tag as string, out int afs))
+            s.DeskPinAnnounceFontSize = Math.Clamp(afs, 0, 32);
         // 本版只有 aboveIcons；belowIcons 的 RadioButton 是禁用的，不能被存档里的脏值带过去
         s.DeskPinLayer = "aboveIcons";
     }
@@ -4808,6 +5612,65 @@ public partial class MainWindow : Window
     {
         if (_lpLoading) return;
         LpSaveNow(deskPin: true);
+    }
+
+    /// <summary>r270：顶栏公告字号。属于贴桌面那几项（要立刻反映到正在展示的顶栏上）。</summary>
+    private void LpCbDeskPinAnnounce_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_lpLoading) return;
+        if (LpChkDeskPinAnnounce == null) return;   // 建控件期会提前触发一次
+        LpSaveNow(deskPin: true);
+    }
+
+    /// <summary>按 Tag 选中下拉项（找不到就退回第一项 = 自动）。</summary>
+    private static void SelectComboByTag(System.Windows.Controls.ComboBox? cb, string tag)
+    {
+        if (cb == null) return;
+        foreach (var o in cb.Items)
+            if (o is System.Windows.Controls.ComboBoxItem it
+                && string.Equals(it.Tag as string, tag, StringComparison.Ordinal))
+            {
+                cb.SelectedItem = it;
+                return;
+            }
+        if (cb.Items.Count > 0) cb.SelectedIndex = 0;
+    }
+
+    /// <summary>r270：顶栏公告文字色（空 = 跟顶栏墨色）。</summary>
+    private string _lpAnnounceColor = "";
+
+    private void LpBtnDeskPinAnnounceColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (EditorStyleOptions.TryPickColor(_lpAnnounceColor, out string hex))
+        {
+            _lpAnnounceColor = hex;
+            UpdateLpAnnounceColorSwatch();
+            LpSaveNow(deskPin: true);   // 保存即生效：贴桌面展示态当场换色
+        }
+    }
+
+    private void LpBtnDeskPinAnnounceColorDef_Click(object sender, RoutedEventArgs e)
+    {
+        _lpAnnounceColor = "";
+        UpdateLpAnnounceColorSwatch();
+        LpSaveNow(deskPin: true);
+    }
+
+    /// <summary>
+    /// 色块预览。空值必须用 SetResourceReference 重新挂回动态资源 ——
+    /// 直接写本地色会把「跟主题走」这条链切掉，换主题后预览还是旧色。
+    /// </summary>
+    private void UpdateLpAnnounceColorSwatch()
+    {
+        if (LpAnnounceColorSwatch == null) return;
+        if (string.IsNullOrWhiteSpace(_lpAnnounceColor))
+            LpAnnounceColorSwatch.SetResourceReference(Border.BackgroundProperty, "TitleBarInkBrush");
+        else
+            LpAnnounceColorSwatch.Background = ThemeHelper.Brush(_lpAnnounceColor, System.Windows.Media.Color.FromRgb(0x1B, 0x28, 0x36));
+        if (LpTxtAnnounceColorHint != null)
+            LpTxtAnnounceColorHint.Text = string.IsNullOrWhiteSpace(_lpAnnounceColor)
+                ? "默认 = 跟顶栏墨色"
+                : (_lpAnnounceColor ?? "").ToUpperInvariant();
     }
 
     /// <summary>350ms 防抖落盘：连续拖滑杆只写一次文件。</summary>
@@ -6291,6 +7154,8 @@ public partial class MainWindow : Window
 
                 // r230：页内大标题回来了（顶栏只写「班级公布栏 | 工作台」），
                 // 两台机器各有自己的字号设置：教师机精确 5–48 号，教室机走大屏档位。
+                // ★ r270：可见性改由展示态统一裁（这一行原来是硬写 Visible，于是贴桌面
+                //   最多一分钟就把标题塞回「按没有标题调好」的缝里 —— 就是那个「标题自己回来」）。
                 TxtTodayPageTitle.Visibility = Visibility.Visible;
                 ApplyPageTitleStyle(classroomWorkbench, classroomAdmin);
             }
@@ -6319,11 +7184,14 @@ public partial class MainWindow : Window
             string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
             string week = board.Plan?.SourceWeekLabel ?? WeekHelper.WeekLabel(today, st.SemesterStartMonday);
             string parity = board.Plan?.Parity == 1 ? "单周" : board.Plan?.Parity == 2 ? "双周" : "";
-            TxtTodaySubtitle.Text = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}"
-                + (string.IsNullOrWhiteSpace(who) ? "" : teacherMode ? " · 我的课表 · " + who : " · " + who)
-                + (string.IsNullOrWhiteSpace(week) ? "" : " · " + week)
+            string subDate = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}";
+            string subWho = string.IsNullOrWhiteSpace(who) ? "" : teacherMode ? " · 我的课表 · " + who : " · " + who;
+            string subRest = (string.IsNullOrWhiteSpace(week) ? "" : " · " + week)
                 + (string.IsNullOrWhiteSpace(parity) ? "" : " · " + parity)
                 + (board.IsMakeup ? " · " + board.DayTag : board.IsOff ? " · 今日放假" : "");
+            // ★ r270：展示态一行页头放「日期 + 周次」就够 —— 「谁的工作台」标题里已经写了，
+            //   再来一遍只是把一行撑长后被省略号吃掉。
+            SetHeaderSubtitle(subDate + subWho + subRest, subDate + subRest);
 
             RefreshTodayTodoCard();
             RefreshTodayLessonCard(board, who, schedule == null, teacherMode);
@@ -6335,7 +7203,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            TxtTodaySubtitle.Text = "今日概览暂时不可用：" + ex.Message;
+            SetHeaderSubtitle("今日概览暂时不可用：" + ex.Message, "今日概览暂时不可用");
         }
     }
 
@@ -6516,10 +7384,11 @@ public partial class MainWindow : Window
 
         string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
         string week = board.Plan?.SourceWeekLabel ?? WeekHelper.WeekLabel(today, st.SemesterStartMonday);
-        string subtitle = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}"
-            + (string.IsNullOrWhiteSpace(who) ? "" : teacherMode ? " · 我的课表 · " + who : " · " + who)
-            + (string.IsNullOrWhiteSpace(week) ? "" : " · " + week)
+        string subDate = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}";
+        string subWho = string.IsNullOrWhiteSpace(who) ? "" : teacherMode ? " · 我的课表 · " + who : " · " + who;
+        string subRest = (string.IsNullOrWhiteSpace(week) ? "" : " · " + week)
             + (board.IsMakeup ? " · " + board.DayTag : board.IsOff ? " · 今日放假" : "");
+        string subtitle = subDate + subWho + subRest;
 
         var timeline = new List<AgendaEntry>();
         int changedCount = 0;
@@ -6732,7 +7601,8 @@ public partial class MainWindow : Window
         WorkbenchRoot.Render(model);
         // 顶栏副标题保持与四卡一致，切回原视图时不会出现旧文案
         TxtTodaySubtitle.ClearValue(TextBlock.FontSizeProperty);
-        TxtTodaySubtitle.Text = subtitle;
+        // ★ r270：走统一出口 —— 展示态用短版（日期 + 周次），普通态用长版
+        SetHeaderSubtitle(subtitle, subDate + subRest);
 
         // ⑧ 后台补读各班现场（缓存过期 / 第一次打开才真的读盘）
         KickClassBoardProbe(boardClasses, periods, sentByClass, ownSubjects);
@@ -6922,8 +7792,9 @@ public partial class MainWindow : Window
         catch { model.Countdown = null; }
 
         string[] weeks = { "日", "一", "二", "三", "四", "五", "六" };
-        TxtTodaySubtitle.Text = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}"
-            + " · " + cls + " · 本班现场";
+        string subDate = $"{today:yyyy 年 M 月 d 日} 星期{weeks[(int)today.DayOfWeek]}";
+        // ★ r270：展示态页头一行 —— 「八年级(22)班」标题里已经写了，只留日期与「本班现场」
+        SetHeaderSubtitle(subDate + " · " + cls + " · 本班现场", subDate + " · 本班现场");
         // 大屏上标题下面那行日期/班级也不要太小，和卡片正文保持同一档视觉
         double subSize = Math.Clamp(
             (st.ClassroomCardTextStyle ?? new WorkbenchTextStyle { SizeLevel = 2, Size = 20 }).ResolveSize(20) * 0.9, 14, 24);
@@ -8496,6 +9367,7 @@ public partial class MainWindow : Window
             return;
         }
         _tray?.Dispose();
+        try { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
         _schWin?.Close();
         _notifWin?.Close();
         _hwWin?.Close();

@@ -286,18 +286,27 @@
                 <Border x:Name="TitleBar" Grid.Row="0" MinHeight="52" Background="{DynamicResource GlassTopBarBrush}"
                         BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-                    <DockPanel LastChildFill="False">
+                    <!-- r270：DockPanel → Grid。原来 LastChildFill=False，加进来的「公告跑马灯」需要
+                         吃掉中间剩余宽度；DockPanel 里 Dock=Left 的子项一律按内容宽，撑不满。
+                         四列 = 左标题组 / 公告（*）/ 窗控按钮 / 上下文控件，右边的相对位置与原来完全一致。 -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
                         <!-- 左：色块 + 当前一级模块名（由 ApplyNavGroup 写） -->
                         <!-- 标题 = 应用名 | 当前一级标签。
                              r232：两段<b>同字号同字重</b>，只靠颜色深浅分层（应用名 BodyBrush 淡一档、
                              标签名 InkBrush）—— 原来应用名 15 号灰、标签 18 号墨黑加粗，
                              看起来像「别人的条子 + 我们的标题」拼在一起，很突兀。
                              分隔符同步压淡、压短，只当标点用，不抢视线。 -->
-                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
+                        <StackPanel x:Name="TitleBarTitleGroup" Grid.Column="0" Orientation="Horizontal"
                                     VerticalAlignment="Center" Margin="18,0,0,0">
                             <Rectangle Width="11" Height="11" RadiusX="3" RadiusY="3"
                                        Fill="{DynamicResource TitleBarAccentBrush}" Margin="0,0,10,0"/>
-                            <TextBlock Text="班级公布栏" Foreground="{DynamicResource TitleBarBodyBrush}"
+                            <TextBlock x:Name="TxtAppName" Text="班级公布栏" Foreground="{DynamicResource TitleBarBodyBrush}"
                                        FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <Border Width="1" Height="13" Background="{DynamicResource HintBrush}"
                                     Margin="10,0" VerticalAlignment="Center" Opacity="0.55"/>
@@ -307,9 +316,33 @@
                                        TextTrimming="CharacterEllipsis" MaxWidth="220"/>
                         </StackPanel>
 
+                        <!-- 中：r270「通知公告」跑马灯。只在贴桌面展示态出现（见 RefreshTitleAnnounce），
+                             正常情况下整块 Collapsed，不影响现在的顶栏外观。
+                             ★ 数据与悬浮通知条同一份（置顶优先 + 最新两条 + 「另有 N 条」），
+                               不再另做一套口径，否则两处会对不上。
+                             ★ ClipToBounds 必须有：跑马灯靠 TranslateTransform 平移，
+                               不裁的话整句字会从顶栏两端漏出去，压在色块和按钮上。 -->
+                        <Grid x:Name="TitleBarAnnounce" Grid.Column="1" Visibility="Collapsed"
+                              Margin="18,0,18,0" ClipToBounds="True">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LblAnnounce" Grid.Column="0" Text="公告"
+                                       FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"
+                                       Foreground="{DynamicResource TitleBarMutedBrush}"/>
+                            <Grid x:Name="AnnounceHost" Grid.Column="1" ClipToBounds="True"
+                                  SizeChanged="AnnounceHost_SizeChanged">
+                                <TextBlock x:Name="TxtAnnounce" VerticalAlignment="Center"
+                                           TextWrapping="NoWrap" FontSize="20"
+                                           Foreground="{DynamicResource TitleBarInkBrush}"
+                                           TextTrimming="None"/>
+                            </Grid>
+                        </Grid>
+
                         <!-- 右①：窗口按钮（先声明 → 停在最右沿）
                              r256：贴桌面收窄时整组收起（见 ApplyCompactChrome），顶栏只剩标题一条。 -->
-                        <StackPanel x:Name="TitleBarCaptionButtons" DockPanel.Dock="Right" Orientation="Horizontal">
+                        <StackPanel x:Name="TitleBarCaptionButtons" Grid.Column="2" Orientation="Horizontal">
                             <Button x:Name="BtnMinimize" Style="{StaticResource CaptionButton}"
                                     Click="BtnMinimize_Click" ToolTip="最小化">
                                 <Path Data="M0,0 L10,0" StrokeThickness="1"
@@ -337,7 +370,7 @@
                         <!-- 右②：上下文控件（原顶栏那一排，一字未改，只是搬进来）。
                              宽度按 1000 最小宽度重算过：教师 190→170、班级 150→132、开学日期 132→118。 -->
                         <!-- r256：整组在贴桌面收窄态收起，通知条透明时顶栏后面不露控件。 -->
-                        <WrapPanel x:Name="TitleBarContextPanel" DockPanel.Dock="Right" Orientation="Horizontal"
+                        <WrapPanel x:Name="TitleBarContextPanel" Grid.Column="3" Orientation="Horizontal"
                                    VerticalAlignment="Center" Margin="0,0,4,0">
                             <TextBlock x:Name="LblTeacher" Text="教师：" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
                             <ComboBox x:Name="CbTeacher" Width="170" FontSize="14" Margin="0,0,8,0"
@@ -372,7 +405,7 @@
                                       Checked="ChkAutoStartTitle_Changed" Unchecked="ChkAutoStartTitle_Changed"
                                       ToolTip="把本程序写入当前用户开机启动项"/>
                         </WrapPanel>
-                    </DockPanel>
+                    </Grid>
                 </Border>
 
                 <!-- r231：顶栏上沿那道高光（两头透明的白线）+ 动态光效扫过的柔光。
@@ -1750,10 +1783,28 @@
 
                 <!-- 今日首页：追加在末尾 = index 9，原有 0~8 索引一个都不动 -->
                 <TabItem Header="工作台" x:Name="TabToday">
-                    <ScrollViewer Margin="20" PanningMode="VerticalOnly">
+                    <!-- r269：贴桌面展示态把外边距收到 8（见 ApplyDeskPinLean），给卡片腾高度 -->
+                    <ScrollViewer x:Name="TodayScroller" Margin="20" PanningMode="VerticalOnly">
                         <StackPanel>
-                            <TextBlock x:Name="TxtTodayPageTitle" Text="工作台" Style="{StaticResource TextPageTitle}"/>
-                            <TextBlock x:Name="TxtTodaySubtitle" Text="" Style="{StaticResource TextHint}" Margin="0,4,0,18"/>
+                            <!-- r270：页头 = 「标题 + 右侧日期」两列一格。
+                                 普通态仍是两行（标题在上、副标题在下，间距与原来一致：上 4 / 下 18）；
+                                 贴桌面展示态由 ApplyDeskPinLean 把副标题挪到同一行的右列，
+                                 外边距改成「上 12 / 下 16」—— 上下不对称，标题读起来属于下面的内容，
+                                 而不是顶栏拖出来的一条尾巴。 -->
+                            <Grid x:Name="TodayHeaderGrid" Margin="0,0,0,18">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock x:Name="TxtTodayPageTitle" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
+                                           Text="工作台" Style="{StaticResource TextPageTitle}"/>
+                                <TextBlock x:Name="TxtTodaySubtitle" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                           Text="" Style="{StaticResource TextHint}" Margin="0,4,0,0"/>
+                            </Grid>
 
                             <!-- 工作台：教师机看自己的课与班，教室机看本班现场（由 RefreshTodayPage 切模式） -->
                             <local:WorkbenchView x:Name="WorkbenchRoot" Visibility="Collapsed"
@@ -2391,7 +2442,43 @@
                                               Margin="22,0,0,10" Click="LpToggle_Changed"/>
                                     <CheckBox x:Name="LpChkDeskPinCollapse" Content="贴桌面时收起侧栏、顶栏与底栏（展示面积更大）" FontSize="14"
                                               Margin="22,0,0,4" Click="LpToggle_Changed"/>
-                                    <TextBlock Text="只留顶部一条 36px：班名 · 提示 · 编辑 / 退出。浮起编辑时自动恢复完整外壳；锁定时右下角按钮变成「开锁」图标，仍可点，但要长按或确认才能解锁。出厂默认：教室机开、其他机关。"
+                                    <CheckBox x:Name="LpChkDeskPinAnnounce" Content="展示态顶栏做「通知公告」跑马灯（最新两条，关掉则保留班名）" FontSize="14"
+                                              Margin="22,0,0,4" Click="LpToggle_Changed"
+                                              ToolTip="开：顶栏整条让给公告（班名 · 标签那一段收起），最新两条通知滚动显示，另有几条补一句，浮窗通知条同时暂避、退出即回。&#x0a;关：顶栏保持「身份名 | 当前标签」，公告只在浮窗通知条上出现。"/>
+                                    <StackPanel Orientation="Horizontal" Margin="44,0,0,8">
+                                        <TextBlock Text="公告字号：" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <ComboBox x:Name="LpCbDeskPinAnnounceSize" Width="132" FontSize="12"
+                                                  SelectionChanged="LpCbDeskPinAnnounce_Changed"
+                                                  ToolTip="顶栏那条带子只有 40 高，自动挡按高度的 0.55 倍算（约 22 号）；手设优先，但超过 0.62 倍会被压回，否则字上下会被切掉。">
+                                            <ComboBoxItem Tag="0" Content="自动（跟随顶栏）"/>
+                                            <ComboBoxItem Tag="14" Content="14 号"/>
+                                            <ComboBoxItem Tag="16" Content="16 号"/>
+                                            <ComboBoxItem Tag="18" Content="18 号"/>
+                                            <ComboBoxItem Tag="20" Content="20 号"/>
+                                            <ComboBoxItem Tag="22" Content="22 号"/>
+                                            <ComboBoxItem Tag="24" Content="24 号"/>
+                                        </ComboBox>
+                                        <TextBlock Text="关掉跑马灯时此项不起作用" FontSize="12" Foreground="{DynamicResource HintBrush}"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="44,0,0,6">
+                                        <TextBlock Text="公告颜色：" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <Border x:Name="LpAnnounceColorSwatch" Width="22" Height="22" CornerRadius="5"
+                                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                                Background="{DynamicResource TitleBarInkBrush}"/>
+                                        <Button x:Name="LpBtnDeskPinAnnounceColor" Content="调色…" Padding="10,3" FontSize="12"
+                                                Margin="8,0,0,0" Style="{StaticResource AppGhostButton}" Click="LpBtnDeskPinAnnounceColor_Click"
+                                                ToolTip="给顶栏那条公告单独指定文字颜色"/>
+                                        <Button x:Name="LpBtnDeskPinAnnounceColorDef" Content="默认" Padding="10,3" FontSize="12"
+                                                Margin="6,0,0,0" Style="{StaticResource AppGhostButton}" Click="LpBtnDeskPinAnnounceColorDef_Click"
+                                                ToolTip="恢复成跟顶栏墨色（换主题时自动跟着走）"/>
+                                        <TextBlock x:Name="LpTxtAnnounceColorHint" Text="默认 = 跟顶栏墨色" FontSize="12"
+                                                   Foreground="{DynamicResource HintBrush}"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                    <TextBlock Text="只留顶部一条 40px：公告（或班名 · 提示 · 编辑 / 退出）。浮起编辑时自动恢复完整外壳；锁定时右下角按钮变成「开锁」图标，仍可点，但要长按或确认才能解锁。出厂默认：教室机开、其他机关。"
                                                FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="44,0,0,14"/>
 
                                     <Border Background="{DynamicResource PrimarySoftBrush}" BorderBrush="{DynamicResource PrimarySoftBorderBrush}"
@@ -2523,5 +2610,56 @@
                 ToolTip="立刻上锁并沉回桌面底层（等价 Ctrl+L 后再 Esc）· 按住可拖到别处"/>
         </Grid>
     </Border>
+
+        <!-- ═══ r267：贴桌面「图标区」调整条 ═══
+             只在「贴桌面 + 浮起编辑」时出现：一条竖线标出「让给桌面图标」的宽度，拖它即可改。
+             ★ 为什么需要手动这一层：自动探测依赖 Explorer 的 SysListView32，小图标视图 /
+               桌面整理软件 / 杀软拦住跨进程读内存 / 开机自启抢在图标铺齐之前 —— 任何一条踩中，
+               探测会静默退回 112 DIP（一列多一点），三列图标就被盖住一半，而老师无从判断。
+             ★ 放在 ShellRoot 里而不是 ShellFrame 里：它要固定在窗口左边缘，不能被卡片外边距带走。
+             ★ Grid 自身 Background 留空（null）不参与命中测试，只有下面那条 14px 透明条吃鼠标，
+               所以编辑态点导航栏左侧不会被它拦住。 -->
+        <Grid x:Name="DeskPinInsetGrip" Visibility="Collapsed" Width="96"
+              HorizontalAlignment="Left" VerticalAlignment="Stretch"
+              MouseMove="Grip_MouseMove" MouseLeftButtonUp="Grip_MouseUp"
+              LostMouseCapture="Grip_LostCapture">
+            <!-- 命中区：14px 透明条（手指和鼠标都好抓） -->
+            <Border Width="14" HorizontalAlignment="Left" Background="Transparent" Cursor="SizeWE"
+                    MouseLeftButtonDown="Grip_MouseDown"/>
+            <!-- 视觉：一条 3px 竖线 = 图标的右边界 -->
+            <Border Width="3" HorizontalAlignment="Left" IsHitTestVisible="False"
+                    Background="{DynamicResource PrimaryBrush}" Opacity="0.9"/>
+            <!-- 读数 + 微调：触摸屏拖不动时用 ± 一步一步挪。
+                 ★ 落在左下角：上面那截留给导航按钮（编辑态老师还要切页），
+                   底部只压住导航尾部那两行说明文字，不挡任何可点控件。 -->
+            <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="10,0,0,96"
+                    Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource LineBrush}"
+                    BorderThickness="1" CornerRadius="10" Padding="6" Width="64">
+                <Border.Effect>
+                    <DropShadowEffect ShadowDepth="2" BlurRadius="12" Opacity="0.16" Direction="270"
+                                      RenderingBias="Performance"/>
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock Text="图标区" FontSize="11" HorizontalAlignment="Center"
+                               Foreground="{DynamicResource MutedBrush}"/>
+                    <TextBlock x:Name="TxtGripValue" Text="0" FontSize="17" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" Margin="0,1,0,1"
+                               Foreground="{DynamicResource InkBrush}"/>
+                    <!-- r268：自动量到的「需要多少」。比这个小就会被盖住 —— 让老师一眼看出
+                         「探测是准的，是空间/设置压低了」，而不是怀疑程序又坏了。 -->
+                    <TextBlock x:Name="TxtGripNeed" Text="需 —" FontSize="11" HorizontalAlignment="Center"
+                               Margin="0,0,0,5" Foreground="{DynamicResource MutedBrush}"/>
+                    <Button x:Name="BtnGripMinus" Content="−" Tag="-8" Click="Grip_Nudge"
+                            Style="{StaticResource AppGhostButton}" MinWidth="0" Width="50" Height="26"
+                            Margin="0" Padding="0" FontSize="15" ToolTip="少让 8 像素（图标更靠右才留）"/>
+                    <Button x:Name="BtnGripPlus" Content="＋" Tag="8" Click="Grip_Nudge"
+                            Style="{StaticResource AppGhostButton}" MinWidth="0" Width="50" Height="26"
+                            Margin="0,4,0,0" Padding="0" FontSize="14" ToolTip="多让 8 像素（给图标更多空间）"/>
+                    <Button x:Name="BtnGripAuto" Content="自动" Click="Grip_Auto"
+                            Style="{StaticResource AppGhostButton}" MinWidth="0" Width="50" Height="24"
+                            Margin="0,4,0,0" Padding="0" FontSize="11" ToolTip="恢复自动测量（每次进贴桌面重测）"/>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

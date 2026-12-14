@@ -86,6 +86,13 @@ public sealed class WorkbenchCardStyleWindow : Window
     private readonly TextBlock _pvMeta = new();
     private readonly List<TextBlock> _pvRows = new();
 
+    // r269：倒计时卡专属的两个字号（事件名 / 天数），0 = 跟卡片字号走
+    private readonly Slider _cdNameSlider = new();
+    private readonly Slider _cdNumSlider = new();
+    private readonly TextBlock _cdNameText = new();
+    private readonly TextBlock _cdNumText = new();
+    private readonly StackPanel _cdPanel = new();
+
     private SwatchPicker? _inkPicker;
     private SwatchPicker? _bgPicker;
     private CardStyleItem? _current;
@@ -273,6 +280,70 @@ public sealed class WorkbenchCardStyleWindow : Window
         _sizeHint.TextWrapping = TextWrapping.Wrap;
         _sizeHint.Margin = new Thickness(64, 0, 0, 12);
         panel.Children.Add(_sizeHint);
+
+        // r269：倒计时卡专属 —— 「事件名」「天数」两个大字单独设。
+        // ★ 这两处本来就比正文大一大截（默认 17 / 38），只压正文根本压不动它们；
+        //   便签那边早就是「事件文字 / 剩余天数」两套独立格式，工作台卡片补上同一套口径。
+        UIElement CdRow(string label, Slider slider, TextBlock value, bool isNumber)
+        {
+            var row = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
+            var lb = new TextBlock
+            {
+                Text = label, Width = 64, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = TryBrush("BodyBrush", Brushes.Black)
+            };
+            DockPanel.SetDock(lb, Dock.Left);
+            row.Children.Add(lb);
+
+            var dn = new Button { Content = "−1", Padding = new Thickness(10, 4, 10, 4), FontSize = 13 };
+            dn.Click += (_, _) => slider.Value = Math.Max(0, Math.Round(slider.Value) - 1);
+            DockPanel.SetDock(dn, Dock.Left);
+            row.Children.Add(dn);
+
+            value.FontSize = 13;
+            value.MinWidth = 64;
+            value.TextAlignment = TextAlignment.Center;
+            value.VerticalAlignment = VerticalAlignment.Center;
+            value.FontWeight = FontWeights.SemiBold;
+            value.Foreground = TryBrush("InkBrush", Brushes.Black);
+            DockPanel.SetDock(value, Dock.Left);
+            row.Children.Add(value);
+
+            var up = new Button { Content = "+1", Padding = new Thickness(10, 4, 10, 4), FontSize = 13, Margin = new Thickness(0, 0, 12, 0) };
+            up.Click += (_, _) => slider.Value = Math.Min(slider.Maximum, Math.Round(slider.Value) + 1);
+            DockPanel.SetDock(up, Dock.Left);
+            row.Children.Add(up);
+
+            slider.Minimum = 0;
+            slider.Maximum = MaxSize;
+            slider.TickFrequency = 1;
+            slider.IsSnapToTickEnabled = false;
+            slider.SmallChange = 1;
+            slider.LargeChange = 4;
+            slider.Width = 240;
+            slider.Height = 24;
+            slider.VerticalAlignment = VerticalAlignment.Center;
+            slider.IsMoveToPointEnabled = true;
+            slider.ValueChanged += (_, _) => OnCdSizeChanged(isNumber);
+            DockPanel.SetDock(slider, Dock.Right);
+            row.Children.Add(slider);
+            return row;
+        }
+
+        _cdPanel.Children.Add(CdRow("事件名", _cdNameSlider, _cdNameText, false));
+        _cdPanel.Children.Add(CdRow("天数", _cdNumSlider, _cdNumText, true));
+        var cdHint = new TextBlock
+        {
+            Text = "倒计时卡专用：0 = 跟上面的「字号」走；单独设了只影响这两处，别的文字不动。"
+                   + "便签里的「事件文字 / 剩余天数」是另一套设置，两边互不影响。",
+            FontSize = 11.5,
+            Foreground = TryBrush("HintBrush", Brushes.Gray),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(64, 0, 0, 14)
+        };
+        _cdPanel.Children.Add(cdHint);
+        _cdPanel.Visibility = Visibility.Collapsed;
+        panel.Children.Add(_cdPanel);
 
         _chkBold.Content = "文字加粗";
         _chkBold.FontSize = 13;
@@ -566,6 +637,16 @@ public sealed class WorkbenchCardStyleWindow : Window
             _chkBold.IsChecked = style.Bold;
             _slider.Value = Math.Clamp(style.ResolveSize(DefaultSize), MinSize, MaxSize);
             _sizeText.Text = ShowSize(_slider.Value) + " 号";
+
+            // r269：只在「倒计时」这张卡上露出来；值 0 = 跟卡片
+            bool isCd = !_current.IsGlobal
+                        && string.Equals(_current.Key, WorkspaceModuleKeys.Countdown, StringComparison.Ordinal);
+            _cdPanel.Visibility = isCd ? Visibility.Visible : Visibility.Collapsed;
+            var cardStyle = style as WorkbenchCardStyle;
+            _cdNameSlider.Value = Math.Clamp(cardStyle?.CountdownNameSize ?? 0, 0, MaxSize);
+            _cdNumSlider.Value = Math.Clamp(cardStyle?.CountdownNumberSize ?? 0, 0, MaxSize);
+            _cdNameText.Text = _cdNameSlider.Value <= 0 ? "跟卡片" : ShowSize(_cdNameSlider.Value) + " 号";
+            _cdNumText.Text = _cdNumSlider.Value <= 0 ? "跟卡片" : ShowSize(_cdNumSlider.Value) + " 号";
         }
         finally { _sync = false; }
 
@@ -630,6 +711,32 @@ public sealed class WorkbenchCardStyleWindow : Window
     private void NudgeSize(int delta)
     {
         _slider.Value = Math.Clamp(Math.Round(_slider.Value) + delta, MinSize, MaxSize);
+    }
+
+    /// <summary>倒计时卡的「事件名 / 天数」字号；0 = 跟卡片（不写进覆盖里）。</summary>
+    private void OnCdSizeChanged(bool isNumber)
+    {
+        if (_sync) return;
+        var slider = isNumber ? _cdNumSlider : _cdNameSlider;
+        var text = isNumber ? _cdNumText : _cdNameText;
+
+        double v = Math.Round(slider.Value);
+        if (Math.Abs(v - slider.Value) > 0.001)
+        {
+            _sync = true;
+            try { slider.Value = v; }
+            finally { _sync = false; }
+        }
+        text.Text = v <= 0 ? "跟卡片" : ShowSize(v) + " 号";
+
+        // ★ 必须落到单卡覆盖上：只有卡片样式才有这两个字段，
+        //   「全部卡片（默认）」那行不显示本组控件，走不到这里。
+        if (Target() is WorkbenchCardStyle card)
+        {
+            if (isNumber) card.CountdownNumberSize = v;
+            else card.CountdownNameSize = v;
+        }
+        AfterEdit();
     }
 
     private void OnFormatChanged()

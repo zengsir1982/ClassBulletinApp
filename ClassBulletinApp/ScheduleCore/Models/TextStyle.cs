@@ -130,6 +130,16 @@ public class WorkbenchCardStyle : WorkbenchTextStyle
     /// </summary>
     public string ColorMode { get; set; } = "";
 
+    /// <summary>
+    /// 倒计时卡「事件名」字号（5–96）；<c>0</c> = 跟卡片字号按比例算（默认 17 / 12.5 ≈ 1.36 倍）。
+    /// <para>★ r269：这张卡里两个大字比正文大得多，老师要单独压它们；便签那边早就是
+    /// 「事件文字 / 剩余天数」两套独立格式，工作台卡片此前只能跟着正文一起缩放。</para>
+    /// </summary>
+    public double CountdownNameSize { get; set; }
+
+    /// <summary>倒计时卡右侧「天数」字号（5–96）；<c>0</c> = 跟卡片字号按比例算（默认 38 / 12.5 ≈ 3.04 倍）。</summary>
+    public double CountdownNumberSize { get; set; }
+
     /// <summary>深拷贝。底色来自基类（r230 起统一默认也能设）。</summary>
     public new WorkbenchCardStyle Clone() => new()
     {
@@ -138,7 +148,9 @@ public class WorkbenchCardStyle : WorkbenchTextStyle
         SizeLevel = SizeLevel,
         Size = Size,
         Background = Background,
-        ColorMode = ColorMode
+        ColorMode = ColorMode,
+        CountdownNameSize = CountdownNameSize,
+        CountdownNumberSize = CountdownNumberSize
     };
 }
 
