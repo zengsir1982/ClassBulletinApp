@@ -164,6 +164,16 @@ public static class UserSession
     // ================== 权限 ==================
 
     /// <summary>
+    /// 能力层：当前身份是否被授予「改课表」能力（不含班级范围）。
+    /// <para>★ r280：教室机白名单（<see cref="BoardSyncService.CanEditLocalClass"/>）也必须过这道闸 ——
+    /// 管理员在「角色权限」里关掉某项能力后，白名单不能成为绕过开关的后门。</para>
+    /// </summary>
+    public static bool HasEditScheduleCapability => IsAdmin || _policy.EditSchedule;
+
+    /// <summary>能力层：当前身份是否被授予「作业 / 缺交」能力（不含班级范围）。</summary>
+    public static bool HasEditBoardCapability => IsAdmin || _policy.EditBoard;
+
+    /// <summary>
     /// 能否编辑指定班级的课表。
     /// <para>★ 能力与范围是两件事：先看角色有没有开"改课表"这项能力，
     /// 再看这个班在不在 <see cref="AppUser.HeadClassNames"/> 里（为空则回退 <see cref="AppUser.ClassNames"/>）。
@@ -173,7 +183,7 @@ public static class UserSession
     {
         if (_current == null) return false;
         if (IsAdmin) return true;
-        if (!_policy.EditSchedule) return false;
+        if (!HasEditScheduleCapability) return false;
         return OwnsHeadClassInSession(className);
     }
 
@@ -220,7 +230,7 @@ public static class UserSession
     {
         if (_current == null) return false;
         if (IsAdmin) return true;
-        if (!_policy.EditBoard) return false;
+        if (!HasEditBoardCapability) return false;
         return OwnsClassInSession(className);
     }
 

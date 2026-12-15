@@ -662,6 +662,8 @@ public partial class App : System.Windows.Application
                     "celledit" => DiagCellEditorWindow(),
                     // r142：作息 / 科目库的编辑弹窗（原「课表基础数据维护」页签已删除，编辑改在小窗里）
                     "perioddialog" => DiagPeriodDialog(),
+                    // r281：作息编辑弹窗的「提取核对」实景（造一份同一节有两种写法的课表）
+                    "perioddialogextract" => DiagPeriodDialogExtract(),
                     "subjectdialog" => DiagSubjectDialog(),
                     // r130：下载模板的选择窗（4 类模板 + 单双周说明）
                     "tplpick" => new ImportTemplatePickWindow(),
@@ -1253,7 +1255,9 @@ public partial class App : System.Windows.Application
                     Store.SaveSettings(st);
 
                     var list0 = Store.LoadOverrides();
-                    string cls = st.SelectedClass;
+                    // r276：造景班必须和监视器取数同一个出口，否则教室机上监视器看八22、
+                    // 诊断却在九15造课，B 步会假红成「变化被吞了」。
+                    string cls = BoardSyncService.CurrentReminderTarget(st).Name;
                     var date = BoardBuilder.ResolveDisplayDate(st);
                     int dayIdx = ((int)date.DayOfWeek + 6) % 7;
                     sb.AppendLine($"class={cls} 显示日={date:yyyy-MM-dd} dayIdx={dayIdx} 起步记录={list0.Count}");
@@ -2475,12 +2479,19 @@ public partial class App : System.Windows.Application
                 string prevKey = s.BoardSyncClassKey, prevSelected = s.SelectedClass;
                 string prevKind = s.ScheduleKind;
                 bool prevClassroom = s.BoardSyncIsClassroom;
+                // ★ 这组探针会连跑三段、耗时可能超过 LoadSettings 的 2 秒缓存期：
+                //   只改内存的话中途会被盘上旧值冲掉（locked 变空 / 回本班写回别班）。
+                //   只在诊断数据副本（CB_DATA_DIR）上临时开持久化，真机目录依旧一个字节不写。
+                bool diagCopy = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR"));
+                bool prevPersist = Store.EnablePersistence;
+                if (diagCopy) Store.EnablePersistence = true;
                 try
                 {
                     s.BoardSyncIsClassroom = true;
                     s.BoardSyncClassKey = "八22班";
                     s.SelectedClass = "八23班";   // 故意不一致，验锁定字段真的压得住兼容字段
                     s.ScheduleKind = "Class";
+                    if (diagCopy) Store.SaveSettings(s);
                     UserSession.SignIn(new ScheduleCore.Models.AppUser
                     {
                         Username = Store.LocalUserName,
@@ -2507,7 +2518,9 @@ public partial class App : System.Windows.Application
                     s.SelectedClass = prevSelected;
                     s.ScheduleKind = prevKind;
                     s.BoardSyncIsClassroom = prevClassroom;
+                    if (diagCopy) Store.SaveSettings(s);
                     if (prevUser != null) UserSession.SignIn(prevUser); else UserSession.SignOut();
+                    if (diagCopy) Store.EnablePersistence = prevPersist;
                 }
                 return w;
             });
@@ -4321,6 +4334,17 @@ public partial class App : System.Windows.Application
                         throw new Exception("顶栏公告区是空的");
                     if (!w.DiagAnnounceOn)
                         throw new Exception("顶栏公告区没显示（默认开关是开的）");
+                    // r275b：公告标记 = 与标题组同族的色块 + 13 号文字。
+                    // ★ 不读 Foreground：未 Show 的窗里 DynamicResource 可能还没解析，会假红。
+                    var swatch = w.FindName("AnnounceSwatch") as System.Windows.Shapes.Rectangle;
+                    var tag = w.FindName("LblAnnounce") as System.Windows.Controls.TextBlock;
+                    if (swatch == null) throw new Exception("顶栏公告标记前缺色块（方案 A）");
+                    if (Math.Abs(swatch.Width - 11) > 0.01 || Math.Abs(swatch.Height - 11) > 0.01)
+                        throw new Exception($"公告色块应为 11×11，实际 {swatch.Width:0.#}×{swatch.Height:0.#}");
+                    if (tag == null || tag.Text != "公告")
+                        throw new Exception("顶栏公告标记不是「公告」两字（不要换成喇叭图标）");
+                    if (Math.Abs(tag.FontSize - 13) > 0.01)
+                        throw new Exception($"公告标记字号应为 13，实际 {tag.FontSize:0.#}");
 
                     // ③ 顶栏左侧那组整组收起（让位给公告），文字仍写着身份名，退出能还原
                     string id = w.DiagDeskPinIdentity();
@@ -4371,6 +4395,207 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+
+            // r275：顶栏列序回归 —— r270 把 DockPanel 换成 Grid 时，按「声明顺序」给列号，
+            //       结果把「窗控按钮」和「上下文控件」左右对调了：– □ × 被上下文控件顶到窗口中间
+            //       （1920 宽下离右沿约 700px），v1.0.47 / v1.0.48 都带着这个问题。
+            //       原来没有任何断言盯「谁在最右」，所以两次发版都没发现。这里用真实布局几何钉住。
+            Check("r275 顶栏列序：– □ × 贴住最右沿，上下文控件在它左侧", () =>
+            {
+                var w = new MainWindow { InitialTabIndex = 0 };
+                w.Width = 1400;
+                w.Height = 900;
+                // ★ 未 Show 的 Window 直接 Measure/Arrange 自己不会有布局（ActualWidth 恒 0），
+                //   要排它的 Content —— 顶栏在 Content 里，这样量出来的才是真实像素。
+                var root = w.Content as System.Windows.FrameworkElement;
+                if (root == null) throw new Exception("主窗没有 Content");
+                root.Measure(new System.Windows.Size(1400, 860));
+                root.Arrange(new System.Windows.Rect(0, 0, 1400, 860));
+                root.UpdateLayout();
+
+                var caps = w.TitleBarCaptionButtons;
+                var ctx = w.TitleBarContextPanel;
+                if (caps == null || ctx == null || w.BtnClose == null)
+                    throw new Exception("顶栏缺窗控按钮组或上下文控件组");
+                // 普通态两组都必须可见，否则几何断言没意义
+                if (caps.Visibility != Visibility.Visible || ctx.Visibility != Visibility.Visible)
+                    throw new Exception("普通态顶栏的窗控按钮 / 上下文控件被收起了");
+
+                // ① 结构：列号固定 —— 上下文 = 2、按钮 = 3
+                int colCaps = System.Windows.Controls.Grid.GetColumn(caps);
+                int colCtx = System.Windows.Controls.Grid.GetColumn(ctx);
+                if (colCaps != 3)
+                    throw new Exception($"窗控按钮不在第 3 列（Grid.Column={colCaps}）");
+                if (colCtx != 2)
+                    throw new Exception($"上下文控件不在第 2 列（Grid.Column={colCtx}）");
+
+                // ② 几何：× 的右沿必须贴住顶栏右沿，上下文控件整体落在按钮左边
+                double barW = w.TitleBar.ActualWidth;
+                if (barW < 400) throw new Exception("顶栏没完成布局，ActualWidth=" + barW);
+                double capsRight = w.BtnClose.TransformToAncestor(w.TitleBar)
+                    .Transform(new System.Windows.Point(w.BtnClose.ActualWidth, 0)).X;
+                if (Math.Abs(capsRight - barW) > 1.5)
+                    throw new Exception($"× 的右沿没贴住顶栏右沿：{capsRight:0.#} vs 顶栏宽 {barW:0.#}"
+                        + $"（差 {barW - capsRight:0.#}px）");
+                double ctxRight = ctx.TransformToAncestor(w.TitleBar)
+                    .Transform(new System.Windows.Point(ctx.ActualWidth, 0)).X;
+                double capsLeft = capsRight - caps.ActualWidth;
+                if (ctxRight > capsLeft + 1)
+                    throw new Exception($"上下文控件压在窗控按钮上：右沿 {ctxRight:0.#} > 按钮左沿 {capsLeft:0.#}");
+                if (ctx.ActualWidth < 200)
+                    throw new Exception("上下文控件宽度异常：" + ctx.ActualWidth.ToString("0.#"));
+
+                w.Close();
+                return null;
+            });
+
+
+            // r276：八22班教室机却弹九15班化学调代的根因 —— 三处提醒各自读 SelectedClass。
+            //       现在统一走 BoardSyncService.CurrentReminderTarget()，这里钉住口径与切目标清队列。
+            Check("r276 提醒取数口径：教室机认本机锁定班级，不串 SelectedClass", () =>
+            {
+                var s = Store.LoadSettings();
+                var prevUser = UserSession.Current;
+                string prevKey = s.BoardSyncClassKey, prevSel = s.SelectedClass;
+                string prevTeacher = s.SelectedTeacher, prevKind = s.ScheduleKind;
+                bool prevClassroom = s.BoardSyncIsClassroom;
+                var prevRem = s.Reminder;
+                try
+                {
+                    // 造出真机那个不一致：锁定八22 + SelectedClass 留在九15
+                    s.BoardSyncIsClassroom = true;
+                    s.BoardSyncClassKey = "八年级(22)班";
+                    s.SelectedClass = "九年级(15)班";
+                    s.ScheduleKind = "Class";
+                    s.Reminder = new ScheduleCore.Models.ReminderSettings
+                    {
+                        Enabled = true, ChangeEnabled = true,
+                        ChangeStatusMinutes = 1, ChangeDelayMinutes = 0, ChangeSeconds = 5
+                    };
+                    UserSession.SignIn(new ScheduleCore.Models.AppUser
+                    {
+                        Username = Store.LocalUserName,
+                        Role = ScheduleCore.Models.UserRole.Student
+                    });
+
+                    // ① 统一出口：教室机必须返回锁定班级，不是 SelectedClass
+                    var target = BoardSyncService.CurrentReminderTarget(s);
+                    if (target.Teacher || target.Name != "八年级(22)班")
+                        throw new Exception($"教室机提醒目标错：teacher={target.Teacher} name={target.Name}");
+
+                    // ② 描述文案也得跟着认本班（设置页不能再写「班级课表 · 九年级(15)班」）
+                    string desc = ReminderService.DescribeTarget();
+                    if (!desc.Contains("八年级(22)班") || !desc.Contains("本机锁定"))
+                        throw new Exception("提醒目标描述没写成「本班课表（本机锁定）」：" + desc);
+                    if (desc.Contains("九年级(15)班"))
+                        throw new Exception("提醒目标描述还在按 SelectedClass 显示：" + desc);
+
+                    // ③ 监视器真跑一轮：基线键必须是八22班，不能带九15
+                    ScheduleChangeWatcher.DiagReset();
+                    ScheduleChangeWatcher.DiagTick();
+                    string key = ScheduleChangeWatcher.DiagCurrentKey();
+                    if (!key.StartsWith("C:八年级(22)班|", StringComparison.Ordinal))
+                        throw new Exception("课表变化监视器取错班级：" + key);
+
+                    // ④ 切目标时，上课中攒下还没到点的旧班提示必须丢掉
+                    ScheduleChangeWatcher.DiagQueuePending("第5节 化学 → 物理");
+                    if (!ScheduleChangeWatcher.DiagPendingState().StartsWith("count=1", StringComparison.Ordinal))
+                        throw new Exception("待弹队列没塞进去");
+                    s.BoardSyncClassKey = "八年级(23)班";
+                    ScheduleChangeWatcher.DiagTick();
+                    string key2 = ScheduleChangeWatcher.DiagCurrentKey();
+                    if (!key2.StartsWith("C:八年级(23)班|", StringComparison.Ordinal))
+                        throw new Exception("切班后基线键没跟上：" + key2);
+                    if (!ScheduleChangeWatcher.DiagPendingState().StartsWith("count=0", StringComparison.Ordinal))
+                        throw new Exception("切班后还留着旧班的待弹提示：" + ScheduleChangeWatcher.DiagPendingState());
+
+                    // ⑤ 教师机分支必须原样：仍取 SelectedTeacher，且空锁定值不猜班级
+                    s.ScheduleKind = "Teacher";
+                    s.SelectedTeacher = "董波涛";
+                    var t2 = BoardSyncService.CurrentReminderTarget(s);
+                    if (!t2.Teacher || t2.Name != "董波涛")
+                        throw new Exception($"教师视图目标被改坏了：teacher={t2.Teacher} name={t2.Name}");
+                    s.ScheduleKind = "Class";
+                    s.BoardSyncClassKey = "";
+                    var t3 = BoardSyncService.CurrentReminderTarget(s);
+                    if (t3.Name.Length != 0)
+                        throw new Exception("教室机还没认班就猜了班级：" + t3.Name);
+                }
+                finally
+                {
+                    s.BoardSyncClassKey = prevKey;
+                    s.SelectedClass = prevSel;
+                    s.SelectedTeacher = prevTeacher;
+                    s.ScheduleKind = prevKind;
+                    s.BoardSyncIsClassroom = prevClassroom;
+                    s.Reminder = prevRem;
+                    ScheduleChangeWatcher.DiagReset();
+                    if (prevUser != null) UserSession.SignIn(prevUser); else UserSession.SignOut();
+                }
+                return null;
+            });
+
+
+            // r277：悬浮课表切班 / 切教师后，周课表必须跟着切（会话残留与锁定班级两处断点）
+            Check("r277 悬浮课表 ↔ 周课表：目标切换同步", () =>
+            {
+                var w = new MainWindow();
+                string probe = w.WeekViewManage.DiagFloatSyncProbe();
+                File.AppendAllText(tracePath, probe);
+                if (!probe.Contains("RESULT=OK"))
+                    throw new Exception("目标同步探针失败：" + probe.Replace("\n", " "));
+                w.Close();
+                return null;
+            });
+
+            // r279：方案 A —— 标题后的目标名改纯显示标签（去掉 ▾ 与点击），教室机只留面板内「回本班」，
+            //       教师机没有临时看面板时显示独立的「回本班」并可用
+            Check("r279 周课表目标名纯标签；教师机保留独立回本班", () =>
+            {
+                var w = new MainWindow();
+                string probe = w.WeekViewManage.DiagTeacherMachineLabelProbe();
+                File.AppendAllText(tracePath, probe);
+                if (!probe.Contains("RESULT=OK"))
+                    throw new Exception("目标名标签 / 教师机回本班探针失败：" + probe.Replace("\n", " "));
+                w.Close();
+                return null;
+            });
+
+            // r278：反向 —— 周课表里切换目标（临时看下拉 / 双击格子 / 回本班）时悬浮课表同步，
+            //       且悬浮课表默认口径认教室机锁定班级（遗留 SelectedClass 不带偏）
+            Check("r278 周课表切换 → 悬浮课表同步（含回本班）", () =>
+            {
+                var w = new MainWindow();
+                string probe = w.WeekViewManage.DiagReverseSyncProbe();
+                File.AppendAllText(tracePath, probe);
+                if (!probe.Contains("RESULT=OK"))
+                    throw new Exception("反向同步探针失败：" + probe.Replace("\n", " "));
+                w.Close();
+                return null;
+            });
+
+            // r280：角色权限开关优先于教室机白名单；周课表 / 悬浮课表 / 调课窗保存三处同一道闸
+            Check("r280 角色权限优先：关掉电教管理员改课表/板报后白名单不再放行", () =>
+            {
+                var w = new MainWindow();
+                string probe = w.WeekViewManage.DiagPermissionPolicyProbe();
+                File.AppendAllText(tracePath, probe);
+                if (!probe.Contains("RESULT=OK"))
+                    throw new Exception("权限闸探针失败：" + probe.Replace("\n", " "));
+                w.Close();
+                return null;
+            });
+
+
+            // r281：作息编辑窗从当前课表 / 教师课表 / Excel 提取时间，右侧核对列表按多数票展示
+            Check("r281 作息时间提取：三来源 + 核对列表 + 撤销 + 只读不落盘", () =>
+            {
+                string probe = PeriodTemplateDialog.DiagBellExtractProbe();
+                File.AppendAllText(tracePath, probe);
+                if (!probe.Contains("RESULT=OK"))
+                    throw new Exception("作息提取探针失败：" + probe.Replace("\n", " "));
+                return null;
+            });
 
             // r249c：浮起编辑修复——托盘两入口 / 编辑态角标 / 热键独立注册（不再 && 短路）。
             Check("r249c 浮起编辑：托盘兜底入口 + 编辑态角标 + 热键独立注册", () =>
@@ -17654,6 +17879,43 @@ public partial class App : System.Windows.Application
         var tpl = new PeriodTemplate { Name = string.IsNullOrWhiteSpace(p.Name) ? "全日制" : p.Name, IsDefault = true, IsBuiltIn = p.IsBuiltIn };
         ScheduleSheetText.ParseScheduleSheet(ScheduleSheetText.FormatScheduleSheet(p), tpl);
         return new PeriodTemplateDialog(tpl, canManageData: true);
+    }
+
+    /// <summary>r281 诊断截图：作息编辑弹窗右侧「提取核对」列表（造 5 个班，同节两种写法）。</summary>
+    private static Window DiagPeriodDialogExtract()
+    {
+        var host = DiagPeriodDialog();
+        var dlg = (PeriodTemplateDialog)host;
+        string[] baseTimes =
+        {
+            "08:00-08:40", "09:10-09:50", "10:00-10:40", "10:55-11:35",
+            "14:00-14:40", "14:50-15:30", "15:45-16:25"
+        };
+        string[] altTimes =
+        {
+            "08:00-08:45", "09:10-09:55", "10:00-10:45", "10:55-11:40",
+            "14:00-14:45", "14:50-15:35", "15:45-16:30"
+        };
+        var sf = new ScheduleFile();
+        for (int c = 0; c < 5; c++)
+        {
+            var cs = new ClassSchedule { ClassName = "八（" + (c + 1) + "）班" };
+            for (int day = 0; day < 5; day++)
+                for (int p = 1; p <= 7; p++)
+                {
+                    bool minority = c == 0 && (p < 7 || day == 0);
+                    string t = minority ? altTimes[p - 1] : baseTimes[p - 1];
+                    if (!cs.Data.TryGetValue(day, out var daySlots))
+                        cs.Data[day] = daySlots = new Dictionary<int, List<Lesson>>();
+                    daySlots[p] = new List<Lesson>
+                    {
+                        new Lesson { Subject = "语文", TimeRange = t }
+                    };
+                }
+            sf.Classes.Add(cs);
+        }
+        dlg.DiagLoadSource("当前课表", sf);
+        return dlg;
     }
 
     /// <summary>r142 诊断截图：常用科目库编辑弹窗。</summary>

@@ -242,8 +242,12 @@ public static class BoardSyncNotifier
                 }
             }
 
-            // 上课时间静默入档；周末 / 无课表时 IsClassTimeNow 返回 false，按课间处理
-            bool inClass = WeekHelper.IsClassTimeNow(Store.LoadSchedule(), s.SelectedClass);
+            // r276：上课判定跟显示 / 提醒同一口径 —— 教室机认本机锁定班级（不是遗留的 SelectedClass），
+            // 教师视图沿用 SelectedClass（IsClassTimeNow 要的是班级名，不是教师名）。
+            // 上课时间静默入档；周末 / 无课表时 IsClassTimeNow 返回 false，按课间处理。
+            var (remTeacher, remName) = BoardSyncService.CurrentReminderTarget(s);
+            string classForBell = remTeacher ? (s.SelectedClass ?? "") : remName;
+            bool inClass = WeekHelper.IsClassTimeNow(Store.LoadSchedule(), classForBell);
 
             // ① 语音播报（只有教室机念；教师机收到的是回执，不吵）
             if (UserSession.IsStudent && s.BoardSyncVoiceReminder)

@@ -127,16 +127,22 @@ public partial class ScheduleTargetWindow : Window
             return;
         }
         var s = Store.LoadSettings();
+        bool classroom = s.BoardSyncIsClassroom || UserSession.IsStudent;
         if (IsTeacherMode)
         {
             s.ScheduleKind = "Teacher";
             s.SelectedTeacher = name;
+            if (classroom) s.ClassroomFollowSelectedClass = false;
         }
         else
         {
             s.ScheduleKind = "Class";
             s.SelectedClass = name;
+            // r277：教室机默认周课表认锁定班级；显式切了班就要跟着走，否则两处显示分叉
+            if (classroom) s.ClassroomFollowSelectedClass = true;
         }
+        // r277：清掉周课表会话级「临时看」，否则它压住持久选择，切完仍停在旧对象
+        WeekView.ClearSessionBrowse();
         Store.SaveSettings(s);
         DialogResult = true;
         Close();

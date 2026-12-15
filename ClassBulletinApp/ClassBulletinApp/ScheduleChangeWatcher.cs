@@ -136,6 +136,30 @@ public static class ScheduleChangeWatcher
         return IsManualCell(period, cellPrefix, TakeManualCells());
     }
 
+    /// <summary>r276：重置基线（诊断用，避免依赖静态状态残留）。</summary>
+    internal static void DiagReset()
+    {
+        _primed = false;
+        _key = "";
+        _slots = new Dictionary<int, string>();
+        ClearPending();
+    }
+
+    /// <summary>r276：塞一条「还没到点」的待弹提示，用来验切目标会不会把它丢掉。</summary>
+    internal static void DiagQueuePending(string text)
+    {
+        if (!Pending.Contains(text)) Pending.Add(text);
+        _pendingAt = DateTime.Now.AddHours(1);
+    }
+
+    internal static string DiagPendingState()
+        => $"count={Pending.Count} at={(_pendingAt == DateTime.MinValue ? "-" : _pendingAt.ToString("HH:mm:ss"))}";
+
+    /// <summary>r276：诊断里手动跑一轮比对（真定时器 12 秒一轮，等不起）。</summary>
+    internal static void DiagTick() => Tick();
+
+    internal static string DiagCurrentKey() => _key;
+
     private static void OnScheduleChanged()
     {
         if (_debounce == null) return;
@@ -155,8 +179,7 @@ public static class ScheduleChangeWatcher
             //    （否则用户刚关掉提醒，之前攒下的那条还会弹出来）
             if (!r.ChangeEnabled)
             {
-                _pendingAt = DateTime.MinValue;
-                Pending.Clear();
+                ClearPending();
 
                 Sample(s, out string k0, out var v0, out _, out _);
                 _key = k0;
@@ -173,6 +196,9 @@ public static class ScheduleChangeWatcher
             // ③ 首次 / 切班 / 跨天：只建立基线
             if (!_primed || key != _key)
             {
+                // ★ 切目标（含跨天）时，旧对象上课中攒下、还没到点的提示必须丢弃 ——
+                //   否则切到八22班后还会弹出九15班的化学调代提示（r276）。
+                if (_primed && key != _key) ClearPending();
                 _key = key;
                 _slots = slots;
                 _primed = true;
@@ -224,6 +250,13 @@ public static class ScheduleChangeWatcher
         {
             // 监视器出问题绝不能影响主程序
         }
+    }
+
+    /// <summary>丢弃尚未弹出的变化（切目标 / 关开关时）。基线另算，这里只管待弹队列。</summary>
+    private static void ClearPending()
+    {
+        Pending.Clear();
+        _pendingAt = DateTime.MinValue;
     }
 
     /// <summary>把待弹的变化弹出来（小窗或全屏），并清空队列。</summary>
@@ -311,9 +344,10 @@ public static class ScheduleChangeWatcher
         slots = new Dictionary<int, string>();
         times = new List<Slot>();
 
-        bool teacher = string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
+        // ★ r276：目标对象只走统一出口。教室机认本机锁定班级，绝不再读 SelectedClass ——
+        //   真机 Settings 里 SelectedClass 还留在九15班，正是「八22班却弹化学调代」的根因。
+        var (teacher, name) = BoardSyncService.CurrentReminderTarget(s);
         var schedule = teacher ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
-        string name = teacher ? s.SelectedTeacher : s.SelectedClass;
         if (schedule == null || string.IsNullOrEmpty(name)) return false;
 
         var displayDate = BoardBuilder.ResolveDisplayDate(s);

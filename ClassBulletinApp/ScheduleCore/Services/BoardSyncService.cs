@@ -2178,6 +2178,27 @@ public static class BoardSyncService
         => ((s ?? Store.LoadSettings()).BoardSyncClassKey ?? "").Trim();
 
     /// <summary>
+    /// 「按哪个对象取课表」的唯一出口 —— 提醒、上下课、上课判定和显示口径必须一致。
+    /// <para>教师视图：取 SelectedTeacher（教师机行为原样）；教室机：取本机锁定班级
+    /// <see cref="LockedClassKey"/>，绝不读顶栏下拉 / SelectedClass / 账号班级；
+    /// 普通班级视图：才取 SelectedClass。</para>
+    /// <para>★ 教室机还没认班（锁定值为空）就返回空名字，调用方应当「不提醒」而不是猜一个班 ——
+    /// 拿别的班课表来提醒，正是八22班却弹九15班化学那种串班提示的根因。</para>
+    /// <para>★ 身份判定用 <c>s.BoardSyncIsClassroom || UserSession.IsStudent</c>（与
+    /// <see cref="IsClassroomMachine"/> 同口径），不是「当前账号是不是老师」。</para>
+    /// </summary>
+    public static (bool Teacher, string Name) CurrentReminderTarget(
+        ScheduleCore.Models.AppSettings? s = null)
+    {
+        s ??= Store.LoadSettings();
+        if (string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase))
+            return (true, (s.SelectedTeacher ?? "").Trim());
+        if (s.BoardSyncIsClassroom || UserSession.IsStudent)
+            return (false, LockedClassKey(s));
+        return (false, (s.SelectedClass ?? "").Trim());
+    }
+
+    /// <summary>
     /// 变更单是否属于这台教室机。教师机不做这道校验（它按任教班订阅多班）。
     /// </summary>
     public static bool OrderMatchesThisMachine(string? classKey)
@@ -2205,15 +2226,24 @@ public static class BoardSyncService
         => !string.IsNullOrWhiteSpace(className)
            && OrderMatchesThisMachine(className);
 
-    /// <summary>本机板报（作业 / 缺交）编辑权限：账号权限优先，教室机电教管理员对锁定班级开白名单。</summary>
+    /// <summary>
+    /// 本机板报（作业 / 缺交）编辑权限：账号权限优先，教室机电教管理员对锁定班级开白名单。
+    /// <para>★ r280：白名单必须过「作业/缺交」能力闸 —— 管理员关掉该角色权限后，白名单不能继续放行。</para>
+    /// </summary>
     public static bool CanEditLocalBoard(string? className)
         => UserSession.CanEditBoardFor(className)
-           || (IsClassroomMachine && IsLockedOwnClass(className) && IsLocalClassroomOperator());
+           || (IsClassroomMachine && IsLockedOwnClass(className)
+               && UserSession.HasEditBoardCapability && IsLocalClassroomOperator());
 
-    /// <summary>本机周课表编辑权限：账号权限优先，教室机电教管理员对锁定班级开白名单。</summary>
+    /// <summary>
+    /// 本机周课表编辑权限：账号权限优先，教室机电教管理员对锁定班级开白名单。
+    /// <para>★ r280：白名单必须过「改课表」能力闸 —— 管理员把电教管理员的该权限关掉后，
+    /// 周课表必须与悬浮课表一样拒绝（此前白名单绕过了能力开关，周课表仍能调代课）。</para>
+    /// </summary>
     public static bool CanEditLocalClass(string? className)
         => UserSession.CanEditClass(className)
-           || (IsClassroomMachine && IsLockedOwnClass(className) && IsLocalClassroomOperator());
+           || (IsClassroomMachine && IsLockedOwnClass(className)
+               && UserSession.HasEditScheduleCapability && IsLocalClassroomOperator());
 
     /// <summary>白名单不生效时的统一提示（沿用 UserSession 的权限文案，避免两套口径）。</summary>
     public static string DenyEditLocalClass(string? className)

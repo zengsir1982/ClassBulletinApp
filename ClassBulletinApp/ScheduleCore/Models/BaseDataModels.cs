@@ -85,3 +85,33 @@ public class BaseDataExtractResult
         $"教师 +{Teachers.Count(x => x.IsActive)}、作息节次识别 {BellPeriods.Count} 节" +
         (Conflicts.Count(c => !c.Resolved) > 0 ? $"、待确认 {Conflicts.Count(c => !c.Resolved)} 项" : "");
 }
+
+/// <summary>
+/// r281：从课表逐节提取作息时间时的候选明细，供作息编辑窗右侧「提取核对」列表展示。
+/// <para>纯内存对象；同节出现多种写法时取多数值，少数票只提示、不阻断填入。</para>
+/// </summary>
+public class BellPeriodVote
+{
+    public int Index { get; set; }
+
+    /// <summary>推荐时间（多数值；并列取字典序较小者，保证结果稳定）。</summary>
+    public string TimeRange { get; set; } = "";
+
+    /// <summary>推荐写法的出现次数。</summary>
+    public int Votes { get; set; }
+
+    /// <summary>同节其它写法合计出现次数；0 = 没有分歧。</summary>
+    public int MinorityVotes { get; set; }
+
+    /// <summary>同节一共出现几种不同写法（含推荐值）。</summary>
+    public int VariantCount { get; set; }
+
+    public bool Contested => MinorityVotes > 0;
+
+    public string Label => Index > 0 ? "第" + Index + "节" : Index.ToString();
+
+    /// <summary>核对列表里的一行摘要，如「第1节 08:00-08:40 · 多数 4 / 少数 2」。</summary>
+    public string VoteText => MinorityVotes > 0
+        ? $"多数 {Votes} / 少数 {MinorityVotes}"
+        : $"{Votes} 票";
+}

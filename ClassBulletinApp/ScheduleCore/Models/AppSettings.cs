@@ -821,6 +821,16 @@ public class AppSettings
     /// <summary><see cref="BoardSyncClassKey"/> 的迁移代次：0 = 未迁移，1 = 已初始化本机锁定班级。</summary>
     public int BoardSyncClassKeyRev { get; set; }
 
+    /// <summary>
+    /// 教室机「周课表是否跟随用户显式选择的班级」（r277）。
+    /// <para>默认 false = 周课表恒显示本机锁定班级，这是既定口径；只有用户通过悬浮课表 /
+    /// 课卡双击真正切了班，切换入口才把它置 true，此时周课表跟着 <see cref="SelectedClass"/>
+    /// 走，跟悬浮课表保持一致。</para>
+    /// <para>★ 只管「这张课表现在看谁」，不改 <see cref="BoardSyncClassKey"/> ——
+    /// 订阅、快照、回执、本机板报归属仍一律认锁定班级，不受本标记影响。</para>
+    /// </summary>
+    public bool ClassroomFollowSelectedClass { get; set; }
+
     // ================= 本机认班授权（r263） =================
     // ★ 这一整组只由发布端「下发设置」写入，本机界面只读；判定见 ClassKeyService.Evaluate。
     //   为什么授权要单独一组、不塞进 RolePolicy：角色策略是"哪类人有资格"，同一份 users.json

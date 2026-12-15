@@ -288,7 +288,11 @@
                         MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                     <!-- r270：DockPanel → Grid。原来 LastChildFill=False，加进来的「公告跑马灯」需要
                          吃掉中间剩余宽度；DockPanel 里 Dock=Left 的子项一律按内容宽，撑不满。
-                         四列 = 左标题组 / 公告（*）/ 窗控按钮 / 上下文控件，右边的相对位置与原来完全一致。 -->
+                         ★ r275 更正列序：DockPanel 的 Dock=Right 是「先声明的先靠边」，换 Grid 时按
+                           声明顺序给列，等于把「窗控按钮」和「上下文控件」左右对调了 —— v1.0.47/48
+                           的 – □ × 因此被上下文控件顶到窗口中间。现在列序固定为：
+                           0 左标题组 / 1 公告（*）/ 2 上下文控件 / 3 窗控按钮（恒在最右沿）。
+                           改这里之前先想清楚谁该靠右：– □ × 永远是最右一列，没有例外。 -->
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -328,9 +332,19 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="LblAnnounce" Grid.Column="0" Text="公告"
-                                       FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"
-                                       Foreground="{DynamicResource TitleBarMutedBrush}"/>
+                            <!-- r275b：展示态左侧标题组整组收起，顶栏最左就剩这块标记。
+                                 原来只是一行 12 号灰字「公告」，远看糊成一条灰影（样张第⑥档）。
+                                 按用户拍板的「方案 A 记号」：补一个和标题组同族的色块（11×11 / 圆角 3 /
+                                 TitleBarAccentBrush / 右间距 10），文字抬到 13 号、提到 TitleBarBodyBrush。
+                                 ★ 这是固定记号，不跟 DeskPinAnnounceFontSize（那个只管正文跑马灯）。 -->
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
+                                        Margin="0,0,10,0">
+                                <Rectangle x:Name="AnnounceSwatch" Width="11" Height="11" RadiusX="3" RadiusY="3"
+                                           Fill="{DynamicResource TitleBarAccentBrush}" Margin="0,0,10,0"/>
+                                <TextBlock x:Name="LblAnnounce" Text="公告"
+                                           FontSize="13" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TitleBarBodyBrush}"/>
+                            </StackPanel>
                             <Grid x:Name="AnnounceHost" Grid.Column="1" ClipToBounds="True"
                                   SizeChanged="AnnounceHost_SizeChanged">
                                 <TextBlock x:Name="TxtAnnounce" VerticalAlignment="Center"
@@ -340,9 +354,11 @@
                             </Grid>
                         </Grid>
 
-                        <!-- 右①：窗口按钮（先声明 → 停在最右沿）
+                        <!-- 右②：窗口按钮 —— 恒在最右一列（Grid.Column=3）。
+                             r275：r270 换 Grid 时它被放到第 2 列、上下文控件占了第 3 列，
+                             – □ × 于是停在窗口中间（1920 宽下离右沿约 700px）。这里恢复标准位置。
                              r256：贴桌面收窄时整组收起（见 ApplyCompactChrome），顶栏只剩标题一条。 -->
-                        <StackPanel x:Name="TitleBarCaptionButtons" Grid.Column="2" Orientation="Horizontal">
+                        <StackPanel x:Name="TitleBarCaptionButtons" Grid.Column="3" Orientation="Horizontal">
                             <Button x:Name="BtnMinimize" Style="{StaticResource CaptionButton}"
                                     Click="BtnMinimize_Click" ToolTip="最小化">
                                 <Path Data="M0,0 L10,0" StrokeThickness="1"
@@ -367,10 +383,11 @@
                             </Button>
                         </StackPanel>
 
-                        <!-- 右②：上下文控件（原顶栏那一排，一字未改，只是搬进来）。
-                             宽度按 1000 最小宽度重算过：教师 190→170、班级 150→132、开学日期 132→118。 -->
+                        <!-- 右①：上下文控件（原顶栏那一排，一字未改，只是搬进来）。
+                             宽度按 1000 最小宽度重算过：教师 190→170、班级 150→132、开学日期 132→118。
+                             r275：回到第 2 列（窗控按钮左边），恢复 v1.0.46 的左右关系。 -->
                         <!-- r256：整组在贴桌面收窄态收起，通知条透明时顶栏后面不露控件。 -->
-                        <WrapPanel x:Name="TitleBarContextPanel" Grid.Column="3" Orientation="Horizontal"
+                        <WrapPanel x:Name="TitleBarContextPanel" Grid.Column="2" Orientation="Horizontal"
                                    VerticalAlignment="Center" Margin="0,0,4,0">
                             <TextBlock x:Name="LblTeacher" Text="教师：" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
                             <ComboBox x:Name="CbTeacher" Width="170" FontSize="14" Margin="0,0,8,0"

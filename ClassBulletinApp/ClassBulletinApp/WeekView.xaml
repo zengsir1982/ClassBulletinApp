@@ -11,14 +11,15 @@
         r274 工具条两行分区：原来周范围 + 临时看四件套 + 周导航 + 清除 + 周起始日共 11 组控件
         挤在同一 DockPanel，1080p@150% 上右侧被裁掉。现在第一行「看哪周 + 看谁」，
         第二行「临时看 + 高级操作」，每行最多 5 组，窄屏不再丢控件。
-          · 标题班级名拆成可点胶囊：单击回本班，悬浮课表同步切换。
+          · 标题班级名拆成纯显示标签（r279 方案 A）：不再做成可点「切换按钮」——
+            原来带 ▾ 却只做「回本班」，与下方「回本班」重复且误导；回本班统一走按钮。
     -->
     <DockPanel LastChildFill="True">
         <!-- 工具条 -->
         <Border DockPanel.Dock="Top" Background="{DynamicResource CardBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="14,10">
             <StackPanel Orientation="Vertical">
-                <!-- 第一行：周次日期 + 可点班级名胶囊 + 周导航 -->
+                <!-- 第一行：周次日期 + 当前目标（纯显示标签）+ 周导航 -->
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -29,12 +30,10 @@
                     <TextBlock x:Name="TxtWeekRange" Grid.Column="0" FontSize="15" FontWeight="SemiBold"
                                Foreground="{DynamicResource InkBrush}" VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis"/>
-                    <Button x:Name="BtnViewTarget" Grid.Column="1" Margin="14,0,0,0" Padding="8,3"
-                            FontSize="13" Cursor="Hand" Style="{StaticResource AppGhostButton}"
-                            Click="BtnViewTarget_Click"
-                            ToolTip="单击回到本班班级课表，悬浮课表同步切换">
-                        <TextBlock x:Name="TxtViewTarget" Text="" TextTrimming="CharacterEllipsis"/>
-                    </Button>
+                    <TextBlock x:Name="TxtViewTarget" Grid.Column="1" Margin="14,0,0,0"
+                               FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                               Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis"
+                               ToolTip="当前显示的课表对象（切换请看下方「临时看」；回到本班点「回本班」）"/>
                     <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="BtnPrevWeek" Content="上一周" Margin="0,0,8,0"
                                 Style="{StaticResource AppGhostButton}" Click="BtnPrevWeek_Click"/>
@@ -50,6 +49,13 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
+                    <!-- r279 方案 A：教师机（以及教室机的非 Manage 视图）没有「临时看」面板，
+                         但教师模式下仍要能一键回本班，所以面板外再放一枚「回本班」；面板显示时它收起。 -->
+                    <Button x:Name="BtnBackOwnSolo" Grid.Column="0" Content="回本班" Visibility="Collapsed"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,8,0"
+                            Padding="8,3" FontSize="12" Cursor="Hand"
+                            Style="{StaticResource AppPrimarySoftButton}" Click="BtnBackOwn_Click"
+                            ToolTip="回到本班班级课表，悬浮课表同步切换。"/>
                     <!-- 教室机的临时查课表入口：只换这张周课表，不写设置、不碰公告数据；默认只读。 -->
                     <Border x:Name="BrowseClassPanel" Grid.Column="0" Visibility="Collapsed"
                             HorizontalAlignment="Left"

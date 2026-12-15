@@ -92,12 +92,22 @@ public partial class LessonOverrideWindow : Window
         _ => "周末"
     };
 
+    /// <summary>
+    /// r280：保存闸与周课表 / 悬浮课表统一走 <see cref="BoardSyncService.CanEditLocalClass"/>
+    /// （含教室机锁定班白名单，且白名单已受角色能力开关约束）。
+    /// </summary>
+    internal static bool CanSaveForClass(string className)
+        => BoardSyncService.CanEditLocalClass(className);
+
+    internal static string DenyForSave(string className)
+        => BoardSyncService.DenyEditLocalClass(className);
+
     private void BtnSave_Click(object sender, RoutedEventArgs e)
     {
-        // 班主任只能改自己班；电教管理员（学生）与游客不能改任何班
-        if (!UserSession.CanEditClass(_className))
+        // r280：与入口闸同一口径（角色能力 + 班级范围 + 教室机锁定班白名单）
+        if (!CanSaveForClass(_className))
         {
-            MessageBox.Show(UserSession.DenyEditClass(_className), "无法修改",
+            MessageBox.Show(DenyForSave(_className), "无法修改",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

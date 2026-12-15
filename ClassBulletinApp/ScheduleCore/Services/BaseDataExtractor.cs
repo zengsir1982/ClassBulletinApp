@@ -102,19 +102,31 @@ public static class BaseDataExtractor
     /// 这边是用户明确点了「自动填入」的填表动作 —— 真实课表里 90 个班同一节常有两三种写法
     /// （如 08:00-08:40 / 08:00-08:45），逐节记冲突会让整张表一个节次都填不进去，
     /// 所以按出现次数取多数值，少数差异通过 <paramref name="contestedPeriods"/> 回报给界面提示人工核对。</para>
+    /// <para>r281：明细口径统一走 <see cref="SuggestBellVotes"/>，避免两处算法分叉。</para>
     /// </summary>
     /// <param name="contestedPeriods">出现两种及以上不同时间的节次数（仅用于提示，不阻断填入）。</param>
     public static List<PeriodTime> SuggestBellPeriods(ScheduleFile? sf, out int contestedPeriods)
     {
-        contestedPeriods = 0;
-        var result = new List<PeriodTime>();
-        if (sf == null) return result;
+        var votes = SuggestBellVotes(sf);
+        contestedPeriods = votes.Count(x => x.Contested);
+        return votes.Select(x => new PeriodTime { Index = x.Index, TimeRange = x.TimeRange }).ToList();
+    }
+
+    /// <summary>
+    /// r281：逐节提取明细（推荐时间 + 多数值票数 + 少数写法票数），给作息编辑窗右侧「提取核对」列表用。
+    /// <para>口径与 <see cref="SuggestBellPeriods"/> 完全一致：占位符 HH:MM 不当作时间；同节按出现次数取多数；
+    /// 并列时取字典序较小者，保证同一份课表每次填出来的结果一样。返回按节次升序。</para>
+    /// <para>★ 纯内存结果，不落盘、不改课表。</para>
+    /// </summary>
+    public static List<BellPeriodVote> SuggestBellVotes(ScheduleFile? sf)
+    {
+        var result = new List<BellPeriodVote>();
+        if (sf?.Classes == null) return result;
 
         var byPeriod = new Dictionary<int, Dictionary<string, int>>();
         foreach (var cs in sf.Classes)
             foreach (var day in cs.Data)
                 foreach (var slot in day.Value)
-                {
                     foreach (var lesson in slot.Value)
                     {
                         string t = NormalizeRange(lesson.TimeRange);
@@ -124,15 +136,20 @@ public static class BaseDataExtractor
                         counts.TryGetValue(t, out int n);
                         counts[t] = n + 1;
                     }
-                }
 
         foreach (var period in byPeriod.Keys.OrderBy(x => x))
         {
             var counts = byPeriod[period];
-            if (counts.Count > 1) contestedPeriods++;
-            // 并列时取字典序较小者，保证同一份课表每次填出来的结果一样
-            var best = counts.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).First();
-            result.Add(new PeriodTime { Index = period, TimeRange = best.Key });
+            var best = counts.OrderByDescending(x => x.Value)
+                             .ThenBy(x => x.Key, StringComparer.Ordinal).First();
+            result.Add(new BellPeriodVote
+            {
+                Index = period,
+                TimeRange = best.Key,
+                Votes = best.Value,
+                MinorityVotes = counts.Values.Sum() - best.Value,
+                VariantCount = counts.Count
+            });
         }
         return result;
     }

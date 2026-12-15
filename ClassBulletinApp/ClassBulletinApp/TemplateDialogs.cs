@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using ScheduleCore.Models;
@@ -33,10 +35,38 @@ internal class PeriodTemplateDialog : Window
     readonly bool _canManageData;
     readonly Button _bSchool;
 
+    // ---- r281：从课表 / Excel 提取作息时间 ----
+    readonly StackPanel _reviewList = new();
+    readonly TextBlock _reviewSummary = new();
+    readonly TextBlock _sourceInfo = new();
+    readonly Button _bFill = new();
+    readonly Button _bUndo = new();
+    readonly List<BellPeriodVote> _votes = new();
+    string? _sheetSnapshot;               // 填入前的文本框快照；null = 没有可撤销的填入
+    string _sourceLabel = "";
+
     /// <summary>诊断用：不弹模态框、直接走「保存并设为全校作息」的同一条路径。</summary>
     internal bool DiagCanApplyToSchool => _bSchool.IsEnabled;
 
     internal void DiagCommitToSchool() => Commit(toSchool: true);
+
+    /// <summary>诊断：直接喂一份内存课表走「读取来源」的同一条路径（不弹文件框、不写盘）。</summary>
+    internal void DiagLoadSource(string label, ScheduleFile? sf) => LoadSource(label, sf);
+
+    /// <summary>诊断：从 Excel 文件走真实导入路径（只读内存，不写 Store）。</summary>
+    internal void DiagLoadExcel(string path) => LoadExcel(path);
+
+    /// <summary>诊断：核对列表逐行「节次|时间|多数票|少数票」，以 ; 分隔。</summary>
+    internal string DiagReviewRows => string.Join(";", _votes.Select(v =>
+        $"{v.Index}|{v.TimeRange}|{v.Votes}|{v.MinorityVotes}"));
+
+    internal string DiagReviewText => _reviewSummary.Text;
+    internal string DiagSourceInfo => _sourceInfo.Text;
+    internal string DiagSheet => _tbSheet.Text ?? "";
+    internal bool DiagCanFill => _bFill.IsEnabled;
+    internal bool DiagCanUndo => _bUndo.IsEnabled;
+    internal void DiagFill() => FillVotes();
+    internal void DiagUndo() => UndoFill();
 
     /// <summary>true = 用户点了「保存并设为全校作息」，调用方据此提示（Bell 已在弹窗内写好）。</summary>
     public bool AppliedToSchool { get; private set; }
@@ -57,10 +87,10 @@ internal class PeriodTemplateDialog : Window
         ScheduleSheetText.ParseScheduleSheet(ScheduleSheetText.FormatScheduleSheet(tpl), _working);
 
         Title = "作息时间";
-        Width = 620;
-        Height = 640;
-        MinWidth = 520;
-        MinHeight = 480;
+        Width = 940;
+        Height = 660;
+        MinWidth = 820;
+        MinHeight = 540;
         ResizeMode = ResizeMode.CanResizeWithGrip;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
@@ -96,7 +126,66 @@ internal class PeriodTemplateDialog : Window
         Grid.SetRow(tip, 1);
         root.Children.Add(tip);
 
-        // ---- 正文编辑框 ----
+        // ---- 从课表获取时间（r281）：三个来源并列，选中只做内存提取，点「填入」才改文本框 ----
+        var srcBar = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        srcBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        srcBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var srcLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VAlign.Center };
+        srcLeft.Children.Add(new TextBlock
+        {
+            Text = "从课表获取时间：", FontSize = 12.5, VerticalAlignment = VAlign.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        srcLeft.Children.Add(Small("当前课表", () => LoadSource("当前课表", Store.LoadSchedule())));
+        srcLeft.Children.Add(Small("教师课表", () => LoadSource("教师课表", Store.LoadTeacherSchedule())));
+        srcLeft.Children.Add(Small("选择 Excel 文件…", LoadExcelDialog));
+        _sourceInfo.FontSize = 11.5;
+        _sourceInfo.VerticalAlignment = VAlign.Center;
+        _sourceInfo.Margin = new Thickness(10, 0, 0, 0);
+        _sourceInfo.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        srcLeft.Children.Add(_sourceInfo);
+        Grid.SetColumn(srcLeft, 0);
+        srcBar.Children.Add(srcLeft);
+
+        var srcRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VAlign.Center };
+        _bFill.Content = "提取并填入";
+        _bFill.FontSize = 12;
+        _bFill.Padding = new Thickness(10, 5, 10, 5);
+        _bFill.SetResourceReference(StyleProperty, "AppGhostButton");
+        _bFill.IsEnabled = false;
+        _bFill.Click += (_, _) => FillVotes();
+        _bUndo.Content = "撤销本次填入";
+        _bUndo.FontSize = 12;
+        _bUndo.Padding = new Thickness(10, 5, 10, 5);
+        _bUndo.Margin = new Thickness(6, 0, 0, 0);
+        _bUndo.SetResourceReference(StyleProperty, "AppGhostButton");
+        _bUndo.IsEnabled = false;
+        _bUndo.Click += (_, _) => UndoFill();
+        srcRight.Children.Add(_bFill);
+        srcRight.Children.Add(_bUndo);
+        Grid.SetColumn(srcRight, 1);
+        srcBar.Children.Add(srcRight);
+        Grid.SetRow(srcBar, 2);
+        root.Children.Add(srcBar);
+
+        // ---- 正文：左边原编辑框，右边「提取核对」列表 ----
+        var main = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(310) });
+
+        var left = new Grid();
+        left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var acts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        acts.Children.Add(Small("添加节次", () => InsertLine(period: true)));
+        acts.Children.Add(Small("删除节次", () => DeleteLine(period: true)));
+        acts.Children.Add(Small("添加公共时间", () => InsertLine(period: false)));
+        acts.Children.Add(Small("删除公共时间", () => DeleteLine(period: false)));
+        Grid.SetRow(acts, 0);
+        left.Children.Add(acts);
+
         _tbSheet.Text = ScheduleSheetText.FormatScheduleSheet(tpl);
         _tbSheet.FontSize = 13.5;
         _tbSheet.AcceptsReturn = true;
@@ -110,19 +199,63 @@ internal class PeriodTemplateDialog : Window
         {
             BorderBrush = Res("LineBrush", System.Windows.Media.Brushes.LightGray),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
-            Child = _tbSheet, Margin = new Thickness(0, 0, 0, 8)
+            Child = _tbSheet
         };
-        Grid.SetRow(sheetBox, 3);
-        root.Children.Add(sheetBox);
+        Grid.SetRow(sheetBox, 1);
+        left.Children.Add(sheetBox);
+        Grid.SetColumn(left, 0);
+        main.Children.Add(left);
 
-        // ---- 行操作 ----
-        var acts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-        acts.Children.Add(Small("添加节次", () => InsertLine(period: true)));
-        acts.Children.Add(Small("删除节次", () => DeleteLine(period: true)));
-        acts.Children.Add(Small("添加公共时间", () => InsertLine(period: false)));
-        acts.Children.Add(Small("删除公共时间", () => DeleteLine(period: false)));
-        Grid.SetRow(acts, 2);
-        root.Children.Add(acts);
+        var review = new Border
+        {
+            BorderBrush = Res("LineBrush", System.Windows.Media.Brushes.LightGray),
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(10, 0, 0, 0)
+        };
+        var rp = new Grid();
+        rp.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rp.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rp.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        rp.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var reviewHead = new TextBlock
+        {
+            Text = "提取核对", FontSize = 13.5, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        Grid.SetRow(reviewHead, 0);
+        rp.Children.Add(reviewHead);
+
+        _reviewSummary.FontSize = 11.5;
+        _reviewSummary.TextWrapping = TextWrapping.Wrap;
+        _reviewSummary.Margin = new Thickness(0, 0, 0, 6);
+        _reviewSummary.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        Grid.SetRow(_reviewSummary, 1);
+        rp.Children.Add(_reviewSummary);
+
+        var sv = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        sv.Content = _reviewList;
+        Grid.SetRow(sv, 2);
+        rp.Children.Add(sv);
+
+        var reviewNote = new TextBlock
+        {
+            Text = "少数写法只提示、不自动覆盖；填入只替换节次行的时间，公共时间与名称保持原样。",
+            FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0)
+        };
+        reviewNote.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        Grid.SetRow(reviewNote, 3);
+        rp.Children.Add(reviewNote);
+
+        review.Child = rp;
+        Grid.SetColumn(review, 1);
+        main.Children.Add(review);
+        Grid.SetRow(main, 3);
+        root.Children.Add(main);
 
         // ---- 提示 + 默认项 ----
         var foot = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -189,6 +322,276 @@ internal class PeriodTemplateDialog : Window
 
         _tbSheet.Focus();
         _tbSheet.CaretIndex = 0;
+    }
+
+    // ---------- 从课表 / Excel 提取（r281） ----------
+
+    /// <summary>点来源按钮：只做内存提取并刷新右侧核对列表，绝不动文本框以外的磁盘数据。</summary>
+    void LoadSource(string label, ScheduleFile? sf)
+    {
+        try
+        {
+            var votes = BaseDataExtractor.SuggestBellVotes(sf);
+            SetVotes(label, votes, sf);
+        }
+        catch (Exception ex)
+        {
+            _votes.Clear();
+            RenderVotes();
+            _bFill.IsEnabled = false;
+            _sourceInfo.Text = "读取失败：" + ex.Message;
+        }
+    }
+
+    void LoadExcelDialog()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择要提取时间的课表 Excel",
+            Filter = "Excel 工作簿 (*.xlsx)|*.xlsx|Excel 97-2003 (*.xls)|*.xls|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog() == true) LoadExcel(dlg.FileName);
+    }
+
+    void LoadExcel(string path)
+    {
+        string file = Path.GetFileName(path);
+        ScheduleFile? sf = null;
+        // 按总课表先试；单个教师课表的版式不同，解析不到课节时再按教师课表读一次
+        try { sf = ScheduleImporter.Import(path); } catch { }
+        bool teacher = sf == null || TotalLessons(sf) == 0;
+        if (teacher)
+            try { sf = ScheduleImporter.ImportTeacherSchedule(path); } catch { }
+        if (sf == null)
+        {
+            _votes.Clear();
+            RenderVotes();
+            _bFill.IsEnabled = false;
+            _sourceInfo.Text = "读取失败：这个文件解析不出课表";
+            return;
+        }
+        LoadSource((teacher ? "Excel（教师）：" : "Excel：") + file, sf);
+    }
+
+    void SetVotes(string label, List<BellPeriodVote> votes, ScheduleFile? sf)
+    {
+        _votes.Clear();
+        _votes.AddRange(votes);
+        _sourceLabel = label;
+        int contested = _votes.Count(x => x.Contested);
+        _sourceInfo.Text = $"已读取：{label}（{TotalLessons(sf)} 节课）";
+        _reviewSummary.Text = _votes.Count == 0
+            ? "这份课表没有可提取的节次时间"
+            : $"共 {_votes.Count} 节，{contested} 节有分歧";
+        _reviewSummary.Foreground = contested > 0
+            ? Res("WarningBrush", System.Windows.Media.Brushes.DarkOrange)
+            : Res("MutedBrush", System.Windows.Media.Brushes.Gray);
+        RenderVotes();
+        _bFill.IsEnabled = _votes.Count > 0;
+        _hint.Text = _votes.Count == 0
+            ? "这份课表没有可提取的节次时间，文本框没有改动。"
+            : "右侧是按多数写法推荐的时间；点「提取并填入」只会替换节次行的时间，填入前可随时撤销。";
+    }
+
+    static int TotalLessons(ScheduleFile? sf)
+    {
+        if (sf?.Classes == null) return 0;
+        int n = 0;
+        foreach (var cs in sf.Classes)
+            if (cs.Data != null)
+                foreach (var day in cs.Data)
+                    if (day.Value != null)
+                        foreach (var slot in day.Value)
+                            if (slot.Value != null) n += slot.Value.Count;
+        return n;
+    }
+
+    void RenderVotes()
+    {
+        _reviewList.Children.Clear();
+        foreach (var v in _votes)
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new TextBlock
+            {
+                Text = v.Label + "  " + (v.TimeRange.Length > 0 ? v.TimeRange : "—"),
+                FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VAlign.Center
+            };
+            Grid.SetColumn(left, 0);
+            row.Children.Add(left);
+
+            var right = new TextBlock
+            {
+                Text = v.VoteText, FontSize = 11, Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VAlign.Center,
+                Foreground = v.Contested
+                    ? Res("WarningBrush", System.Windows.Media.Brushes.DarkOrange)
+                    : Res("MutedBrush", System.Windows.Media.Brushes.Gray)
+            };
+            Grid.SetColumn(right, 1);
+            row.Children.Add(right);
+            _reviewList.Children.Add(row);
+        }
+    }
+
+    /// <summary>把推荐时间填进文本框：只动节次行的时间片段，公共时间行 / 名称 / 其它文字原样保留。</summary>
+    void FillVotes()
+    {
+        if (_votes.Count == 0) return;
+        string current = _tbSheet.Text ?? "";
+        if (_sheetSnapshot == null) _sheetSnapshot = current;
+
+        var byIndex = _votes.ToDictionary(v => v.Index);
+        var lines = ScheduleSheetText.SplitSheetLines(current);
+        int filled = 0, contested = 0;
+        // 时间片段：既认真实 HH:MM-HH:MM，也认插入新行时的 HH:MM-HH:MM 占位符
+        var timeRe = new Regex(@"(\d{1,2}:\d{2}\s*[-~至]\s*\d{1,2}:\d{2}|HH:MM\s*(?:[-~至]\s*HH:MM)?)");
+
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string line = lines[i];
+            if (line.Contains('|')) continue;                       // 公共时间行不动
+            var pm = Regex.Match(line, @"第\s*(\d+)\s*节");
+            if (!pm.Success || !int.TryParse(pm.Groups[1].Value, out int idx)) continue;
+            if (!byIndex.TryGetValue(idx, out var v) || v.TimeRange.Length == 0) continue;
+
+            string rest = line.Substring(pm.Length);
+            var tm = timeRe.Match(rest);
+            lines[i] = tm.Success
+                ? line.Substring(0, pm.Length) + rest.Substring(0, tm.Index) + v.TimeRange + rest.Substring(tm.Index + tm.Length)
+                : line.TrimEnd() + " " + v.TimeRange;
+            filled++;
+            if (v.Contested) contested++;
+        }
+
+        _tbSheet.Text = string.Join("\n", lines);
+        _bUndo.IsEnabled = true;
+        _hint.Text = $"已从「{_sourceLabel}」填入 {filled} 节时间"
+                      + (contested > 0 ? $"（其中 {contested} 节有少数写法，请核对右侧）" : "")
+                      + "；只改了文本框，点「撤销本次填入」可回到填入前。";
+    }
+
+    void UndoFill()
+    {
+        if (_sheetSnapshot == null) return;
+        _tbSheet.Text = _sheetSnapshot;
+        _sheetSnapshot = null;
+        _bUndo.IsEnabled = false;
+        _hint.Text = "已撤销本次填入，文本框回到填入前的内容。";
+    }
+
+    /// <summary>
+    /// r281 诊断探针：多数值填入 / 并列稳定 / 占位符过滤 / 空课表 / Excel 只读 / 撤销。
+    /// <para>全程内存 + 临时 xlsx，不 Show、不写 Store；RESULT=OK 表示通过。</para>
+    /// </summary>
+    internal static string DiagBellExtractProbe()
+    {
+        var sb = new System.Text.StringBuilder();
+        void Say(string key, string val) => sb.AppendLine(key + "=" + val);
+        void Need(bool ok, string why)
+        {
+            if (!ok) throw new Exception(why + " :: " + sb.ToString().Replace("\n", " "));
+        }
+
+        static ScheduleFile MakeSf(int classes, int days, int periods, Func<int, int, int, string> pick)
+        {
+            var sf = new ScheduleFile();
+            for (int c = 0; c < classes; c++)
+            {
+                var cs = new ClassSchedule { ClassName = "八（" + (c + 1) + "）班" };
+                for (int d = 0; d < days; d++)
+                {
+                    var daySlots = new Dictionary<int, List<Lesson>>();
+                    for (int p = 1; p <= periods; p++)
+                        daySlots[p] = new List<Lesson> { new Lesson { Subject = "语文", TimeRange = pick(c, d, p) } };
+                    cs.Data[d] = daySlots;
+                }
+                sf.Classes.Add(cs);
+            }
+            return sf;
+        }
+
+        string sheet = "第1节 07:50-08:30\n大课间 |09:50-10:10|\n第2节 HH:MM-HH:MM\n第3节 10:00-10:40";
+        var tpl = new PeriodTemplate { Name = "探针" };
+        ScheduleSheetText.ParseScheduleSheet(sheet, tpl);
+        var dlg = new PeriodTemplateDialog(tpl, canManageData: true);
+
+        // ① 多数填入：第1节 2:1 分歧；第2节占位符被过滤；第3节全占位符不出结果
+        var sf1 = MakeSf(3, 1, 3, (c, d, p) =>
+            p == 1 ? (c < 2 ? "08:00-08:40" : "08:00-08:45") :
+            p == 2 ? (c == 0 ? "HH:MM-HH:MM" : "09:10-09:50") : "HH:MM-HH:MM");
+        dlg.DiagLoadSource("探针课表", sf1);
+        Say("voteRows", dlg.DiagReviewRows);
+        Need(dlg.DiagReviewRows.Contains("1|08:00-08:40|2|1"), "多数票 / 少数票不对");
+        Need(dlg.DiagReviewRows.Contains("2|09:10-09:50|2|0"), "HH:MM 占位符没被过滤");
+        Need(!dlg.DiagReviewRows.Contains("|3|"), "全占位符的节次不该出结果");
+        Need(dlg.DiagReviewText.Contains("1 节有分歧"), "分歧节数不对：" + dlg.DiagReviewText);
+        Need(dlg.DiagSourceInfo.Contains("探针课表"), "来源文案不对");
+        Need(!dlg.AppliedToSchool, "提取阶段不该写盘");
+        dlg.DiagFill();
+        string filled = dlg.DiagSheet;
+        Say("filled", filled.Replace("\n", "/"));
+        Need(filled.Contains("第1节 08:00-08:40") && filled.Contains("第2节 09:10-09:50"), "填入没生效");
+        Need(filled.Contains("大课间 |09:50-10:10|") && filled.Contains("第3节 10:00-10:40"), "公共时间 / 其它节次被改坏了");
+        Need(dlg.DiagCanUndo, "撤销按钮没亮");
+        dlg.DiagUndo();
+        Need(dlg.DiagSheet == sheet, "撤销没回到填入前");
+
+        // ② 并列取字典序较小者，重复提取结果一致
+        var sf2 = MakeSf(2, 1, 1, (c, d, p) => c == 0 ? "08:00-08:40" : "07:00-07:40");
+        dlg.DiagLoadSource("并列", sf2);
+        string tie = dlg.DiagReviewRows;
+        Say("tie", tie);
+        Need(tie == "1|07:00-07:40|1|1", "并列口径不对");
+        dlg.DiagLoadSource("并列", sf2);
+        Need(dlg.DiagReviewRows == tie, "并列结果不稳定");
+
+        // ③ 空课表：不覆盖文本框、填入按钮保持禁用
+        dlg.DiagLoadSource("空课表", new ScheduleFile());
+        Say("empty", dlg.DiagReviewRows + "/" + dlg.DiagCanFill);
+        Need(dlg.DiagReviewRows.Length == 0 && !dlg.DiagCanFill && dlg.DiagSheet == sheet,
+            "空课表不该覆盖文本框");
+
+        // ④ Excel 来源只读：只解析内存、不写 schedule.json、不改文本框
+        string dataDir = Environment.GetEnvironmentVariable("CB_DATA_DIR") ?? "";
+        string dir = string.IsNullOrWhiteSpace(dataDir) ? Path.GetTempPath() : dataDir;
+        string xlsx = Path.Combine(dir, "cb_r281_probe_" + Guid.NewGuid().ToString("N") + ".xlsx");
+        string sched = Path.Combine(dir, "schedule.json");
+        string before = File.Exists(sched) ? File.ReadAllText(sched) : "<none>";
+        try
+        {
+            using (var wb = new ClosedXML.Excel.XLWorkbook())
+            {
+                var ws = wb.AddWorksheet("七年级总课表");
+                ws.Cell(2, 1).Value = "班名";
+                ws.Cell(2, 2).Value = "星期一(1)";
+                ws.Cell(2, 4).Value = "星期一(2)";
+                ws.Cell(3, 2).Value = "第1节 08:00-08:40";
+                ws.Cell(3, 4).Value = "第1节 08:00-08:40";
+                ws.Cell(4, 1).Value = "八（1）班";
+                ws.Cell(4, 2).Value = "语文｜张老师";
+                ws.Cell(4, 4).Value = "数学｜李老师";
+                wb.SaveAs(xlsx);
+            }
+            dlg.DiagLoadExcel(xlsx);
+            Say("excelRows", dlg.DiagReviewRows);
+            Need(dlg.DiagReviewRows.Contains("1|08:00-08:40|"), "Excel 来源没提取到时间");
+            string after = File.Exists(sched) ? File.ReadAllText(sched) : "<none>";
+            Need(after == before, "读取 Excel 写穿了 schedule.json");
+            Need(dlg.DiagSheet == sheet, "读取 Excel 就改了文本框");
+        }
+        finally
+        {
+            try { File.Delete(xlsx); } catch { }
+        }
+
+        sb.AppendLine("RESULT=OK");
+        return sb.ToString();
     }
 
     // ---------- 保存 ----------

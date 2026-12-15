@@ -1252,7 +1252,14 @@ public partial class ScheduleWindow : Window, IGlassSurface
         // 状态栏的红色「更新失败」只该留到下一次成功：若别的途径（自动更新）已经刷新过数据，这里顺手清掉
         SyncQaFailure(s);
         _semesterStart = s.SemesterStartMonday;
-        _isTeacherMode = string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
+        // r278：显示目标与周课表共用唯一出口（WeekView.ResolveViewTarget）：
+        //   ① 周课表里有会话级「临时看」（别班 / 某位教师）时，悬浮课表同步显示同一个目标；
+        //   ② 否则按持久目标解析 —— 教室机默认认本机锁定班级（遗留 SelectedClass 不带偏），
+        //      只有显式切班（ClassroomFollowSelectedClass=true）才跟 SelectedClass。
+        //   不能直接读 SelectedClass：那样教室机会与周课表在遗留设置下又分叉。
+        var (targetTeacher, targetName) = WeekView.ResolveViewTarget(s);
+        bool sessionTemp = WeekView.HasSessionTempView;
+        _isTeacherMode = targetTeacher;
 
         if (_isTeacherMode)
         {
@@ -1262,17 +1269,20 @@ public partial class ScheduleWindow : Window, IGlassSurface
             {
                 _isTeacherMode = false;
                 _schedule = Store.LoadSchedule();
-                _selectedName = PickName(s.SelectedClass, _schedule, s, teacher: false);
+                _selectedName = PickName(WeekView.ClassViewTarget(s), _schedule, s, teacher: false,
+                                         writeBack: !sessionTemp);
             }
             else
             {
-                _selectedName = PickName(s.SelectedTeacher, _schedule, s, teacher: true);
+                _selectedName = PickName(targetName, _schedule, s, teacher: true,
+                                         writeBack: !sessionTemp);
             }
         }
         else
         {
             _schedule = Store.LoadSchedule();
-            _selectedName = PickName(s.SelectedClass, _schedule, s, teacher: false);
+            _selectedName = PickName(targetName, _schedule, s, teacher: false,
+                                     writeBack: !sessionTemp);
         }
         s.SemesterStartMonday = _semesterStart;
 
@@ -1369,16 +1379,27 @@ public partial class ScheduleWindow : Window, IGlassSurface
         TxtClock.Text = DateTime.Now.ToString(_clockMode == 1 ? "HH:mm" : "HH:mm:ss");
     }
 
+    /// <summary>诊断用（r278）：走一遍真实 Refresh，返回悬浮课表当前显示目标（T:教师 / C:班级）。</summary>
+    internal string DiagRefreshTarget()
+    {
+        Refresh();
+        return (_isTeacherMode ? "T:" : "C:") + _selectedName;
+    }
+
     /// <summary>确保有有效的显示对象；原选中项不存在时自动取第一个并回写设置。</summary>
-    private static string PickName(string? current, ScheduleFile? sf, AppSettings s, bool teacher)    {
+    private static string PickName(string? current, ScheduleFile? sf, AppSettings s, bool teacher, bool writeBack = true)
+    {
         var names = sf?.Classes.Select(c => c.ClassName).Where(n => !string.IsNullOrEmpty(n)).ToList()
                     ?? new List<string>();
         if (!string.IsNullOrEmpty(current) && names.Contains(current)) return current!;
         if (names.Count > 0)
         {
             string first = names[0];
-            if (teacher) s.SelectedTeacher = first; else s.SelectedClass = first;
-            Store.SaveSettings(s);
+            if (writeBack)
+            {
+                if (teacher) s.SelectedTeacher = first; else s.SelectedClass = first;
+                Store.SaveSettings(s);
+            }
             return first;
         }
         return "";
@@ -1425,8 +1446,19 @@ public partial class ScheduleWindow : Window, IGlassSurface
         }
 
         var s = Store.LoadSettings();
-        if (_isTeacherMode) { s.ScheduleKind = "Class"; s.SelectedClass = name; }
-        else { s.ScheduleKind = "Teacher"; s.SelectedTeacher = name; }
+        bool classroom = s.BoardSyncIsClassroom || UserSession.IsStudent;
+        if (_isTeacherMode)
+        {
+            s.ScheduleKind = "Class"; s.SelectedClass = name;
+            if (classroom) s.ClassroomFollowSelectedClass = true;
+        }
+        else
+        {
+            s.ScheduleKind = "Teacher"; s.SelectedTeacher = name;
+            if (classroom) s.ClassroomFollowSelectedClass = false;
+        }
+        // r277：清掉周课表的会话级临时看，持久切换才有机会生效
+        WeekView.ClearSessionBrowse();
         Store.SaveSettings(s);
         AppEvents.RaiseScheduleChanged();   // 本窗与周视图、控制面板下拉都会同步刷新
     }
@@ -3156,13 +3188,32 @@ public partial class ScheduleWindow : Window, IGlassSurface
         MessageBox.Show(msg, "无法修改", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
+    /// <summary>
+    /// 悬浮课表编辑闸（r280）：与周课表共用同一个入口 <see cref="BoardSyncService.CanEditLocalClass"/>。
+    /// <para>返回空串=放行；非空=拒绝原因（临时看只读 / 角色权限 / 本机锁定班白名单失败）。</para>
+    /// </summary>
+    private string EditDenyReason()
+    {
+        // r278：悬浮课表正在镜像周课表的会话级「临时看」时与周课表一样默认只读，
+        // 不能绕开「浏览别班默认只读」的闸直接改别班课表。
+        if (WeekView.HasSessionTempView)
+            return $"正在临时查看「{_selectedName}」的周课表（默认只读）；要修改请先在周课表里点「解除只读」。";
+        if (!BoardSyncService.CanEditLocalClass(_selectedName))
+            return BoardSyncService.DenyEditLocalClass(_selectedName);
+        return "";
+    }
+
+    /// <summary>诊断用：不弹窗，直接取悬浮课表当前编辑闸的结论（空串=可改，否则为拒绝提示）。</summary>
+    internal string DiagEditGateDeny() => EditDenyReason();
+
     private void OpenEditor(PeriodRow row)
     {
         if (string.IsNullOrEmpty(_selectedName)) return;
 
-        if (!UserSession.CanEditClass(_selectedName))
+        string deny = EditDenyReason();
+        if (deny.Length > 0)
         {
-            TipDeny(UserSession.DenyEditClass(_selectedName));
+            TipDeny(deny);
             return;
         }
 
@@ -3181,10 +3232,11 @@ public partial class ScheduleWindow : Window, IGlassSurface
     {
         if (src.Period == tgt.Period || string.IsNullOrEmpty(_selectedName)) return;
 
-        // 班主任只能改自己班；电教管理员（学生）/ 游客不能改任何班
-        if (!UserSession.CanEditClass(_selectedName))
+        // r280：与 OpenEditor / 周课表同一道编辑闸（含临时看只读、角色能力、教室机锁定班白名单）
+        string deny = EditDenyReason();
+        if (deny.Length > 0)
         {
-            TipDeny(UserSession.DenyEditClass(_selectedName));
+            TipDeny(deny);
             return;
         }
 

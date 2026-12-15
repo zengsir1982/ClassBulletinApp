@@ -42,13 +42,17 @@ public static class ReminderService
         try
         {
             var s = Store.LoadSettings();
-            if (string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase))
-                return string.IsNullOrWhiteSpace(s.SelectedTeacher)
+            var (teacher, name) = BoardSyncService.CurrentReminderTarget(s);
+            if (teacher)
+                return string.IsNullOrWhiteSpace(name)
                     ? "我的课表（还没选教师）"
-                    : $"我的课表 · {s.SelectedTeacher}";
-            return string.IsNullOrWhiteSpace(s.SelectedClass)
+                    : $"我的课表 · {name}";
+            // 教室机写清「本机锁定」，免得和设置页那个遗留的 SelectedClass 混淆
+            if (BoardSyncService.IsClassroomMachine && !string.IsNullOrWhiteSpace(name))
+                return $"本班课表（本机锁定）· {name}";
+            return string.IsNullOrWhiteSpace(name)
                 ? "未选择班级（不会提醒）"
-                : $"班级课表 · {s.SelectedClass}";
+                : $"班级课表 · {name}";
         }
         catch { return ""; }
     }
@@ -110,9 +114,9 @@ public static class ReminderService
             var r = s.Reminder ?? new ReminderSettings();
             if (!r.Enabled) return;
 
-            bool teacher = string.Equals(s.ScheduleKind, "Teacher", StringComparison.OrdinalIgnoreCase);
+            // r276：与课表变化提示 / 显示口径共用同一个目标出口（教室机 = 本机锁定班级）
+            var (teacher, name) = BoardSyncService.CurrentReminderTarget(s);
             var schedule = teacher ? Store.LoadTeacherSchedule() : Store.LoadSchedule();
-            string name = teacher ? s.SelectedTeacher : s.SelectedClass;
             if (schedule == null || string.IsNullOrEmpty(name)) return;
 
             var displayDate = BoardBuilder.ResolveDisplayDate(s);
