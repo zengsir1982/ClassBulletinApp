@@ -340,6 +340,7 @@ public partial class NotificationWindow : Window, IGlassSurface
 
         var tt = new TranslateTransform();
         TxtMarquee.RenderTransform = tt;
+        CenterMarqueeText();
         if (tw <= hostW)
         {
             tt.X = (hostW - tw) / 2;   // 装得下就居中，不滚
@@ -418,6 +419,19 @@ public partial class NotificationWindow : Window, IGlassSurface
     internal double DiagMarqueeDuration => _roundDuration;
     internal int DiagMarqueeRoundCount => _roundGen;
     internal int DiagMarqueePickedCount => _roundPicked.Count;
+    // r282：跑马灯文字的真实布局宽度必须 > 视口宽（否则就是又被夹住、只能看到第一屏）
+    internal double DiagMarqueeHostWidth => MarqueeHost?.ActualWidth ?? 0;
+    internal double DiagMarqueeLaidOutWidth => TxtMarquee?.ActualWidth ?? 0;
+
+    /// <summary>r282 诊断：塞一条超长文案并走一遍「量宽 + 居中」，随后由诊断手工触发一次布局。</summary>
+    internal void DiagFillLongMarquee(string text)
+    {
+        if (TxtMarquee == null) return;
+        TxtMarquee.Inlines.Clear();
+        TxtMarquee.Inlines.Add(new Run(text) { FontSize = TxtMarquee.FontSize });
+        TxtMarquee.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        CenterMarqueeText();
+    }
 
     /// <summary>台账变了：不打断正在滚的这一轮，下一轮再重建队列。</summary>
     private void OnNotificationChangedForMarquee() { _roundDirty = true; }
@@ -489,6 +503,7 @@ public partial class NotificationWindow : Window, IGlassSurface
 
             TxtMarquee.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
             double textW = TxtMarquee.DesiredSize.Width;
+            CenterMarqueeText();
             var tt = new TranslateTransform();
             TxtMarquee.RenderTransform = tt;
 
@@ -514,6 +529,22 @@ public partial class NotificationWindow : Window, IGlassSurface
             _roundDuration = dur;
         }
         catch { }
+    }
+
+    /// <summary>
+    /// r282：把跑马灯文字在视口内垂直居中。
+    /// <para>★ 文字现在住在 <c>Canvas</c> 里（不受可用宽度约束，整条真实宽度排版），
+    /// 但 Canvas 子项不吃 <c>VerticalAlignment</c>，只能显式写 <c>Canvas.Top</c>。</para>
+    /// </summary>
+    private void CenterMarqueeText()
+    {
+        if (TxtMarquee == null || MarqueeHost == null) return;
+        double hostH = MarqueeHost.ActualHeight;
+        if (hostH <= 0) hostH = Height;
+        if (double.IsNaN(hostH) || hostH <= 0) return;
+        double textH = TxtMarquee.DesiredSize.Height;
+        if (textH <= 0) return;
+        Canvas.SetTop(TxtMarquee, Math.Max(0, (hostH - textH) / 2));
     }
 
     private void StartIdleTimer(double seconds, int gen)

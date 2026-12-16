@@ -4293,6 +4293,51 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r282：跑马灯「只显示第一屏、后面被截掉」的根因 —— 文字直接做 Grid 子项时被布局夹在
+            //       视口宽里并产生布局裁剪，TranslateTransform 又连裁剪区一起平移，超过一屏的字永远
+            //       画不出来。修法：文字搬进 Canvas（量宽不封顶、按整条真实宽度排版），裁边仍交给外层 Grid。
+            Check("r282 跑马灯整条布局：超一屏的文案不被视口宽夹住（通知条 + 顶栏公告）", () =>
+            {
+                string longText = string.Concat(
+                    Enumerable.Repeat("党员每个月的工作任务：走访自己下派的企业并写走访记录。", 6));
+
+                // ① 悬浮通知条：布局后文字 ActualWidth 必须远大于视口宽（修前被夹成 hostW）
+                var nw = new NotificationWindow { Width = 760, Height = 36, Left = 0, Top = 0 };
+                var nroot = nw.Content as FrameworkElement;
+                if (nroot == null) throw new Exception("通知窗没有 Content");
+                nroot.Measure(new System.Windows.Size(760, 36));
+                nroot.Arrange(new Rect(0, 0, 760, 36));
+                nroot.UpdateLayout();
+                nw.DiagFillLongMarquee(longText);
+                nroot.Measure(new System.Windows.Size(760, 36));
+                nroot.Arrange(new Rect(0, 0, 760, 36));
+                nroot.UpdateLayout();
+                double nh = nw.DiagMarqueeHostWidth, nt = nw.DiagMarqueeLaidOutWidth;
+                if (nh <= 100) throw new Exception("通知条视口宽异常：" + nh);
+                if (nt < nh * 2)
+                    throw new Exception($"通知条文字仍被视口夹住：布局宽 {nt:0.#}，视口 {nh:0.#}");
+
+                // ② 顶栏公告：同一口径
+                var mw = new MainWindow { InitialTabIndex = 9 };
+                var mroot = mw.Content as FrameworkElement;
+                if (mroot == null) throw new Exception("主窗没有 Content");
+                mroot.Measure(new System.Windows.Size(1400, 860));
+                mroot.Arrange(new Rect(0, 0, 1400, 860));
+                mroot.UpdateLayout();
+                mw.DiagFillLongAnnounce(longText);
+                mroot.Measure(new System.Windows.Size(1400, 860));
+                mroot.Arrange(new Rect(0, 0, 1400, 860));
+                mroot.UpdateLayout();
+                double ah = mw.DiagAnnounceHostWidth, at = mw.DiagAnnounceLaidOutWidth;
+                if (ah <= 50) throw new Exception("顶栏公告视口宽异常：" + ah);
+                if (at < ah * 2)
+                    throw new Exception($"顶栏公告文字仍被视口夹住：布局宽 {at:0.#}，视口 {ah:0.#}");
+
+                nw.Close();
+                mw.Close();
+                return null;
+            });
+
             // r269：贴桌面展示态「只留卡片」+ 顶栏换成身份名 —— 且编辑态 / 退出必须原样还回来。
             Check("r270 贴桌面：顶栏做通知公告 + 页头合成一行（编辑态还原 + 刷新不覆盖）", () =>
             {

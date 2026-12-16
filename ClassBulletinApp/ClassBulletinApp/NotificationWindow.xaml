@@ -23,11 +23,18 @@
                     VerticalAlignment="Center" Margin="0,0,6,0" Padding="8,3" FontSize="12"
                     Background="#33FFFFFF" Foreground="White" BorderBrush="#66FFFFFF"
                     ToolTip="点「自动隐藏」可切换为靠边自动隐藏（鼠标移到屏幕边沿滑出）；点「常驻显示」则始终常驻屏幕最前"/>
+            <!-- ★ r282 跑马灯必须放在 Canvas 里：TextBlock 直接做 Grid 子项时，布局按视口宽（hostW）
+                 把它夹住并产生「布局裁剪」，而 TranslateTransform 会连裁剪区一起平移 ——
+                 结果永远只看得见第一屏、后面的字整段画不出来（r273 按轮滚后超一屏的文案就露馅）。
+                 Canvas 量宽不封顶，文字按真实整条宽度排版；裁边由外层 Grid 的 ClipToBounds 负责。
+                 垂直居中不能靠 VerticalAlignment（Canvas 不认），由代码写 Canvas.Top（见 CenterMarqueeText）。 -->
             <Grid x:Name="MarqueeHost" Grid.Column="1" ClipToBounds="True">
-                <TextBlock x:Name="TxtMarquee" VerticalAlignment="Center" Foreground="#FFFFFF"
-                           FontWeight="Medium" TextWrapping="NoWrap" Padding="0,0,0,0">
-                    暂无通知
-                </TextBlock>
+                <Canvas x:Name="MarqueeCanvas">
+                    <TextBlock x:Name="TxtMarquee" Foreground="#FFFFFF"
+                               FontWeight="Medium" TextWrapping="NoWrap" Padding="0,0,0,0">
+                        暂无通知
+                    </TextBlock>
+                </Canvas>
             </Grid>
             <!-- ★ 停止播报圆钮（r264）：只在有播报 / 静音时出现，平时整颗收起不占位。
                  贴桌面沉底时顶部播报条刻意不悬浮，这里就是那种形态下唯一「就地按停」的入口。

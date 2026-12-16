@@ -2259,6 +2259,35 @@ public partial class MainWindow : Window
     internal double DiagAnnounceTargetX => _announceTargetX;
     internal double DiagAnnounceDuration => _announceDuration;
     internal int DiagAnnounceRoundCount => _announceGen;
+    // r282：公告文字的真实布局宽度必须 > 视口宽（否则又是被夹成视口、只显示第一屏）
+    internal double DiagAnnounceHostWidth => AnnounceHost?.ActualWidth ?? 0;
+    internal double DiagAnnounceLaidOutWidth => TxtAnnounce?.ActualWidth ?? 0;
+
+    /// <summary>r282 诊断：让顶栏公告显示一条超长文字，随后由诊断手工触发布局再读宽度。</summary>
+    internal void DiagFillLongAnnounce(string text)
+    {
+        if (TxtAnnounce == null || TitleBarAnnounce == null) return;
+        TitleBarAnnounce.Visibility = Visibility.Visible;
+        TxtAnnounce.Inlines.Clear();
+        TxtAnnounce.Inlines.Add(new Run(text));
+        TxtAnnounce.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        CenterAnnounceText();
+    }
+
+    /// <summary>
+    /// r282：顶栏公告文字垂直居中。★ 文字住在 Canvas 里（整条真实宽度排版、不被视口夹住），
+    /// Canvas 子项不认 VerticalAlignment，只能显式写 Canvas.Top。
+    /// </summary>
+    private void CenterAnnounceText()
+    {
+        if (TxtAnnounce == null || AnnounceHost == null) return;
+        double hostH = AnnounceHost.ActualHeight;
+        if (hostH <= 0 && TitleBar != null) hostH = TitleBar.ActualHeight;
+        if (hostH <= 0) hostH = 40;
+        double textH = TxtAnnounce.DesiredSize.Height;
+        if (textH <= 0) return;
+        Canvas.SetTop(TxtAnnounce, Math.Max(0, (hostH - textH) / 2));
+    }
 
     private void StartAnnounceMarquee() => BuildAnnounceRound(keepCursor: false);
 
@@ -2340,6 +2369,7 @@ public partial class MainWindow : Window
 
             TxtAnnounce.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
             double textW = TxtAnnounce.DesiredSize.Width;
+            CenterAnnounceText();
             var tt = TxtAnnounce.RenderTransform as TranslateTransform;
             if (tt == null) { tt = new TranslateTransform(); TxtAnnounce.RenderTransform = tt; }
             tt.BeginAnimation(TranslateTransform.XProperty, null);

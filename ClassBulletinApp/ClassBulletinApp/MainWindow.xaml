@@ -345,12 +345,16 @@
                                            FontSize="13" VerticalAlignment="Center"
                                            Foreground="{DynamicResource TitleBarBodyBrush}"/>
                             </StackPanel>
+                            <!-- ★ r282 同通知条：跑马灯文字必须在 Canvas 里排版，Grid 子项会被夹成视口宽
+                                 并产生布局裁剪，平移时裁剪区跟着走 → 只显示第一屏、后半截永远出不来。 -->
                             <Grid x:Name="AnnounceHost" Grid.Column="1" ClipToBounds="True"
                                   SizeChanged="AnnounceHost_SizeChanged">
-                                <TextBlock x:Name="TxtAnnounce" VerticalAlignment="Center"
-                                           TextWrapping="NoWrap" FontSize="20"
-                                           Foreground="{DynamicResource TitleBarInkBrush}"
-                                           TextTrimming="None"/>
+                                <Canvas x:Name="AnnounceCanvas">
+                                    <TextBlock x:Name="TxtAnnounce"
+                                               TextWrapping="NoWrap" FontSize="20"
+                                               Foreground="{DynamicResource TitleBarInkBrush}"
+                                               TextTrimming="None"/>
+                                </Canvas>
                             </Grid>
                         </Grid>
 

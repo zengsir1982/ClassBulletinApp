@@ -1841,6 +1841,11 @@ public partial class WeekView : System.Windows.Controls.UserControl
     /// </summary>
     internal string DiagFloatSyncProbe()
     {
+        // 本探针要连续切目标、多次 Rebuild，耗时可能跨过 LoadSettings 的 2 秒缓存期；
+        // 只在数据副本（CB_DATA_DIR）上允许真落盘，避免内存改动被过期重读冲掉造成假红（与 r278 同口径）。
+        string cbEnv = (Environment.GetEnvironmentVariable("CB_DATA_DIR") ?? "").Trim();
+        bool prevPersist = Store.EnablePersistence, prevSuppress = Store.SuppressWrites;
+        if (cbEnv.Length > 0) { Store.EnablePersistence = true; Store.SuppressWrites = false; }
         var s0 = Store.LoadSettings();
         string kind0 = s0.ScheduleKind ?? "", cls0 = s0.SelectedClass ?? "", tch0 = s0.SelectedTeacher ?? "";
         string key0 = s0.BoardSyncClassKey ?? "";
@@ -1870,6 +1875,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
             s0.ClassroomFollowSelectedClass = false;
             s0.ScheduleKind = "Class";
             s0.SelectedClass = own;
+            Store.SaveSettings(s0);
             AppEvents.RaiseScheduleChanged();
             Rebuild();
             bool defaultOwn = !ViewIsTeacherMode && string.Equals(ViewClassName, own, StringComparison.Ordinal);
@@ -1878,11 +1884,13 @@ public partial class WeekView : System.Windows.Controls.UserControl
 
             // 真机遗留字段：SelectedClass 停在别班、标记未开 → 周课表仍认本班，不被带偏
             s0.SelectedClass = other;
+            Store.SaveSettings(s0);
             Rebuild();
             bool legacyIgnored = !ViewIsTeacherMode && string.Equals(ViewClassName, own, StringComparison.Ordinal);
             sb.AppendLine($"legacyIgnored={legacyIgnored}");
             ok &= legacyIgnored;
             s0.SelectedClass = own;
+            Store.SaveSettings(s0);
             Rebuild();
 
             // ① 先制造「临时看别班」残留，再模拟悬浮课表切教师：会话值必须被清掉
@@ -1890,6 +1898,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
             s0.ScheduleKind = "Teacher";
             s0.SelectedTeacher = teacher;
             WeekView.ClearSessionBrowse();          // 悬浮课表切换入口会做这一步
+            Store.SaveSettings(s0);
             AppEvents.RaiseScheduleChanged();
             Rebuild();
             bool teacherWins = ViewIsTeacherMode && string.Equals(ViewClassName, teacher, StringComparison.Ordinal);
@@ -1901,6 +1910,7 @@ public partial class WeekView : System.Windows.Controls.UserControl
             s0.SelectedClass = other;
             s0.ClassroomFollowSelectedClass = true;
             WeekView.ClearSessionBrowse();
+            Store.SaveSettings(s0);
             AppEvents.RaiseScheduleChanged();
             Rebuild();
             bool classWins = !ViewIsTeacherMode && string.Equals(ViewClassName, other, StringComparison.Ordinal);
@@ -1930,6 +1940,8 @@ public partial class WeekView : System.Windows.Controls.UserControl
             ClearSessionBrowse();
             Store.SaveSettings(sr);
             AppEvents.RaiseScheduleChanged();
+            Store.EnablePersistence = prevPersist;
+            Store.SuppressWrites = prevSuppress;
         }
         sb.AppendLine("RESULT=" + (ok ? "OK" : "FAIL"));
         return sb.ToString();
