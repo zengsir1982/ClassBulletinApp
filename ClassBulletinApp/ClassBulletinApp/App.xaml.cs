@@ -143,6 +143,36 @@ public partial class App : System.Windows.Application
     /// </summary>
     internal static string? DiagDataDir { get; private set; }
 
+    /// <summary>
+    /// 规范安装器记录的数据目录：必须是绝对路径。接受两端空白和引号，
+    /// 这样注册表里手工带引号写进去也不会让 Store.AppDir 变成奇怪的相对路径。
+    /// </summary>
+    internal static string? NormalizeDataDir(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var v = raw.Trim().Trim('"');
+        if (v.Length == 0 || !Path.IsPathRooted(v)) return null;
+        try { return Path.GetFullPath(v); }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// 正式安装的数据目录登记。安装包写入 HKCU\Software\ClassBulletinApp\DataDir；
+    /// 用注册表而不是安装目录里的文本文件，是为了避免中文路径在 ANSI / UTF-8 之间被写坏。
+    /// </summary>
+    internal static string? InstalledDataDirFromRegistry()
+    {
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\ClassBulletinApp"))
+            {
+                var raw = key?.GetValue("DataDir") as string;
+                return NormalizeDataDir(raw);
+            }
+        }
+        catch { return null; }
+    }
+
     /// <summary>诊断用：某个窗口句柄当前是否处于"可用"状态（被 ShowDialog 禁用就是 false）。</summary>
     [DllImport("user32.dll")]
     private static extern bool IsWindowEnabled(IntPtr hWnd);
@@ -152,15 +182,22 @@ public partial class App : System.Windows.Application
         IsDiagnostic = e.Args.Length >= 1
                        && e.Args[0].StartsWith("--", StringComparison.Ordinal);
 
-        // 诊断 / 测试：CB_DATA_DIR 可把数据目录指到别处。
+        // 诊断 / 测试：CB_DATA_DIR 可把数据目录指到别处，且优先级高于正式安装登记。
         // 典型用法：复制一份真实配置到临时目录再跑截图 / 渲染，既能看到真实数据，又不会改动用户的 settings.json。
+        // 正式安装：安装包在 HKCU 写入 DataDir，程序从这里读取；默认仍是 %APPDATA%\ClassBulletinApp。
         try
         {
-            var dataDir = Environment.GetEnvironmentVariable("CB_DATA_DIR");
-            if (!string.IsNullOrWhiteSpace(dataDir))
+            var diagDir = Environment.GetEnvironmentVariable("CB_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(diagDir))
             {
-                DiagDataDir = dataDir!.Trim().Trim('"');
+                DiagDataDir = diagDir!.Trim().Trim('"');
                 Store.SetAppDir(DiagDataDir);
+            }
+            else
+            {
+                var installed = InstalledDataDirFromRegistry();
+                if (!string.IsNullOrWhiteSpace(installed))
+                    Store.SetAppDir(installed);
             }
         }
         catch { }
@@ -2068,6 +2105,17 @@ public partial class App : System.Windows.Application
                 sb.AppendLine($"同名进程   ：{sameProc} 个"
                               + (sameProc > 1 ? "（★ 多个实例在写同一份 settings.json）" : ""));
                 Flush();
+
+                // ── 安装器登记的数据目录：只接受绝对路径，诊断变量仍单独走 CB_DATA_DIR ──
+                string quotedDataDir = "\"D:\\CB Data\"";
+                Check("安装数据目录登记：绝对路径去引号",
+                      NormalizeDataDir("  " + quotedDataDir + "  ") == Path.GetFullPath("D:\\CB Data"),
+                      NormalizeDataDir(quotedDataDir) ?? "(null)");
+                Check("安装数据目录登记：相对路径拒绝", NormalizeDataDir("..\\bad-dir") == null);
+                string? regDataDir = InstalledDataDirFromRegistry();
+                Check("安装数据目录登记：注册表值无效时不污染 Store",
+                      regDataDir == null || Path.IsPathRooted(regDataDir),
+                      regDataDir ?? "(未登记)");
 
                 Directory.CreateDirectory(tmpDir);
                 Store.SetAppDir(tmpDir);

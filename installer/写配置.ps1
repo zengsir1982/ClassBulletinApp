@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    班级公布栏 · 教室机本机配置写入（认班 / 订阅 / 数据源 / 开机错峰）。
+    班级公布栏 · 教室机本机配置写入（班级码认班 / 订阅 / 数据源 / 开机错峰）。
 
 .DESCRIPTION
     只写 settings.json，**绝不碰 users.json**（账号表保留）。
@@ -10,41 +10,71 @@
          都还在 settings.json 里，整体覆盖会把它们清掉。
       2. SelectedClass 与 BoardSyncClassKey 必须同值 —— 前者是「顶栏显示哪个班」，
          后者是「这台机订阅哪个班」，两个不一致就会出现「显示 A、判 A 的作业」。
-      3. UpdateStartupDelaySeconds 按机器名散列到 30~150 秒 —— 90 台同时开机
+      3. 认班不依赖机器名清单：给 -Class 就直接写；不给就从同目录 classes.csv
+         按班级码 / 菜单序号选一次。机器名只用于第 4 条的错峰，不需要人工维护。
+      4. UpdateStartupDelaySeconds 按机器名散列到 30~150 秒 —— 90 台同时开机
          如果同一秒登录 FTP，突发比稳态更容易打爆。
-      4. 只改下面「受管字段」这几项，其余一切原样保留。
-      5. 先备份、后原子写（tmp → Move），写完回读校验，校验不过就报错退出。
+      5. 只改下面「受管字段」这几项，其余一切原样保留。
+      6. 先备份、后原子写（tmp → Move），写完回读校验，校验不过就报错退出。
+      7. 本轮不写 DeskPin*：贴桌面仍按现有首次询问 / 本机设置处理。
 
 .PARAMETER Class
     本班名称，必须与课表里的班级名**完全一致**（含括号、年级前缀），
     例如 "八年级(22)班"。写错就会出现「显示这个班、课表却是空的」。
+    不给本参数时，按 -ClassList 交互选择班级码 / 序号。
+
+.PARAMETER ClassList
+    班级清单 CSV，默认脚本同目录 classes.csv。列：Code,Class,Note。
+    Class 列必须与课表里的班级名完全一致；Note 只是给人看的备注。
+
+.PARAMETER DataDir
+    数据目录，默认读安装包登记 HKCU:\Software\ClassBulletinApp\DataDir；
+    没登记时退回 %APPDATA%\ClassBulletinApp。settings.json 会写到这个目录。
+
+.PARAMETER ClassCode
+    直接按班级码取班级，便于一条命令部署（例如 deploy.cmd 2201）。
+
+.PARAMETER ListClasses
+    只列出班级码表并退出，不写任何文件。
 
 .PARAMETER SettingsPath
     要写的 settings.json。默认 %APPDATA%\ClassBulletinApp\settings.json。
-    想先试一试又不影响真机，就指到一个副本上（见 .EXAMPLE 2）。
+    想先试一试又不影响真机，就指到一个副本上（见 .EXAMPLE 3）。
 
 .PARAMETER DryRun
-    只看会改成什么，不落盘。第一次跑建议先加这个。
+    只看会改成什么，不落盘。第一次跑建议先加这个，或双击 deploy-check.cmd。
 
 .EXAMPLE
-    # 1) 先在真机上干跑，看会改成什么
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\写配置.ps1 -Class "八年级(22)班" -DryRun
+    # 1) 先列班级码表
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\写配置.ps1 -ListClasses
 
 .EXAMPLE
-    # 2) 拿一份副本试，完全不动真机配置
+    # 2) 按班级码干跑，不动真机配置
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\写配置.ps1 -ClassCode 2201 -DryRun
+
+.EXAMPLE
+    # 3) 拿一份副本试，完全不动真机配置
     $d = Join-Path $env:TEMP 'cb-try'
     New-Item -ItemType Directory -Force $d | Out-Null
     Copy-Item "$env:APPDATA\ClassBulletinApp\settings.json" "$d\settings.json"
     powershell -NoProfile -ExecutionPolicy Bypass -File .\写配置.ps1 -Class "八年级(22)班" -SettingsPath "$d\settings.json"
 
 .EXAMPLE
-    # 3) 真机认班（管理员在教室里跑这一条；换班也是重跑这一条）
+    # 4) 真机认班（管理员在教室里跑；双击 deploy.cmd 时不用手输班名）
     powershell -NoProfile -ExecutionPolicy Bypass -File .\写配置.ps1 -Class "八年级(22)班"
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
+    [Parameter(Position = 0)]
     [string]$Class,
+
+    [string]$ClassCode,
+
+    [string]$ClassList,
+
+    [string]$DataDir,
+
+    [switch]$ListClasses,
 
     [string]$SettingsPath,
 
@@ -66,16 +96,128 @@ function Write-Step($text) { Write-Host "  $text" -ForegroundColor Gray }
 function Write-Ok($text)   { Write-Host "  $text" -ForegroundColor Green }
 function Write-Warn($text) { Write-Host "  $text" -ForegroundColor Yellow }
 
+# ---------- 0. 认班：命令行 / 班级码 / 交互菜单 ----------
+function Get-ClassRows([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path $path)) { return @() }
+    try { $items = @(Import-Csv -Path $path -Encoding UTF8) }
+    catch { throw "读班级清单失败：$path`n$($_.Exception.Message)" }
+    $rows = @()
+    foreach ($it in $items) {
+        $code = "$($it.Code)".Trim()
+        $cls  = "$($it.Class)".Trim()
+        if ($cls.Length -eq 0) { continue }
+        $rows += [pscustomobject]@{
+            Code = $code
+            Class = $cls
+            Note = "$($it.Note)".Trim()
+        }
+    }
+    return $rows
+}
+
+function Show-ClassRows($rows, [string]$path) {
+    if ($rows.Count -eq 0) {
+        Write-Warn "班级清单为空或不存在：$path"
+        Write-Warn "请复制 classes.example.csv 为 classes.csv，并把 Class 列改成课表里的真实班名。"
+        return
+    }
+    Write-Host ""
+    Write-Host "可选班级（$path）：" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $r = $rows[$i]
+        $tail = if ($r.Note) { "  $($r.Note)" } else { "" }
+        Write-Host ("  {0,2}) [{1}] {2}{3}" -f ($i + 1), $r.Code, $r.Class, $tail)
+    }
+}
+
+function Resolve-ClassFromRows($rows, [string]$key) {
+    if ([string]::IsNullOrWhiteSpace($key)) { return $null }
+    $k = $key.Trim()
+    $byCode = @($rows | Where-Object { $_.Code -ieq $k })
+    if ($byCode.Count -eq 1) { return $byCode[0] }
+    $num = 0
+    if ([int]::TryParse($k, [ref]$num) -and $num -ge 1 -and $num -le $rows.Count) {
+        return $rows[$num - 1]
+    }
+    return $null
+}
+
+if ([string]::IsNullOrWhiteSpace($ClassList)) {
+    $ClassList = Join-Path $PSScriptRoot 'classes.csv'
+} elseif (-not [System.IO.Path]::IsPathRooted($ClassList)) {
+    $ClassList = Join-Path $PSScriptRoot $ClassList
+}
+$classRows = @(Get-ClassRows $ClassList)
+$classSource = '命令行'
+
+if ($ListClasses) {
+    Show-ClassRows $classRows $ClassList
+    exit 0
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ClassCode)) {
+    $hit = Resolve-ClassFromRows $classRows $ClassCode
+    if ($null -eq $hit) {
+        Show-ClassRows $classRows $ClassList
+        throw "班级码「$ClassCode」不在班级清单里：$ClassList"
+    }
+    $Class = $hit.Class
+    $classSource = "班级清单（码 $ClassCode）"
+} elseif ([string]::IsNullOrWhiteSpace($Class)) {
+    if ($classRows.Count -eq 0) {
+        throw "没有给 -Class，也没找到班级清单：$ClassList`n请复制 classes.example.csv 为 classes.csv 并填好真实班名。"
+    }
+    Show-ClassRows $classRows $ClassList
+    $answer = (Read-Host "请输入班级码或菜单序号").Trim()
+    if ($answer.Length -eq 0) { throw "没有选择班级，已退出。" }
+    $hit = Resolve-ClassFromRows $classRows $answer
+    if ($null -eq $hit) { throw "输入的班级码 / 序号无效：$answer" }
+    $Class = $hit.Class
+    $classSource = "班级清单（交互选择 $answer）"
+} elseif ($Class -match '^\d{2,6}$') {
+    # deploy.cmd 2201：位置参数直接当班级码用，省得实施人员手输中文班名
+    $keyUsed = $Class
+    $hit = Resolve-ClassFromRows $classRows $keyUsed
+    if ($null -eq $hit) {
+        Show-ClassRows $classRows $ClassList
+        throw "班级码「$keyUsed」不在班级清单里：$ClassList"
+    }
+    $Class = $hit.Class
+    $classSource = "班级清单（码 $keyUsed）"
+}
+
 # ---------- 1. 参数校验 ----------
-$Class = ($Class -replace '\s+', '').Trim()
+if ($classSource -eq '命令行') {
+    # 手输时沿用旧口径：去掉内部空白，避免课表班名带空格导致写错
+    $Class = ($Class -replace '\s+', '').Trim()
+} else {
+    # 从 classes.csv 选出来的班名保持清单原样，和课表 Classes[].Name 一致
+    $Class = "$Class".Trim()
+}
 if ($Class.Length -eq 0) { throw "本班名称不能为空。" }
 if ($Class.Length -gt 24) { throw "本班名称太长（$($Class.Length) 字），课表里不会有这种班名。" }
 if ($Class -match '[\\/:*?"<>|]') { throw "本班名称里有非法字符：$Class" }
 
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# 安装包把正式数据目录登记在 HKCU；没装过 / 老安装则退回默认 AppData。
+if ([string]::IsNullOrWhiteSpace($DataDir)) {
+    try {
+        $reg = Get-ItemProperty -Path 'HKCU:\Software\ClassBulletinApp' -Name 'DataDir' -ErrorAction Stop
+        $regDir = "$($reg.DataDir)".Trim().Trim('"')
+        if ($regDir.Length -gt 0 -and [System.IO.Path]::IsPathRooted($regDir)) {
+            $DataDir = $regDir
+        }
+    } catch { }
+}
+if ([string]::IsNullOrWhiteSpace($DataDir)) {
+    $DataDir = Join-Path $env:APPDATA 'ClassBulletinApp'
+}
+
 if (-not $SettingsPath -or $SettingsPath.Trim().Length -eq 0) {
-    $SettingsPath = Join-Path (Join-Path $env:APPDATA 'ClassBulletinApp') 'settings.json'
+    $SettingsPath = Join-Path $DataDir 'settings.json'
 } elseif (-not [System.IO.Path]::IsPathRooted($SettingsPath)) {
-    $SettingsPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) $SettingsPath
+    $SettingsPath = Join-Path $scriptDir $SettingsPath
 }
 $dir = Split-Path -Parent $SettingsPath
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -84,6 +226,8 @@ Write-Host ""
 Write-Host "班级公布栏 · 本机配置写入" -ForegroundColor Cyan
 Write-Host "=============================================="
 Write-Step "要写的配置：$SettingsPath"
+Write-Step "数据目录  ：$DataDir"
+Write-Step "认班来源  ：$classSource"
 Write-Step "本班      ：$Class"
 Write-Step "数据源    ：FTP  $FtpUrl  （账号 $FtpUser）"
 
@@ -258,4 +402,4 @@ Write-Ok "已写入 $SettingsPath"
 Write-Ok "显示班级 = 订阅班级 = $Class（同值，不会串台）"
 Write-Host ""
 Write-Host "重启「班级公布栏」后生效。" -ForegroundColor Cyan
-Write-Host "换班 / 填错：重跑本脚本并换 -Class 参数即可，两个字段会一起改。" -ForegroundColor Gray
+Write-Host "换班 / 填错：改 classes.csv 后重跑 deploy.cmd；也可直接传 -Class，两个字段会一起改。" -ForegroundColor Gray

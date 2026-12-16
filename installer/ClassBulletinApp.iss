@@ -3,7 +3,7 @@
 ; 前置：先执行 publish，生成 ..\dist\portable 目录
 
 #define MyAppName      "班级公布栏"
-#define MyAppVersion   "1.0.50"
+#define MyAppVersion   "1.0.51"
 #define MyAppPublisher "逆流的鱼"
 #define MyAppURL       ""
 #define MyAppExeName   "ClassBulletinApp.exe"
@@ -21,7 +21,8 @@ VersionInfoDescription=教室多媒体屏班级公布栏
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-DisableDirPage=auto
+; 教室机可能把程序放到空间较大的盘（如 D 盘）：每次安装都显示目录页，静默安装仍可用 /DIR=
+DisableDirPage=no
 LicenseFile=
 OutputDir=..\dist
 OutputBaseFilename=ClassBulletinApp-{#MyAppVersion}-setup-win-x64
@@ -74,6 +75,110 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Fla
 [Code]
 var
   DeleteUserData: Boolean;
+  DataDirPage: TInputDirWizardPage;
+  DataDirAutoValue: string;
+  DataDirFromRegistry: Boolean;
+  UninstallDataDir: string;
+
+function CleanDir(const S: string): string;
+begin
+  Result := S;
+  while (Length(Result) > 0) and (Result[Length(Result)] = '\') do
+    SetLength(Result, Length(Result) - 1);
+end;
+
+function CurrentSiblingDataDir: string;
+begin
+  // 只在进入数据目录页之后调用；此时安装目录页已经存在，DirEdit 是可用的
+  Result := CleanDir(WizardForm.DirEdit.Text) + '数据';
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  // 从「选择安装位置」离开时，按当前安装目录推导数据目录默认值
+  if (CurPageID = wpSelectDir) and (not DataDirFromRegistry) then begin
+    DataDirPage.Values[0] := CurrentSiblingDataDir;
+    DataDirAutoValue := DataDirPage.Values[0];
+  end;
+end;
+
+function InstalledDataDir: string;
+var
+  S: string;
+begin
+  S := '';
+  if RegQueryStringValue(HKCU, 'Software\ClassBulletinApp', 'DataDir', S) then
+    Result := CleanDir(S)
+  else
+    Result := ExpandConstant('{userappdata}\ClassBulletinApp');
+end;
+
+procedure InitDataDirPage;
+var
+  S: string;
+begin
+  DataDirPage := CreateInputDirPage(wpSelectDir,
+    '选择数据保存位置',
+    '课表、设置、账号和备份将保存在这里',
+    '建议放在剩余空间较大的盘。安装时会把旧数据复制过来，C 盘原目录会保留。',
+    False, '');
+  DataDirPage.Add('');
+  // 升级安装沿用上次登记；全新安装先留空，离开安装目录页时再按当前安装目录推导
+  S := '';
+  DataDirFromRegistry := RegQueryStringValue(HKCU, 'Software\ClassBulletinApp', 'DataDir', S);
+  if DataDirFromRegistry then
+    DataDirPage.Values[0] := CleanDir(S)
+  else
+    DataDirPage.Values[0] := '';
+end;
+
+procedure InitializeWizard;
+begin
+  InitDataDirPage;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  S: string;
+begin
+  if DataDirPage = nil then Exit;
+  if CurPageID = DataDirPage.ID then begin
+    if not DataDirFromRegistry then begin
+      S := CurrentSiblingDataDir;
+      if (DataDirPage.Values[0] = '') or (DataDirPage.Values[0] = DataDirAutoValue) then
+        DataDirPage.Values[0] := S;
+      DataDirAutoValue := S;
+    end;
+  end;
+end;
+
+procedure CopyOldDataIfNeeded(const NewDir: string);
+var
+  OldDir, Cmd: string;
+  RC: Integer;
+begin
+  OldDir := ExpandConstant('{userappdata}\ClassBulletinApp');
+  if not DirExists(OldDir) then Exit;
+  if CompareText(CleanDir(OldDir), CleanDir(NewDir)) = 0 then Exit;
+  if FileExists(AddBackslash(NewDir) + 'settings.json') then Exit;
+  ForceDirectories(NewDir);
+  Cmd := '"' + OldDir + '\*" "' + NewDir + '\" /E /I /H /Y /K /Q';
+  Exec('xcopy.exe', Cmd, '', SW_HIDE, ewWaitUntilTerminated, RC);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  D: string;
+begin
+  if CurStep = ssPostInstall then begin
+    D := CleanDir(DataDirPage.Values[0]);
+    if D = '' then D := CleanDir(ExpandConstant('{app}')) + '数据';
+    CopyOldDataIfNeeded(D);
+    ForceDirectories(D);
+    RegWriteStringValue(HKCU, 'Software\ClassBulletinApp', 'DataDir', D);
+  end;
+end;
 
 // 安装 / 升级前先结束常驻进程（关闭按钮只是隐藏，进程仍在托盘里占用文件）。
 // 不结束的话升级时会撞上"文件正在使用"，要么弹窗要用户手动关，要么装到一半失败。
@@ -90,6 +195,8 @@ var
   RC: Integer;
   Res: Integer;
 begin
+  UninstallDataDir := InstalledDataDir;
+
   // 程序常驻托盘（关闭只隐藏不退出），卸载前先强制结束，解除文件占用
   Exec('taskkill.exe', '/f /im ClassBulletinApp.exe', '', SW_HIDE, ewWaitUntilTerminated, RC);
 
@@ -105,7 +212,8 @@ begin
   // 卸载窗体(UninstallProgressForm)不支持向导页，改用系统消息框询问。
   // 用 MB_YESNO + MB_DEFBUTTON2 让「否」(保留用户数据) 预聚焦，最安全，避免误删。
   Res := MsgBox('是否一并删除用户数据？' + #13#10#13#10 +
-    '用户数据位于 AppData\Roaming\ClassBulletinApp，包含：课表、设置、作业公示、缺交名单、桌面背景图。' + #13#10#13#10 +
+    '数据目录：' + UninstallDataDir + #13#10 +
+    '包含：课表、设置、账号、作业公示、缺交名单、备份、桌面背景图。' + #13#10#13#10 +
     '• 选「是」：彻底无残留（删除程序及全部用户数据，重装需重新导入课表）' + #13#10 +
     '• 选「否」：仅删除程序，保留用户数据（重装免重新导入，推荐）',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2);
@@ -123,6 +231,8 @@ begin
   // 仅当「桌面背景」当前正生效时才恢复原始壁纸，避免误改用户原有壁纸
   Ps :=
     '$d = Join-Path $env:APPDATA "ClassBulletinApp"' + #13#10 +
+    '$reg = Get-ItemProperty -Path "HKCU:\Software\ClassBulletinApp" -Name "DataDir" -ErrorAction SilentlyContinue' + #13#10 +
+    'if ($reg -and $reg.DataDir) { $d = $reg.DataDir }' + #13#10 +
     '$set = Join-Path $d "settings.json"' + #13#10 +
     '$bp = Join-Path $d "desktop_backdrop.png"' + #13#10 +
     'if (-not (Test-Path $set)) { exit }' + #13#10 +
@@ -167,7 +277,10 @@ begin
     // 3) 按用户在弹窗中的选择决定是否删除用户数据
     if UninstallSilent then
       DeleteUserData := False;   // 静默卸载默认保留用户数据
-    if DeleteUserData then
-      DelTree(ExpandConstant('{userappdata}\ClassBulletinApp'), True, True, True);
+    if DeleteUserData then begin
+      if UninstallDataDir <> '' then
+        DelTree(UninstallDataDir, True, True, True);
+      RegDeleteValue(HKCU, 'Software\ClassBulletinApp', 'DataDir');
+    end;
   end;
 end;
