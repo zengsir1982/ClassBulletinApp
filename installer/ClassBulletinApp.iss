@@ -3,7 +3,7 @@
 ; 前置：先执行 publish，生成 ..\dist\portable 目录
 
 #define MyAppName      "班级公布栏"
-#define MyAppVersion   "1.0.51"
+#define MyAppVersion   "1.0.52"
 #define MyAppPublisher "逆流的鱼"
 #define MyAppURL       ""
 #define MyAppExeName   "ClassBulletinApp.exe"
@@ -18,7 +18,9 @@ AppPublisher={#MyAppPublisher}
 VersionInfoVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=教室多媒体屏班级公布栏
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+; C 盘是系统盘、教室机普遍偏小：默认装 D 盘根目录（数据目录默认 D:\班级公布栏数据）。
+; 没有 D 盘的机器在 InitializeWizard 里自动退回原来的 C 盘用户目录。
+DefaultDirName=D:\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 ; 教室机可能把程序放到空间较大的盘（如 D 盘）：每次安装都显示目录页，静默安装仍可用 /DIR=
@@ -134,7 +136,16 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  FallbackDir: string;
 begin
+  // 无 D 盘兜底：DefaultDirName 指向 D:\ 时，若本机没有 D 盘，向导会停在不存在的路径。
+  // 这里把安装目录拉回 C 盘用户目录（仅当 D 盘不存在、且用户没手改过目录时）。
+  if not DirExists('D:\') then begin
+    FallbackDir := AddBackslash(ExpandConstant('{localappdata}')) + 'Programs\{#MyAppName}';
+    if CompareText(Trim(WizardForm.DirEdit.Text), Trim(ExpandConstant('D:\{#MyAppName}'))) = 0 then
+      WizardForm.DirEdit.Text := FallbackDir;
+  end;
   InitDataDirPage;
 end;
 

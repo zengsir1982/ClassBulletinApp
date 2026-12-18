@@ -4,26 +4,90 @@
         Title="课表有变化" WindowStyle="None" AllowsTransparency="True"
         Background="Transparent" WindowStartupLocation="Manual"
         ShowActivated="False" ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize">
-    <!-- 半透明遮罩：整块屏幕压暗，中间浮一张大字卡片；点任意处立即关闭 -->
+    <!--
+        r285 版式重排：原来标签 / 大标题 / 详情 / 提示全堆在中轴线上，
+        长句换行后长短不一、没有对齐轴，读起来是「一团居中字」。
+        现参照全屏裁决窗（BoardDecisionFullScreenWindow r261）拆成三条带：
+          ① 头部（固定）：这是什么 + 几条变更 + 倒计时，全部左起
+          ② 主体（可滚）：标题 + 元信息 + 变更条目（每条：时段标签 + 内容）/ 回退整段文本 + 引导语
+          ③ 底栏（固定）：关闭提示，固定在左下不随正文跑位
+        ★ 配色全部由 ReminderVisualStyle 推出来（经典白 / 深海蓝 / 墨黑黄 / 护眼绿四套预设）。
+        ★ 字号走 FontScale，在 C# ApplyStyle 里逐处 clamp。
+    -->
     <Grid x:Name="Root" Background="#B3000000" MouseLeftButtonDown="Root_Click">
-        <Border x:Name="Card" Background="White" CornerRadius="24" Padding="56,40" MaxWidth="1200"
+        <!-- ★ MinWidth：内容短（一条两行）时按内容自适应会缩成「一张小纸片」，
+             教室大屏上不好读也不像要你现在看的事。同裁决窗 1040~1280 的口径。 -->
+        <Border x:Name="Card" Background="White" CornerRadius="24" MinWidth="1040" MaxWidth="1280" MaxHeight="900"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
                 BorderBrush="#8FB4EE" BorderThickness="2">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="46" ShadowDepth="8" Opacity="0.45"/>
             </Border.Effect>
-            <StackPanel>
-                <Border x:Name="TagBorder" Background="#FFF3CD" CornerRadius="10" Padding="14,6" HorizontalAlignment="Center"
-                        BorderBrush="#E6C25A" BorderThickness="1">
-                    <TextBlock x:Name="TxtTag" Text="课表有变化" FontSize="22" FontWeight="Bold" Foreground="#8A6100"/>
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- ① 头部：标签 / 数量 / 倒计时，一条水平线全部左起；倒计时靠右是信息不是装饰 -->
+                <Border x:Name="HeadBand" Grid.Row="0" Padding="34,20,30,14">
+                    <DockPanel LastChildFill="False">
+                        <Border x:Name="TagBorder" DockPanel.Dock="Left" VerticalAlignment="Center"
+                                Background="#FFF3CD" BorderBrush="#E6C25A" BorderThickness="1"
+                                CornerRadius="10" Padding="15,6">
+                            <TextBlock x:Name="TxtTag" Text="课表有变化" FontSize="19" FontWeight="Bold" Foreground="#8A6100"/>
+                        </Border>
+                        <Border x:Name="CountBorder" DockPanel.Dock="Left" Margin="12,0,0,0" VerticalAlignment="Center"
+                                Background="#F1F4F9" BorderBrush="#DCE3ED" BorderThickness="1"
+                                CornerRadius="10" Padding="13,6" Visibility="Collapsed">
+                            <TextBlock x:Name="TxtCount" FontSize="16" FontWeight="SemiBold" Foreground="#334155"/>
+                        </Border>
+                        <TextBlock x:Name="TxtCountdown" DockPanel.Dock="Right" FontSize="16"
+                                   Foreground="#667085" VerticalAlignment="Center"/>
+                    </DockPanel>
                 </Border>
-                <TextBlock x:Name="TxtTitle" FontSize="54" FontWeight="Bold" Foreground="{DynamicResource InkBrush}"
-                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,26,0,0"/>
-                <TextBlock x:Name="TxtDetail" FontSize="24" Foreground="{DynamicResource BodyBrush}"
-                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
-                <TextBlock x:Name="TxtHint" Text="点击任意位置关闭" FontSize="15" Foreground="{DynamicResource HintBrush}"
-                           TextAlignment="Center" Margin="0,26,0,0"/>
-            </StackPanel>
+
+                <!-- ② 主体：可滚（多条变更也塞得下），全部左对齐 -->
+                <ScrollViewer x:Name="BodyScroll" Grid.Row="1"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="34,24,34,26">
+                        <!-- 大标题：左对齐，仍是主角 -->
+                        <TextBlock x:Name="TxtTitle" FontSize="46" FontWeight="Bold"
+                                   Foreground="{DynamicResource InkBrush}" TextWrapping="Wrap" LineHeight="64"/>
+
+                        <!-- 元信息行：谁发的 / 什么时候（解析不到就隐藏，不占位置） -->
+                        <StackPanel x:Name="MetaRow" Orientation="Horizontal" Margin="0,16,0,0" Visibility="Collapsed">
+                            <TextBlock x:Name="TxtMetaWho" FontSize="17" FontWeight="SemiBold" Foreground="#344054"
+                                       VerticalAlignment="Center"/>
+                            <Border x:Name="MetaSep1" Width="1" Height="14" Background="#E1E6EE"
+                                    Margin="12,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtMetaTime" FontSize="16" Foreground="#667085" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- 变更条目列表（代码按 "；" 拆条后生成：左侧时段标签 + 右侧内容）
+                             解析不出结构化条目时隐藏，改显示 TxtDetail 原文 -->
+                        <StackPanel x:Name="ChangeHost" Margin="0,22,0,0"/>
+
+                        <!-- 回退：整段原文，左对齐（信息绝不丢） -->
+                        <TextBlock x:Name="TxtDetail" FontSize="24" Foreground="{DynamicResource BodyBrush}"
+                                   TextWrapping="Wrap" LineHeight="36" Margin="0,22,0,0" Visibility="Collapsed"/>
+
+                        <!-- 引导语单独成条：左侧竖条，一眼能抓走 -->
+                        <Border x:Name="GuideBand" Visibility="Collapsed" Margin="0,20,0,0"
+                                CornerRadius="0,10,10,0" BorderThickness="4,0,0,0" Padding="18,14"
+                                Background="#E9EFF9" BorderBrush="#1E4FA3">
+                            <TextBlock x:Name="TxtGuide" FontSize="18" Foreground="#143A7A" TextWrapping="Wrap" LineHeight="28"/>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ③ 底栏：关闭提示固定在左下，不随正文长短跑位 -->
+                <Border x:Name="FootBand" Grid.Row="2" Padding="34,14,34,18" Background="Transparent">
+                    <TextBlock x:Name="TxtHint" Text="点击任意位置立即关闭" FontSize="15" Foreground="{DynamicResource HintBrush}"/>
+                </Border>
+            </Grid>
         </Border>
     </Grid>
 </Window>

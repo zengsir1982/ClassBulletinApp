@@ -674,6 +674,8 @@ public static class Store
                 if (UpgradeNotificationShowDefaults(s)) SaveSettings(s);
                 // 通知条字号默认 28 → 24：只改模型默认值对已装机器不生效（settings.json 里存着 28）
                 if (UpgradeNotificationFontSizeDefault(s)) SaveSettings(s);
+                // r284：一周起始日 0 → 1（周一）；手动设过的保留。
+                if (UpgradeWeekStartDayDefault(s)) SaveSettings(s);
             }
             else
             {
@@ -1137,6 +1139,28 @@ public static class Store
         if (r.ChangeDelayMinutes <= 0) r.ChangeDelayMinutes = 2;
 
         s.ReminderDefaultsRev = 3;
+        return true;
+    }
+
+    /// <summary>
+    /// r284 一周起始日出厂默认 0（周日）→ 1（周一）一次性迁移。
+    /// <para><b>为什么必须迁移：</b>老机器的 settings.json 里存着 <c>WeekStartDay:0</c>，
+    /// 只改模型字段初始值对已装机器一个字节都不生效。</para>
+    /// <para><b>只动还停在旧默认 0 的机器：</b>手动设过 1~6 的一律保留 ——
+    /// 与 <see cref="UpgradeNotificationFontSizeDefault"/> 同一套判定。</para>
+    /// <para><b>写盘不可用时直接返回、绝不记 Rev：</b>启动早期 / 诊断模式写盘会静默失败，
+    /// 记了 Rev 就成了「假装升级完成、以后永远不重试」。</para>
+    /// </summary>
+    public static bool UpgradeWeekStartDayDefault(AppSettings s)
+    {
+        if (s == null) return false;
+        if (s.WeekStartDayRev >= 1) return false;
+        // 写不了盘就别动代次：宁可下次启动再试，也不能让 Rev 撒谎
+        if (!EnablePersistence) return false;
+        if (SuppressWrites) return false;
+
+        s.WeekStartDayRev = 1;
+        if (s.WeekStartDay == 0) s.WeekStartDay = 1;
         return true;
     }
 

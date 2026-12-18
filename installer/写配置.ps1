@@ -278,7 +278,7 @@ $wanted = @{
     UpdateFtpUser             = $FtpUser
     UpdateFtpPassword         = $FtpPassword
     UpdateFolderPath          = ''            # FTP 通道不用它
-    UpdateIntervalMinutes     = 30
+    UpdateIntervalMinutes     = 15            # r284：30→15（教室机默认值拍板）
     UpdateStartupDelaySeconds = $delay
     UpdateConfirmBeforeApply  = $false        # 教室机要无人值守自动更新
 
@@ -300,9 +300,17 @@ $wanted = @{
     # 之后即使有人在下拉里换了班，也不会把订阅锚点带偏（换班请重跑本脚本）
     BoardSyncClassKeyRev = 1
 
-    # 开机自启 / 自动登录
+    # 开机自启 / 自动登录：显式写受限账号，不靠首次启动迁移兜底
     AutoStart = $true
     AutoLogin = $true
+    AutoLoginUser     = 'local'            # 电教管理员（受限角色），管理员永不参与自动登录
+    AutoLoginPassword = '000'              # 与程序内置 local 账号密码一致
+
+    # r284 教室机默认值拍板：开机只留控制面板 + 悬浮课表
+    AutoShowNotification = $false        # 顶部通知条（跑马灯）默认关
+    AutoShowNotice       = $false        # 事项列表便签默认关
+    ClassroomLessonScope = 'focus'       # 课程卡只看「正在上 + 接下来两节」
+    WeekStartDay         = 1             # 一周从周一开始（数据层仍按周一编号）
 }
 
 $before = @{}
@@ -320,7 +328,7 @@ if ($null -eq $reminder -or -not ($reminder -is [pscustomobject])) {
 Set-Fields $reminder @{ Enabled = $true }
 
 $profiles = @{
-    ClassStart = @{ Enabled = $true;  LeadSeconds = 60 }   # 提前 1 分钟进教室
+    ClassStart = @{ Enabled = $true;  LeadSeconds = 120 }  # r284：提前 2 分钟进教室（原 60 秒）
     ClassEnd   = @{ Enabled = $false; LeadSeconds = 0 }
     AfterSchool= @{ Enabled = $false; LeadSeconds = 0 }
 }
@@ -369,7 +377,7 @@ foreach ($k in ($wanted.Keys | Sort-Object)) {
     $mark = if ($old -eq $new) { '  ' } else { '→ ' }
     Write-Host ("  {0}{1,-26} {2}" -f $mark, $k, $new) -ForegroundColor $(if ($mark -eq '  ') { 'DarkGray' } else { 'White' })
 }
-Write-Host "  提醒：只开「上课（提前 60 秒）」，下课 / 放学关掉；弹窗文案与外观不动。"
+Write-Host "  提醒：只开「上课（提前 120 秒）」，下课 / 放学关掉；弹窗文案与外观不动。"
 
 if ($DryRun) {
     Write-Host ""

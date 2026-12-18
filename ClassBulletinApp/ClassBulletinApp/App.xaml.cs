@@ -5329,6 +5329,85 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            Check("r285 全屏通知详情拆条（多条/引导语/回退）", () =>
+            {
+                // 多条变更：拆成 N 行，末句引导语单独摘出
+                var p1 = FullScreenReminderWindow.ParseDetail(
+                    "第3节 数学 → 英语；第5节 体育 → 数学；第7节 新增 音乐\n请电教管理员确认后应用。");
+                if (!p1.ShouldSplit || p1.Rows.Count != 3) throw new Exception("三条变更没拆成 3 行");
+                if (string.IsNullOrWhiteSpace(p1.Guide) || !p1.Guide.StartsWith("请", StringComparison.Ordinal))
+                    throw new Exception("引导语没单独摘出");
+                if (p1.Rows[0].Key != "第3节" || !p1.Rows[0].Value.Contains("数学"))
+                    throw new Exception("第一条的时段/内容拆错了：" + p1.Rows[0].Key + "/" + p1.Rows[0].Value);
+
+                // 班级信息那种带「等 N 处」的：末尾汇总粘回上一条，不单独成行
+                var p2 = FullScreenReminderWindow.ParseDetail(
+                    "第3节 数学 → 英语；第5节 体育 → 数学　等 8 处\n请电教管理员逐条确认后应用。");
+                if (!p2.ShouldSplit || p2.Rows.Count != 2) throw new Exception("「等 N 处」被误拆成独立行");
+                if (!p2.Rows[1].Value.Contains("等 8 处")) throw new Exception("「等 N 处」没粘回上一条");
+
+                // 单条 / 无变更词：回退原文，不拆条
+                var p3 = FullScreenReminderWindow.ParseDetail("今天下午三点开会，请各班注意。");
+                if (p3.ShouldSplit) throw new Exception("单条陈述句不该拆条");
+                var p4 = FullScreenReminderWindow.ParseDetail("第3节 数学 → 英语");
+                if (p4.ShouldSplit) throw new Exception("单条变更不该拆条（拆了反而更乱）");
+
+                // 空 / null 不抛
+                if (FullScreenReminderWindow.ParseDetail(null).ShouldSplit) throw new Exception("null 不该拆条");
+                return null;
+            });
+
+            Check("r284 出厂一周起始日与一次性迁移（0→1）", () =>
+            {
+                var fresh = new ScheduleCore.Models.AppSettings();
+                if (fresh.WeekStartDay != 1) throw new Exception("出厂一周起始日不是周一");
+
+                bool oldP = Store.EnablePersistence, oldS = Store.SuppressWrites;
+                try
+                {
+                    Store.EnablePersistence = true;
+                    Store.SuppressWrites = false;
+
+                    // 老默认 0 → 1
+                    var legacy = new ScheduleCore.Models.AppSettings
+                    {
+                        WeekStartDay = 0,
+                        WeekStartDayRev = 0
+                    };
+                    if (!Store.UpgradeWeekStartDayDefault(legacy)) throw new Exception("停在老默认 0 的机器没被迁移");
+                    if (legacy.WeekStartDay != 1) throw new Exception("迁移后起始日不是周一");
+
+                    // 手动改过的一律保留
+                    var custom = new ScheduleCore.Models.AppSettings
+                    {
+                        WeekStartDay = 5,
+                        WeekStartDayRev = 0
+                    };
+                    Store.UpgradeWeekStartDayDefault(custom);
+                    if (custom.WeekStartDay != 5) throw new Exception("手动设过的一周起始日被覆盖了");
+
+                    // Rev 幂等：迁过的机器不再被反复打回
+                    var done = new ScheduleCore.Models.AppSettings
+                    {
+                        WeekStartDay = 0,
+                        WeekStartDayRev = 1
+                    };
+                    if (Store.UpgradeWeekStartDayDefault(done)) throw new Exception("代次没起作用，会反复迁移");
+
+                    // 写盘不可用：不记 Rev，下次启动还会再试
+                    Store.SuppressWrites = true;
+                    var nodisk = new ScheduleCore.Models.AppSettings
+                    {
+                        WeekStartDay = 0,
+                        WeekStartDayRev = 0
+                    };
+                    if (Store.UpgradeWeekStartDayDefault(nodisk) || nodisk.WeekStartDayRev != 0)
+                        throw new Exception("写盘不可用时却记了代次（Rev 撒谎）");
+                }
+                finally { Store.EnablePersistence = oldP; Store.SuppressWrites = oldS; }
+                return null;
+            });
+
             // r259：用户实测「点了没反应」。RaiseEvent(Click) 测不出来，必须走真鼠标消息
             Check("r259 真鼠标点「锁定并沉回」：上锁 + 沉回", () =>
             {

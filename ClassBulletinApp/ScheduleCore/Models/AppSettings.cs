@@ -101,11 +101,12 @@ public class AppSettings
     public string TermNameConfirmed { get; set; } = "";
 
     /// <summary>
-    /// 一周从星期几开始（0=周日、1=周一 … 6=周六）。默认 <b>周日</b>：
-    /// 周日晚就能看到下周一的课。只影响"周视图的列顺序"与"本周是哪 7 天"，
+    /// 一周从星期几开始（0=周日、1=周一 … 6=周六）。默认 <b>周一</b>（r284 拍板）：
+    /// 国内习惯周一是工作日第一天。只影响"周视图的列顺序"与"本周是哪 7 天"，
     /// 不影响课表格子的 DayIdx（0=周一..6=周日，数据层永远按周一编号）。
+    /// <para>老机器由 <c>Store.UpgradeWeekStartDayDefault</c> 一次性迁移（仅当还停在旧默认 0 时）。</para>
     /// </summary>
-    public int WeekStartDay { get; set; } = 0;   // DayOfWeek.Sunday
+    public int WeekStartDay { get; set; } = 1;   // DayOfWeek.Monday
 
     /// <summary>是否开机自启（写入当前用户 Run 注册表）。</summary>
     public bool AutoStart { get; set; }
@@ -881,6 +882,13 @@ public class AppSettings
     public int WorkbenchFontDefaultsRev { get; set; }
 
     /// <summary>
+    /// r284 一周起始日升级代次（1 = 一次性迁移 0→1，周日改周一）。
+    /// <para><b>只迁移还停在旧默认 0 的机器</b>：用户手动设过 1~6 的一律保留。</para>
+    /// <para>写盘不可用时不记代次，避免「Rev 说迁完了、磁盘还是旧值」的老坑。</para>
+    /// </summary>
+    public int WeekStartDayRev { get; set; }
+
+    /// <summary>
     /// 本机是否是「教室机」：教室机会把本机作业 / 缺交 / 本班通知的当前内容发布成快照，
     /// 供教师机新建变更单时选目标条目。用 student（电教管理员）身份登录时自动视为教室机，
     /// 此开关用于身份与机器不对应的场合（以及诊断）。默认 false = 教师机，不发布快照。
@@ -1197,6 +1205,7 @@ public class AppSettings
 
     /// <summary>
     /// 教室机工作台课程卡显示范围：all = 整天；focus = 正在上 + 接下来两节（最多三节）。
+    /// <para>出厂保持 all；教室机要 focus 由部署脚本单独写（r284 拍板只改脚本、不改内置值）。</para>
     /// <para>坏值由 <see cref="WorkspaceModuleKeys.NormalizeLessonScope"/> 收敛到 all。</para>
     /// </summary>
     public string ClassroomLessonScope { get; set; } = WorkspaceModuleKeys.LessonScopeAll;
