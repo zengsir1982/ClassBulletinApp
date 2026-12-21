@@ -3,6 +3,19 @@ namespace ScheduleCore.Models;
 public class AppSettings
 {
     public string SelectedClass { get; set; } = "";
+    /// <summary>
+    /// 工作台「成绩速览」卡上次看的班级（v1.2 多班切换）——<b>按账号分开</b>（一人一账号）。
+    /// <para>键 = 登录账号用户名，值 = 该账号上次点的班。空 = 还没选过，取「最近有考试的任教班」。</para>
+    /// <para>★ 与 <see cref="SelectedClass"/>（顶栏显示对象）刻意分开：成绩卡只想看哪班，不影响课表 / 公布栏。</para>
+    /// </summary>
+    public System.Collections.Generic.Dictionary<string, string> WorkbenchGradeCardClassByUser
+    {
+        get => _gradeCardClassByUser;
+        set => _gradeCardClassByUser = value ?? new();
+    }
+    private System.Collections.Generic.Dictionary<string, string> _gradeCardClassByUser = new(System.StringComparer.OrdinalIgnoreCase);
+    /// <summary>旧版单值字段（v1.2c 之前）；只为反序列化兼容保留，读取时迁到按账号字典，不再写回。</summary>
+    public string WorkbenchGradeCardClass { get; set; } = "";
     public string LastImportPath { get; set; } = "";
 
     /// <summary>
@@ -1288,6 +1301,13 @@ public static class WorkspaceModuleKeys
     public const string Notice = "notice";
 
     /// <summary>
+    /// 成绩速览卡（教师机）：最近一次考试的均分 / 达标 / 前 35%·60% 率 / 临界生。
+    /// <para>★ 只进教师机（<see cref="Optional"/>/<see cref="All"/>），不进 <see cref="ClassroomAll"/>；
+    /// 数据取自本机成绩册（只读），没导入过成绩时卡片显示空态。</para>
+    /// </summary>
+    public const string Grades = "grades";
+
+    /// <summary>
     /// 自定义便签卡：把老师自己建的那几张便签摊在工作台上（r254）。
     /// <para>★ 和「通知公告」分开：通知是<b>发给别人</b>的、有有效期、会同步到教室机；
     /// 自定义便签是<b>自己记的</b>、只在本机、想撤就撤。两者语义不同，不该挤同一张卡。</para>
@@ -1319,9 +1339,9 @@ public static class WorkspaceModuleKeys
     public const string PresetFull = "full";
 
     public static readonly string[] Core = { Schedule, Todo, Classes };
-    public static readonly string[] Optional = { Countdown, Duty, Notice, CustomNotes, Ledger, Agenda, Resources, Admin };
+    public static readonly string[] Optional = { Countdown, Duty, Notice, CustomNotes, Grades, Ledger, Agenda, Resources, Admin };
     public static readonly string[] All =
-        { Schedule, Todo, Classes, Countdown, Duty, Notice, CustomNotes, Ledger, Agenda, Resources, Admin };
+        { Schedule, Todo, Classes, Countdown, Duty, Notice, CustomNotes, Grades, Ledger, Agenda, Resources, Admin };
 
     /// <summary>教室机底部常用软件快捷栏（复用悬浮课表同一份 QuickLaunchers 配置）。</summary>
     public const string QuickLaunch = "quicklaunch";
@@ -1409,8 +1429,7 @@ public static class WorkspaceModuleKeys
             d[Ledger] = false; d[Resources] = false;
         }
         // ★ 管理员卡不进任何预设：全校入口摆不摆在首页，只有管理员本人能决定
-        d[Admin] = false;
-        foreach (var k in Core) d[k] = true;
+        d[Admin] = false;        foreach (var k in Core) d[k] = true;
         return d;
     }
 

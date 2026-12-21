@@ -40,6 +40,12 @@ if (updateVerMode)
     return;
 }
 
+if (args.Length > 1 && args[1] == "grades")
+{
+    GradeTests.Run(args.Length > 2 ? args[2] : null, args.Length > 3 ? args[3] : null);
+    return;
+}
+
 var path = args.Length > 0 ? args[0] :
     @"F:\study\班级公布栏\全校班级临时总课表.xlsx";
 

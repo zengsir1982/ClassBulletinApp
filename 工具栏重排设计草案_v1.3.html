@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>成绩中心 · 工具栏重排设计草案（v1.3）</title>
+<style>
+  :root{
+    --bg:#F2F4F8; --ink:#0F172A; --muted:#64748B; --soft:#475569;
+    --line:#E2E8F0; --line2:#CBD5E1; --primary:#1D4ED8; --primary-soft:#EEF2FF;
+    --card:#FFFFFF; --danger:#DC2626; --ok:#15803D; --amber:#B45309;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;}
+  .page{max-width:1280px;margin:0 auto;padding:26px 24px 48px;}
+  header .kicker{font-size:12px;letter-spacing:.12em;color:var(--primary);font-weight:700;}
+  header h1{margin:6px 0 4px;font-size:24px;letter-spacing:-.01em;}
+  header .sub{margin:0;color:var(--muted);font-size:13px;line-height:1.7;}
+
+  .block{margin-top:22px;}
+  .block-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--soft);margin:0 0 8px 2px;}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--primary);}
+  .dot.gray{background:#94A3B8;}
+
+  /* ── 现状 ── */
+  .before{background:#fff;border:1px dashed var(--line2);border-radius:12px;padding:14px 16px;}
+  .before-btns{display:flex;flex-wrap:wrap;gap:8px 8px;}
+  .bbtn{background:#fff;border:1px solid var(--line2);border-radius:5px;padding:5px 10px;font-size:12px;color:var(--ink);white-space:nowrap;}
+  .bbtn.blue{background:#1D4ED8;border-color:#1D4ED8;color:#fff;font-weight:600;}
+  .bbtn.red{margin-left:2px;}
+  .before p{margin:10px 2px 0;font-size:12px;color:var(--muted);line-height:1.7;}
+
+  /* ── 窗口模拟 ── */
+  .win{background:#F5F7FA;border:1px solid #D7DEE8;border-radius:14px;box-shadow:0 14px 40px rgba(15,23,42,.10);overflow:visible;}
+  .win-bar{height:30px;background:#fff;border-bottom:1px solid var(--line);border-radius:14px 14px 0 0;display:flex;align-items:center;padding:0 14px;gap:8px;}
+  .win-bar .wd{width:9px;height:9px;border-radius:50%;background:#E2E8F0;}
+  .win-bar .wt{margin-left:6px;font-size:11.5px;color:#94A3B8;}
+  .win-body{padding:14px 18px 18px;position:relative;}
+
+  .row0{display:flex;align-items:center;gap:10px;margin-bottom:9px;}
+  .ttl{font-size:20px;font-weight:700;letter-spacing:-.01em;}
+  .hint{font-size:11.5px;color:var(--muted);}
+  .row0 .sp{flex:1;}
+  .sel{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--soft);}
+  .combo{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;background:#fff;border:1px solid var(--line2);border-radius:4px;padding:5px 9px;font-size:12.5px;color:var(--ink);}
+  .combo .cv{color:#94A3B8;font-size:10px;}
+
+  .row1{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:12.5px;color:var(--soft);}
+  .row1 .combo{width:120px;}
+
+  /* ── 新动作栏 ── */
+  .actions-wrap{position:relative;border-top:1px solid var(--line);margin:0 -18px;padding:10px 18px 10px;}
+  .actions{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+  .grp{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;}
+  .btn{display:inline-flex;align-items:center;gap:5px;height:33px;padding:0 13px;border-radius:6px;
+    font-size:12.8px;font-family:inherit;white-space:nowrap;cursor:default;border:1px solid var(--line2);
+    background:#fff;color:var(--ink);font-weight:500;line-height:1;}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:700;padding:0 15px;box-shadow:0 2px 6px rgba(29,78,216,.28);}
+  .btn.op{background:#fff;border:1.5px solid var(--primary);color:var(--primary);font-weight:700;}
+  .btn.ghost{background:transparent;border-color:transparent;color:var(--soft);padding:0 10px;}
+  .btn.ghost:hover{background:#E9EEF6;}
+  .btn.more{background:#fff;border-color:var(--line2);color:var(--ink);font-weight:600;}
+  .btn.more .caret,.btn .caret{font-size:9px;color:#64748B;margin-left:2px;}
+  .vsep{width:1px;height:22px;background:#D8E0EA;margin:0 4px;}
+  .gcap{font-size:11px;color:#94A3B8;font-weight:600;margin-right:2px;letter-spacing:.04em;}
+
+  /* 菜单 */
+  .menu-anchor{position:relative;}
+  .menu{position:absolute;top:40px;right:0;z-index:5;width:252px;background:#fff;border:1px solid var(--line);border-radius:10px;
+    box-shadow:0 18px 44px rgba(15,23,42,.16);padding:6px;font-size:12.8px;}
+  .menu .mi{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:6px;color:var(--ink);}
+  .menu .mi:hover{background:#F1F5F9;}
+  .menu .mi .mh{font-size:11px;color:#94A3B8;font-weight:400;}
+  .menu .ms{height:1px;background:var(--line);margin:6px 4px;}
+  .menu .mi.danger{color:var(--danger);font-weight:600;}
+  .menu .mi.danger .mh{color:#FCA5A5;}
+
+  /* tabs */
+  .tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:0 -18px;padding:0 18px;}
+  .tab{padding:8px 16px;font-size:12.8px;color:var(--soft);border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;position:relative;top:1px;}
+  .tab.on{background:#fff;border-color:var(--line);color:var(--ink);font-weight:600;}
+
+  /* 内容示意 */
+  .content{padding-top:12px;display:grid;grid-template-columns:repeat(5,1fr);gap:8px;}
+  .kpi{background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 11px;}
+  .kpi .k{font-size:11px;color:var(--muted);}
+  .kpi .v{font-size:21px;font-weight:700;margin-top:2px;letter-spacing:-.01em;}
+  .kpi .s{font-size:10.8px;color:var(--muted);margin-top:1px;}
+  .content2{grid-column:1 / -1;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px;}
+  .card2{background:#fff;border:1px solid var(--line);border-radius:10px;padding:11px 13px;}
+  .card2 .ct{font-size:12.8px;font-weight:700;}
+  .card2 .cs{font-size:11px;color:var(--muted);margin:3px 0 8px;}
+  .barrow{display:grid;grid-template-columns:40px 1fr 70px 96px;align-items:center;gap:8px;font-size:11.5px;margin-bottom:6px;}
+  .track{height:11px;background:#E8EEF7;border-radius:4px;position:relative;}
+  .fill{height:11px;border-radius:4px;background:#1D4ED8;}
+  .fill.warn{background:#F59E0B;}
+  .tmark{position:absolute;top:-3px;width:2px;height:17px;background:#0F172A;}
+  .cnt{font-weight:600;color:var(--ink);}
+  .st{font-weight:600;font-size:11px;}
+  .st.ok{color:var(--ok);} .st.bad{color:var(--danger);}
+  .fade{height:26px;background:linear-gradient(rgba(245,247,250,0),#F5F7FA);margin:0 -18px -18px;border-radius:0 0 14px 14px;}
+
+  /* 标注 */
+  .callouts{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:12px;}
+  .co{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;}
+  .co .tag{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;color:var(--primary);background:var(--primary-soft);border-radius:6px;padding:2px 7px;}
+  .co h4{margin:7px 0 3px;font-size:12.8px;}
+  .co p{margin:0;font-size:11.5px;color:var(--muted);line-height:1.65;}
+
+  /* 流程 */
+  .flow{display:flex;align-items:stretch;gap:0;margin-top:10px;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;}
+  .step{flex:1;padding:12px 14px;position:relative;}
+  .step + .step{border-left:1px solid var(--line);}
+  .step .n{width:20px;height:20px;border-radius:50%;background:var(--primary);color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;}
+  .step h4{margin:8px 0 3px;font-size:12.8px;}
+  .step p{margin:0;font-size:11.5px;color:var(--muted);line-height:1.65;}
+  .step code{font-family:inherit;background:#F1F5F9;border-radius:4px;padding:0 4px;color:var(--soft);font-size:11px;}
+
+  /* ── 变体对比 ── */
+  .cmp3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;}
+  .cmp2{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+  .vcard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;}
+  .vcard.rec{border:2px solid var(--primary);}
+  .vcard .vt{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;margin-bottom:3px;}
+  .vcard .badge{font-size:10.5px;font-weight:700;background:var(--primary-soft);color:var(--primary);border-radius:6px;padding:2px 7px;}
+  .vcard .vd{font-size:11.5px;color:var(--muted);line-height:1.65;margin:0 0 10px;}
+  .vcard .vnote{font-size:11px;color:var(--muted);margin:9px 0 0;line-height:1.65;}
+  .mini-action{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:#F8FAFC;border:1px solid var(--line);border-radius:8px;padding:8px;}
+  .mb{font-size:11.3px;padding:4px 8px;border:1px solid var(--line2);border-radius:5px;background:#fff;white-space:nowrap;color:var(--ink);}
+  .mb.p{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:700;}
+  .mb.o{border-color:var(--primary);color:var(--primary);font-weight:600;}
+  .mb.g{border-color:transparent;background:transparent;color:var(--soft);}
+  .mb.d{color:var(--danger);border-color:#FECACA;background:#fff;}
+  .mb.ds{color:var(--danger);background:transparent;border-color:transparent;font-weight:600;}
+  .mlist{margin-top:6px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px;font-size:11.3px;box-shadow:0 8px 20px rgba(15,23,42,.08);}
+  .mlist div{padding:5px 8px;border-radius:4px;}
+  .mlist div.d{color:var(--danger);border-top:1px solid var(--line);margin-top:3px;padding-top:6px;font-weight:600;}
+  .mlist div.sep{height:1px;background:var(--line);padding:0;margin:3px 4px;}
+  .delico{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:1px solid #FECACA;border-radius:5px;color:var(--danger);background:#fff;}
+  .delico svg{width:13px;height:13px;}
+  .lbltag{font-size:10.5px;color:#94A3B8;font-weight:700;margin-right:2px;}
+
+  /* 备选 */
+  .alt{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;}
+  .alt h3{margin:0 0 4px;font-size:13.5px;}
+  .alt p{margin:0 0 10px;font-size:12px;color:var(--muted);line-height:1.7;}
+  .altbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:9px 10px;background:#F8FAFC;border:1px solid var(--line);border-radius:8px;}
+  .altbar + .altbar{margin-top:8px;}
+  .altlab{font-size:11px;color:#94A3B8;font-weight:600;width:54px;flex:none;}
+  .mini{font-size:12px;padding:5px 10px;border:1px solid var(--line2);border-radius:5px;background:#fff;white-space:nowrap;}
+  .mini.p{background:#1D4ED8;border-color:#1D4ED8;color:#fff;font-weight:600;}
+  .mini.g{border-color:transparent;background:transparent;color:var(--soft);}
+  .note{margin-top:8px;font-size:11.8px;color:var(--amber);background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:8px 10px;line-height:1.7;}
+  footer{margin-top:22px;font-size:11.5px;color:#94A3B8;line-height:1.7;}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div class="kicker">成绩中心 · 界面优化草案 · v1.3</div>
+    <h1>工具栏重排：15 个按钮平铺 → 3 层动作栏</h1>
+    <p class="sub">推荐方案 A（单行分组 + 「更多工具」菜单）。只改界面布局与层级，不改任何导入 / 计算 / 存储逻辑。下面「现状」按钮条为当前实际布局，推荐图按 1240 宽窗口 1:1 模拟。</p>
+  </header>
+
+  <!-- 现状 -->
+  <section class="block">
+    <div class="block-title"><span class="dot gray"></span>现状：15 个按钮同级混排，窗口一窄就折行</div>
+    <div class="before">
+      <div class="before-btns">
+        <span class="bbtn blue">＋ 新建考试</span>
+        <span class="bbtn">导入成绩表…</span>
+        <span class="bbtn">导入等级分数线…</span>
+        <span class="bbtn">考试时间…</span>
+        <span class="bbtn">导入起点目标…</span>
+        <span class="bbtn">导出成绩单…</span>
+        <span class="bbtn">导出逐题统计…</span>
+        <span class="bbtn">成绩口径…</span>
+        <span class="bbtn">等级分与目标…</span>
+        <span class="bbtn">辅导清单…</span>
+        <span class="bbtn">花名册…</span>
+        <span class="bbtn">离线交换…</span>
+        <span class="bbtn">重新计算</span>
+        <span class="bbtn">刷新</span>
+        <span class="bbtn red">删除当前考次…</span>
+      </div>
+      <p>问题：① 主次不分——「新建考试」和「刷新」长得一样重要；② 操作顺序被打乱——导入、导出、口径、花名册混在一起；③ 危险操作「删除当前考次…」贴着「刷新」；④ 一行放不下就折成两行，按钮位置漂移，肌肉记忆建立不起来。</p>
+    </div>
+  </section>
+
+  <!-- 推荐方案 A -->
+  <section class="block">
+    <div class="block-title"><span class="dot"></span>推荐方案 A：单行 · 左「准备」右「输出」· 低频与危险收进「更多工具 ▾」</div>
+
+    <div class="win">
+      <div class="win-bar">
+        <span class="wd"></span><span class="wd"></span><span class="wd"></span>
+        <span class="wt">成绩中心</span>
+      </div>
+      <div class="win-body">
+
+        <!-- 标题行（原样） -->
+        <div class="row0">
+          <span class="ttl">成绩中心</span>
+          <span class="hint">只存本机 · 默认脱敏</span>
+          <span class="sp"></span>
+          <span class="sel">考试 <span class="combo" style="width:280px">2026-04 七年级第二学期期中考试 <span class="cv">▼</span></span></span>
+          <span class="sel">班级 <span class="combo" style="width:150px">七年级1班 <span class="cv">▼</span></span></span>
+          <span class="sel">逐题科目 <span class="combo" style="width:96px">数学 <span class="cv">▼</span></span></span>
+        </div>
+
+        <!-- 统计科目行（原样） -->
+        <div class="row1">
+          <span>统计科目</span>
+          <span class="combo">数学 <span class="cv">▼</span></span>
+          <span class="hint" style="margin-left:6px">总览 KPI / 成绩明细按所选科目统计；逐题诊断用右上「逐题科目」</span>
+        </div>
+
+        <!-- ★ 新动作栏 -->
+        <div class="actions-wrap">
+          <div class="actions">
+            <div class="grp">
+              <span class="gcap">准备</span>
+              <span class="btn primary">＋ 新建考试</span>
+              <span class="btn op">导入成绩表…</span>
+              <span class="vsep"></span>
+              <span class="btn ghost">导入等级分数线…</span>
+              <span class="btn ghost">考试时间…</span>
+            </div>
+            <div class="grp">
+              <span class="gcap">分析与输出</span>
+              <span class="btn">等级分与目标…</span>
+              <span class="btn">导出成绩单…</span>
+              <span class="btn ghost">辅导清单…</span>
+              <span class="menu-anchor">
+                <span class="btn more">更多工具 <span class="caret">▼</span></span>
+                <div class="menu">
+                  <div class="mi">导出逐题统计… <span class="mh">讲评 · 逐题统计</span></div>
+                  <div class="mi">成绩口径… <span class="mh">G / 无G / 重算</span></div>
+                  <div class="mi">导入起点目标… <span class="mh">T8 起点指标</span></div>
+                  <div class="ms"></div>
+                  <div class="mi">花名册… <span class="mh">学期初 · 升学迁移</span></div>
+                  <div class="mi">离线交换… <span class="mh">只读快照 .cbgrade</span></div>
+                  <div class="ms"></div>
+                  <div class="mi">重新计算</div>
+                  <div class="mi">刷新 <span class="mh">操作后会自动刷新</span></div>
+                  <div class="ms"></div>
+                  <div class="mi danger">删除当前考次… <span class="mh">需二次确认</span></div>
+                </div>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 标签页（原样） -->
+        <div class="tabs">
+          <span class="tab on">总览</span>
+          <span class="tab">明细</span>
+          <span class="tab">逐题诊断</span>
+          <span class="tab">全科对比</span>
+        </div>
+
+        <!-- 内容示意（合成示例数字，只为看层级与留白） -->
+        <div class="content">
+          <div class="kpi"><div class="k">均分</div><div class="v">78.4</div><div class="s">实考 52 / 53 人 · 满分 120</div></div>
+          <div class="kpi"><div class="k">等级达标</div><div class="v">4 / 5</div><div class="s">B 差 2 人</div></div>
+          <div class="kpi"><div class="k">前 35% 率</div><div class="v">36.5%</div><div class="s">19 人 · 达 A 线以上</div></div>
+          <div class="kpi"><div class="k">前 60% 率</div><div class="v">61.5%</div><div class="s">32 人 · 达 B+ 线以上</div></div>
+          <div class="kpi"><div class="k">临界生</div><div class="v">11 人</div><div class="s">冲级 9 · 守线 2</div></div>
+
+          <div class="content2">
+            <div class="card2">
+              <div class="ct">各等级人数 vs 目标</div>
+              <div class="cs">累计口径：人数 = 达到该线及以上（含上一档）· C = 低于 B 线 · 竖线 = 目标</div>
+              <div class="barrow"><span>A+</span><span class="track"><span class="fill" style="width:16px;display:block"></span><span class="tmark" style="left:20px"></span></span><span class="cnt">4 / 5</span><span class="st bad">差 1 人</span></div>
+              <div class="barrow"><span>A</span><span class="track"><span class="fill" style="width:76px;display:block"></span><span class="tmark" style="left:84px"></span></span><span class="cnt">19 / 21</span><span class="st bad">差 2 人</span></div>
+              <div class="barrow"><span>B+</span><span class="track"><span class="fill" style="width:136px;display:block"></span><span class="tmark" style="left:130px"></span></span><span class="cnt">32 / 32</span><span class="st ok">达标（≥32）</span></div>
+              <div class="barrow"><span>B</span><span class="track"><span class="fill" style="width:174px;display:block"></span><span class="tmark" style="left:172px"></span></span><span class="cnt">43 / 43</span><span class="st ok">达标（≥43）</span></div>
+              <div class="barrow" style="margin-bottom:0"><span>C</span><span class="track"><span class="fill" style="width:36px;display:block"></span><span class="tmark" style="left:40px"></span></span><span class="cnt">9 / ≤10</span><span class="st ok">≤10 ✓</span></div>
+            </div>
+            <div class="card2">
+              <div class="ct">历次平均分走势</div>
+              <div class="cs">只比同班同科均分 · 用来确认「先看哪里、再做什么」</div>
+              <div style="height:118px;border-radius:8px;background:
+                repeating-linear-gradient(0deg,#F1F5F9 0 1px,transparent 1px 29px);position:relative;overflow:hidden;">
+                <svg viewBox="0 0 420 118" width="100%" height="118" preserveAspectRatio="none">
+                  <polyline points="20,80 120,64 220,70 320,46 400,38" fill="none" stroke="#1D4ED8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  <circle cx="400" cy="38" r="4" fill="#1D4ED8"/>
+                </svg>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="fade"></div>
+      </div>
+    </div>
+
+    <!-- 标注 -->
+    <div class="callouts">
+      <div class="co">
+        <span class="tag">① 唯一实心主按钮</span>
+        <h4>＋ 新建考试</h4>
+        <p>全窗只保留一个蓝色实心按钮，视线第一落点：打开先知道「从零新建」在哪。</p>
+      </div>
+      <div class="co">
+        <span class="tag">② 描边次主按钮</span>
+        <h4>导入成绩表…</h4>
+        <p>最高频的入口，蓝色描边抢眼但不压主按钮；紧跟新建，符合「先建或先导」。</p>
+      </div>
+      <div class="co">
+        <span class="tag">③ 轻量文字按钮</span>
+        <h4>导入等级分数线 · 考试时间 · 辅导清单</h4>
+        <p>同组的补充动作，去掉边框弱化，仍一键直达，不再和主操作抢视线。</p>
+      </div>
+      <div class="co">
+        <span class="tag">④ 每次考后要做的事</span>
+        <h4>等级分与目标… · 导出成绩单…</h4>
+        <p>白底常规按钮放在右侧输出区；和左侧「准备」用竖向分隔 + 小标签「准备 / 分析与输出」区分。</p>
+      </div>
+      <div class="co">
+        <span class="tag">⑤ 更多工具 ▾</span>
+        <h4>低频 / 维护 / 危险操作收纳</h4>
+        <p>成绩口径、导入起点目标、花名册、离线交换、重新计算、刷新收进菜单；「删除当前考次…」单独分隔 + 红字，防误触。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 操作逻辑 -->
+  <section class="block">
+    <div class="block-title"><span class="dot"></span>操作逻辑：动作栏的顺序 = 老师实际做事的顺序</div>
+    <div class="flow">
+      <div class="step"><div class="n">1</div><h4>准备一场考试</h4><p><code>＋ 新建考试</code> 或 <code>导入成绩表…</code> → 表里没日期就 <code>考试时间…</code> 补一下 → 有区/年级线表就 <code>导入等级分数线…</code>。</p></div>
+      <div class="step"><div class="n">2</div><h4>看结果、调目标</h4><p>右上选 考试 / 班级 / 统计科目 → 留在「总览」看 KPI；要改线或目标点 <code>等级分与目标…</code>（保存即重算）。</p></div>
+      <div class="step"><div class="n">3</div><h4>跟进学生</h4><p>总览底部临界生 → 勾选存 <code>辅导清单…</code>；要发给班主任 / 张贴就 <code>导出成绩单…</code>。</p></div>
+      <div class="step"><div class="n">4</div><h4>偶尔才用的</h4><p>讲评 <code>导出逐题统计…</code>、切口径 <code>成绩口径…</code>、学期初 <code>花名册…</code>、协作 <code>离线交换…</code> → 全在 <code>更多工具 ▾</code>。</p></div>
+      <div class="step"><div class="n">!</div><h4>危险操作隔离</h4><p><code>删除当前考次…</code> 只在菜单最底部、红字、前有分隔线，且保留原来的二次确认，不会挨着常用按钮被误点。</p></div>
+    </div>
+    <div class="note">适配窗口宽度：动作栏里可见的 8 个控件总宽约 930px；窗口最小宽 1000px（内容区约 972px）时仍能单行放下，不会再折行。若窗口更窄才由右向左依次收进菜单（实现时再兜底）。</div>
+  </section>
+
+  <!-- 备选方案 B -->
+  <section class="block">
+    <div class="block-title"><span class="dot gray"></span>备选方案 B（如果还是想「全部露出来」）</div>
+    <div class="alt">
+      <h3>两行分组栏：第一行主流程，第二行细工具条</h3>
+      <p>所有入口都看得见，但多占一行（约 +38px 高度），且第二行仍有 9 个同级小按钮。如果你更在意「一眼能看到所有功能」，就选这个。</p>
+      <div class="altbar">
+        <span class="altlab">主 流 程</span>
+        <span class="mini p">＋ 新建考试</span>
+        <span class="mini" style="border-color:#1D4ED8;color:#1D4ED8;font-weight:600">导入成绩表…</span>
+        <span class="mini">等级分与目标…</span>
+        <span class="mini">导出成绩单…</span>
+        <span class="mini g">辅导清单…</span>
+      </div>
+      <div class="altbar">
+        <span class="altlab">工 具 条</span>
+        <span class="mini g">导入等级分数线…</span>
+        <span class="mini g">导入起点目标…</span>
+        <span class="mini g">考试时间…</span>
+        <span class="mini g">导出逐题统计…</span>
+        <span class="mini g">成绩口径…</span>
+        <span class="mini g">花名册…</span>
+        <span class="mini g">离线交换…</span>
+        <span class="mini g">重新计算 · 刷新</span>
+        <span class="mini g" style="color:#DC2626">删除当前考次…</span>
+      </div>
+      <div class="note">我的建议还是方案 A：你的痛点是「没有主次层次」，方案 B 只是把平铺换成两行，层级感帮助有限；A 用样式（实心 / 描边 / 白底 / 文字）+ 分组 + 菜单把 15 个入口压成 4 档，主流程反而更快。</div>
+    </div>
+  </section>
+
+  <!-- 删除入口三选 -->
+  <section class="block">
+    <div class="block-title"><span class="dot"></span>「删除当前考次…」放哪：三种位置效果对比</div>
+    <div class="cmp3">
+      <div class="vcard rec">
+        <div class="vt">方案 1 · 菜单最底部红字 <span class="badge">推荐</span></div>
+        <p class="vd">不占主栏位置；和常用按钮物理隔开（先展开菜单、到底部、单独分隔线），几乎不可能误点。</p>
+        <div class="mini-action">
+          <span class="mb o">导入成绩表…</span>
+          <span class="mb">导出成绩单…</span>
+          <span class="mb" style="font-weight:600">更多工具 ▼</span>
+        </div>
+        <div class="mlist">
+          <div>导出逐题统计…</div>
+          <div>成绩口径…</div>
+          <div>花名册…</div>
+          <div class="sep"></div>
+          <div>重新计算</div>
+          <div>刷新</div>
+          <div class="d">删除当前考次…</div>
+        </div>
+        <p class="vnote">点击要点 3 次（更多工具 → 删除 → 确认），与高频动作不碰面。</p>
+      </div>
+
+      <div class="vcard">
+        <div class="vt">方案 2 · 最右侧独立红字按钮</div>
+        <p class="vd">始终可见、不用翻菜单；靠右边缘 + 红字 + 竖线隔开，但仍会在拉伸窗口时紧挨「刷新」。</p>
+        <div class="mini-action">
+          <span class="mb p">＋ 新建考试</span>
+          <span class="mb g">辅导清单…</span>
+          <span class="mb">更多工具 ▼</span>
+        </div>
+        <div class="mini-action" style="margin-top:6px">
+          <span class="mb g">刷新</span>
+          <span style="flex:1"></span>
+          <span class="mb ds">删除当前考次…</span>
+        </div>
+        <p class="vnote">适合「经常删错考次重来」的习惯；但和你说的「按钮太多、危险操作要远」有点矛盾。</p>
+      </div>
+
+      <div class="vcard">
+        <div class="vt">方案 3 · 挪到「考试」下拉旁图标</div>
+        <p class="vd">语义最贴：删除的就是当前选中的那场考试。红框小图标 + 二次确认，不占动作栏。</p>
+        <div class="mini-action" style="gap:8px">
+          <span class="label" style="font-size:11.5px;color:#475569">考试</span>
+          <span class="mb" style="min-width:170px;display:inline-flex;justify-content:space-between;gap:10px">2026-04 七年级第二学期期中考试 <span style="color:#94A3B8;font-size:9px">▼</span></span>
+          <span class="delico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6"/></svg></span>
+        </div>
+        <p class="vnote">图标不带文字，初次使用可能认不出；需加 ToolTip「删除当前考次…」并保留确认框。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 分组标签 有/无 -->
+  <section class="block">
+    <div class="block-title"><span class="dot"></span>分组小标签「准备 / 分析与输出」：显示 vs 不显示</div>
+    <div class="cmp2">
+      <div class="vcard rec">
+        <div class="vt">显示小标签 <span class="badge">推荐</span></div>
+        <p class="vd">左端浅灰「准备」、右端「分析与输出」。第一次打开就能看懂左右两组各管什么，宽度约 +80px（最小宽 1000 仍单行）。</p>
+        <div class="mini-action">
+          <span class="lbltag">准备</span>
+          <span class="mb p">＋ 新建考试</span>
+          <span class="mb o">导入成绩表…</span>
+          <span class="mb g">导入等级分数线…</span>
+          <span class="mb g">考试时间…</span>
+          <span style="flex:1"></span>
+          <span class="lbltag">分析与输出</span>
+          <span class="mb">等级分与目标…</span>
+          <span class="mb">导出成绩单…</span>
+          <span class="mb g">辅导清单…</span>
+          <span class="mb">更多工具 ▼</span>
+        </div>
+      </div>
+      <div class="vcard">
+        <div class="vt">不显示标签，只用竖线分隔</div>
+        <p class="vd">更干净、省宽度；但左右各管什么要靠按钮文字自己体会，跨组边界只靠一条 1px 竖线。</p>
+        <div class="mini-action">
+          <span class="mb p">＋ 新建考试</span>
+          <span class="mb o">导入成绩表…</span>
+          <span class="mb g">导入等级分数线…</span>
+          <span class="mb g">考试时间…</span>
+          <span class="vsep" style="display:inline-block"></span>
+          <span class="mb">等级分与目标…</span>
+          <span class="mb">导出成绩单…</span>
+          <span class="mb g">辅导清单…</span>
+          <span class="mb">更多工具 ▼</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 菜单收纳三档 -->
+  <section class="block">
+    <div class="block-title"><span class="dot gray"></span>「更多工具 ▾」收纳三档（可见按钮 8 / 10 / 7 个）</div>
+    <div class="cmp3">
+      <div class="vcard rec">
+        <div class="vt">草案：主栏 8 个 · 菜单 8 项 <span class="badge">推荐</span></div>
+        <div class="mini-action">
+          <span class="mb p">＋ 新建考试</span><span class="mb o">导入成绩表…</span><span class="mb g">导入等级分数线…</span><span class="mb g">考试时间…</span>
+          <span style="flex:1"></span>
+          <span class="mb">等级分与目标…</span><span class="mb">导出成绩单…</span><span class="mb g">辅导清单…</span><span class="mb">更多工具 ▼</span>
+        </div>
+        <div class="mlist">
+          <div>导出逐题统计… · 成绩口径… · 导入起点目标…</div>
+          <div>花名册… · 离线交换…</div>
+          <div>重新计算 · 刷新</div>
+          <div class="d">删除当前考次…</div>
+        </div>
+        <p class="vnote">每次考后要做的（导成绩、看等级目标、辅导清单）全在主栏。</p>
+      </div>
+      <div class="vcard">
+        <div class="vt">少收一点：主栏 10 个 · 菜单 5 项</div>
+        <div class="mini-action">
+          <span class="mb p">＋ 新建考试</span><span class="mb o">导入成绩表…</span><span class="mb g">导入等级分数线…</span><span class="mb g">考试时间…</span>
+          <span class="mb g">花名册…</span><span class="mb g">离线交换…</span>
+          <span style="flex:1"></span>
+          <span class="mb">等级分与目标…</span><span class="mb">导出成绩单…</span><span class="mb g">辅导清单…</span><span class="mb">更多工具 ▼</span>
+        </div>
+        <div class="mlist">
+          <div>导出逐题统计… · 成绩口径…</div>
+          <div>导入起点目标… · 重新计算 · 刷新</div>
+          <div class="d">删除当前考次…</div>
+        </div>
+        <p class="vnote">花名册 / 离线交换直接露出；主栏稍挤（约 1040px，最小宽 1000 时可能需缩边距）。</p>
+      </div>
+      <div class="vcard">
+        <div class="vt">多收一点：主栏 7 个 · 菜单 9 项</div>
+        <div class="mini-action">
+          <span class="mb p">＋ 新建考试</span><span class="mb o">导入成绩表…</span><span class="mb g">导入等级分数线…</span><span class="mb g">考试时间…</span>
+          <span style="flex:1"></span>
+          <span class="mb">等级分与目标…</span><span class="mb">导出成绩单…</span><span class="mb">更多工具 ▼</span>
+        </div>
+        <div class="mlist">
+          <div>导出逐题统计… · 成绩口径… · 导入起点目标…</div>
+          <div>辅导清单… · 花名册… · 离线交换…</div>
+          <div>重新计算 · 刷新</div>
+          <div class="d">删除当前考次…</div>
+        </div>
+        <p class="vnote">最清爽；但辅导清单要进菜单点两次，常跟进临界生时不如直接露出。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    草案文件：F:\study\班级公布栏\工具栏重排设计草案_v1.3.html ｜ 内容数字为合成示意（非真实成绩）｜ 确认方案后再改 GradesWindow.xaml / .xaml.cs。
+  </footer>
+</div>
+</body>
+</html>

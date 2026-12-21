@@ -38,6 +38,7 @@ public sealed class WorkbenchCardStyleWindow : Window
         (WorkspaceModuleKeys.Duty, "今日值日", 'B'),
         (WorkspaceModuleKeys.Notice, "通知公告", 'B'),
         (WorkspaceModuleKeys.CustomNotes, "自定义便签", 'B'),
+        (WorkspaceModuleKeys.Grades, "成绩速览", 'T'),
         (WorkspaceModuleKeys.Ledger, "消息台账", 'B'),
         (WorkspaceModuleKeys.Countdown, "倒计时", 'B'),
         (WorkspaceModuleKeys.Agenda, "个人日程", 'T'),

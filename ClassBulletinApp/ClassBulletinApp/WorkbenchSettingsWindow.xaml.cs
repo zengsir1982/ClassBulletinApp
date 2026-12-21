@@ -23,6 +23,8 @@ public partial class WorkbenchSettingsWindow : Window
             TxtFootNote.Text = "只保存在这台教室机，不下发给别的班。卡片位置直接在工作台上按住标题拖动，边界可以拖宽度。底部快捷方式在「应用快捷方式」里维护；大屏页标题和每张卡的字号 / 底色用下面的「标题格式…」「卡片格式…」调。";
             PresetPanel.Visibility = Visibility.Collapsed;
             ChkTodo.Visibility = ChkAgenda.Visibility = ChkResources.Visibility = ChkAdmin.Visibility = Visibility.Collapsed;
+            // 成绩速览只在教师机出现（教室机不显示成绩卡）
+            ChkGrades.Visibility = Visibility.Collapsed;
             ChkOnlyMine.Visibility = Visibility.Collapsed;
             ChkQuickLaunch.Visibility = Visibility.Visible;
             bool canEdit = WorkspacePolicy.CanEditClassroomModules(true, UserSession.Role);
@@ -103,6 +105,7 @@ public partial class WorkbenchSettingsWindow : Window
         ChkDuty.IsChecked = Get(d, WorkspaceModuleKeys.Duty);
         ChkNotice.IsChecked = Get(d, WorkspaceModuleKeys.Notice);
         ChkCustomNotes.IsChecked = Get(d, WorkspaceModuleKeys.CustomNotes);
+        ChkGrades.IsChecked = !_classroom && Get(d, WorkspaceModuleKeys.Grades);
         ChkLedger.IsChecked = Get(d, WorkspaceModuleKeys.Ledger);
         ChkAgenda.IsChecked = Get(d, WorkspaceModuleKeys.Agenda);
         ChkResources.IsChecked = Get(d, WorkspaceModuleKeys.Resources);
@@ -137,6 +140,7 @@ public partial class WorkbenchSettingsWindow : Window
         d[WorkspaceModuleKeys.Duty] = ChkDuty.IsChecked == true;
         d[WorkspaceModuleKeys.Notice] = ChkNotice.IsChecked == true;
         d[WorkspaceModuleKeys.CustomNotes] = ChkCustomNotes.IsChecked == true;
+        d[WorkspaceModuleKeys.Grades] = ChkGrades.IsChecked == true;
         d[WorkspaceModuleKeys.Ledger] = ChkLedger.IsChecked == true;
         d[WorkspaceModuleKeys.Agenda] = ChkAgenda.IsChecked == true;
         d[WorkspaceModuleKeys.Resources] = ChkResources.IsChecked == true;

@@ -69,6 +69,9 @@
                 <CheckBox x:Name="ChkNotice" Content="通知公告" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkCustomNotes" Content="自定义便签" FontSize="14" Margin="0,0,0,12"
                           ToolTip="把本机自己建的那几张便签摊在卡片上（只在这台机器，不同步给别人）；一张便签都没有时这张卡不出场"/>
+                <!-- 成绩速览（v0.8 · 教师机专属）：教室机分支里隐藏，NormalizeClassroom 也不认这个键 -->
+                <CheckBox x:Name="ChkGrades" Content="成绩速览（最近一次考试）" FontSize="14" Margin="0,0,0,12"
+                          ToolTip="只读本机成绩册里的最近一场考试：均分 / 前 60% 率 / 临界生 / 五档达标徽章；教室机不显示。还没导入成绩时卡片显示「还没有成绩记录 · 录入第一次考试 ›」"/>
                 <CheckBox x:Name="ChkLedger" Content="消息台账" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkAgenda" Content="个人日程" FontSize="14" Margin="0,0,0,12"/>
                 <CheckBox x:Name="ChkResources" Content="资料管理" FontSize="14" Margin="0,0,0,12"/>

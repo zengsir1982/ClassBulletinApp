@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using ScheduleCore.Grades;
 using ScheduleCore.Models;
 
 namespace ScheduleCore.Services;
@@ -503,6 +504,188 @@ public static class WorkspaceCards
         string text = sent == 0 && received == 0 ? "今天还没有收发记录"
             : "今天发出 " + sent + " 条 · 收到 " + received + " 条";
         return (sent, received, text);
+    }
+
+    // ───────────── 工作台「成绩速览」卡（图 01 · v0.8） ─────────────
+
+    /// <summary>成绩速览卡上五档徽章的一枚：<c>A+ 4/5</c>（有目标）或 <c>A+ 4</c>（未设目标）。</summary>
+    public sealed class GradeBadge
+    {
+        public string Text { get; init; } = "";
+        /// <summary>达标（累计口径：A+~B 为 达到该线及以上人数 ≥ 目标；C 为 低于 B 线人数 ≤ 上限）。</summary>
+        public bool Ok { get; init; }
+    }
+
+    /// <summary>工作台「成绩速览」卡的全部文案（纯数据，由 <see cref="GradeCard"/> 只读算出）。</summary>
+    public sealed class GradeCardInfo
+    {
+        public bool HasData { get; init; }
+        public string HeadTitle { get; init; } = "";   // 期中考试 · 数学 · 八年级22班
+        public string SubLine { get; init; } = "";     // 11-18 · 满分 120 · 实考 52 / 52 人
+        public string Mean { get; init; } = "";        // 63.9
+        public string Top35 { get; init; } = "";       // 25.0%（13 人）
+        public string Top60 { get; init; } = "";       // 50.0%（26 人）
+        public string Critical { get; init; } = "";    // 11 人
+        public string CriticalSub { get; init; } = ""; // 冲级 10 · 守线 1
+        public string TargetSummary { get; init; } = ""; // 等级达标 2 / 5
+        public string TargetDetail { get; init; } = "";  // A+ 差 1 · A 差 4 · C 超 5（人数均为累计口径）
+        public List<GradeBadge> Badges { get; init; } = new();
+        public string EmptyText { get; init; } = "还没有成绩记录 · 录入第一次考试 ›";
+
+        // ── v1.2 多班切换 ──────────────────────────────────
+        /// <summary>本次可用的任教班（按账号任教顺序），>1 时卡上出 chips 切换。</summary>
+        public List<string> AvailableClasses { get; init; } = new();
+        /// <summary>当前显示的是哪个班（= <see cref="HeadTitle"/> 里那个）。</summary>
+        public string SelectedClass { get; init; } = "";
+    }
+
+    static bool ClassMatches(string? userCls, string clsKey)
+    {
+        var a = GradeConst.NormClass(userCls);
+        if (a.Length == 0) return false;
+        if (string.Equals(a, clsKey, StringComparison.OrdinalIgnoreCase)) return true;
+        static string No(string s)
+        {
+            int i = s.LastIndexOf('班');
+            if (i <= 0) return "";
+            var sb = new System.Text.StringBuilder();
+            for (int j = i - 1; j >= 0 && char.IsDigit(s[j]); j--) sb.Insert(0, s[j]);
+            return sb.ToString();
+        }
+        string na = No(a), nb = No(clsKey);
+        if (na.Length == 0 || nb.Length == 0 || na != nb) return false;
+        // 账号只写「22班」时按班号匹配（七22 / 八22 都可能命中）；带年级前缀的按全名比
+        return !(a.StartsWith("七") || a.StartsWith("八") || a.StartsWith("九"));
+    }
+
+    static string ShortExamTitle(GradeExam exam)
+    {
+        string t = exam.Title ?? "";
+        if (t.Contains("期中")) return "期中考试";
+        if (t.Contains("期末")) return "期末考试";
+        if (t.Contains("月考")) return "月考";
+        if (t.Contains("中考")) return "中考";
+        return string.IsNullOrWhiteSpace(exam.Kind) ? "最近考试" : exam.Kind;
+    }
+
+    /// <summary>
+    /// 成绩速览卡取数（图 01 · 只读不写盘、纯函数）。
+    /// <para>★ 班级（v1.2）：<b>只在任教班里挑</b>——可用班 = 全库有成绩的任教班（跨考试汇总，跨年级老师也能在 chips 里切）；
+    /// 默认 = <paramref name="selectedClass"/>（点过 chips 记的），没有就取任教顺序第一个有数据的班（=「最近有考试的任教班」优先）；
+    /// 账号没有任何任教班时才退回全库第一个班。绝不给任教老师显示别人班。</para>
+    /// <para>★ 选中某班后，取<b>该班自己最近一场</b>有成绩的考试（跨年级老师七 / 八考次不同，各看各的）。
+    /// 科任默认本科，其余默认数学（没有数学取第一科）。</para>
+    /// </summary>
+    public static GradeCardInfo GradeCard(GradeBook? book, string? teacherSubject = null,
+        IEnumerable<string>? teacherClasses = null, string? preferSubject = "数学", string? selectedClass = null)
+    {
+        var empty = new GradeCardInfo();
+        if (book == null || book.Exams.Count == 0 || book.Sheets.Count == 0) return empty;
+        var exams = book.Exams.OrderByDescending(e => e.Date ?? "").ThenByDescending(e => e.CreatedAt ?? "").ToList();
+        var classes = (teacherClasses ?? Array.Empty<string>()).Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
+        string pref = GradeConst.NormSubject(teacherSubject);
+        if (pref.Length == 0) pref = GradeConst.NormSubject(preferSubject);
+        string want = GradeConst.NormClass(selectedClass);
+
+        // ── 全库可用班（只限任教班）：按账号任教顺序；再按「最近有考试」把有数据的排稳定 ──
+        var allSheets = book.Sheets.Where(s => s.Kind == GradeConst.KindSubject && s.Rows.Count > 0).ToList();
+        var available = new List<string>();
+        if (classes.Count > 0)
+        {
+            foreach (var c in classes)
+            {
+                foreach (var s in allSheets)
+                {
+                    if (GradeConst.NormClass(c) == s.ClassKey || ClassMatches(c, s.ClassKey))
+                    {
+                        if (!available.Contains(s.ClassKey, StringComparer.Ordinal)) available.Add(s.ClassKey);
+                        break;
+                    }
+                }
+            }
+            if (available.Count == 0) return empty; // 教的班在成绩册里一个都没有
+        }
+        else
+        {
+            // 账号没填任教班（管理员）：退回全库第一个班
+            var any = allSheets.OrderBy(s => s.ClassKey, StringComparer.Ordinal).FirstOrDefault();
+            if (any == null) return empty;
+            available.Add(any.ClassKey);
+        }
+
+        // 选中班：点过的 → 任教顺序第一个有数据的（= 最近有考试的任教班，按账号顺序稳定）
+        string pick = want.Length > 0 && available.Contains(want, StringComparer.Ordinal) ? want : available[0];
+
+        // 只看「选中班自己」的考试，从新到旧找第一场有该班数据的
+        foreach (var exam in exams)
+        {
+            var sheets = allSheets.Where(s => s.ExamId == exam.Id).ToList();
+            if (sheets.Count == 0) continue;
+
+            string subj = "";
+            if (pref.Length > 0 && sheets.Any(s => s.Subject == pref)) subj = pref;
+            else if (sheets.Any(s => s.Subject == "数学")) subj = "数学";
+            else subj = sheets[0].Subject;
+            var cand = sheets.Where(s => s.Subject == subj).ToList();
+
+            var sh = cand.FirstOrDefault(s => s.ClassKey == pick);
+            if (sh == null) continue; // 这场没有选中班 → 看更早的场次
+
+            bool zeroAs = book.Settings.CountZeroAsAttended;
+            var okRows = sh.Rows.Where(r => r.Status == GradeConst.StatusOk && r.Score != null).ToList();
+            var attended = okRows.Where(r => r.Score > 0 || (r.Score == 0 && zeroAs)).Select(r => r.Score!.Value).ToList();
+            int total = sh.Rows.Count(r => r.Status == GradeConst.StatusOk || r.Status == GradeConst.StatusAbsent);
+            if (attended.Count == 0) continue;
+            int n = attended.Count;
+            double mean = attended.Average(x => (double)x);
+            var cnt = GradeCalculator.CountBands(sh);   // 累计口径：cnt[i] = 达第 i 档线及以上人数（C = 低于 B 线）
+            double top35 = cnt[1] * 100.0 / n;          // ≥ A 线
+            double top60 = cnt[2] * 100.0 / n;          // ≥ B+ 线
+
+            var crit = GradeCalculator.Critical(sh);
+            int guard = crit.Count(c => c.Group == "守线");
+            int rush = crit.Count - guard;
+
+            var badges = new List<GradeBadge>();
+            int withTarget = 0, met = 0;
+            var unmet = new List<string>();
+            for (int i = 0; i < 5 && i < sh.Bands.Count; i++)
+            {
+                var b = sh.Bands[i];
+                if (b.TargetCount == null)
+                {
+                    badges.Add(new GradeBadge { Text = $"{b.Name} {cnt[i]}", Ok = false });
+                    continue;
+                }
+                withTarget++;
+                int t = b.TargetCount.Value;
+                bool ok = GradeCalculator.IsAchieved(i, cnt[i], t);
+                if (ok) met++;
+                else unmet.Add(i == 4 ? $"C 超 {cnt[i] - t} 人" : $"{b.Name} 差 {t - cnt[i]} 人");
+                badges.Add(new GradeBadge { Text = i == 4 ? $"{b.Name} {cnt[i]}/≤{t}" : $"{b.Name} {cnt[i]}/{t}", Ok = ok });
+            }
+
+            string date = (exam.Date ?? "").Trim();
+            if (date.Length >= 10) date = date.Substring(5, 5); // 2026-11-18 → 11-18
+
+            return new GradeCardInfo
+            {
+                HasData = true,
+                HeadTitle = $"{ShortExamTitle(exam)} · {subj} · {sh.ClassKey}",
+                SubLine = $"{(date.Length > 0 ? date + " · " : "")}满分 {sh.FullScore:0.#} · 实考 {n} / {total} 人",
+                Mean = mean.ToString("0.0"),
+                Top35 = $"{top35:0.0}%（{cnt[1]} 人）",
+                Top60 = $"{top60:0.0}%（{cnt[2]} 人）",
+                Critical = $"{crit.Count} 人",
+                CriticalSub = $"冲级 {rush} · 守线 {guard}",
+                TargetSummary = withTarget == 0 ? "未设目标" : $"等级达标 {met} / {withTarget}",
+                TargetDetail = withTarget == 0 ? "在「等级分与目标…」里可手填" : (unmet.Count == 0 ? "五档目标全部达标" : string.Join(" · ", unmet)),
+                Badges = badges,
+                AvailableClasses = available,
+                SelectedClass = sh.ClassKey
+            };
+        }
+        return empty;
     }
 
 }

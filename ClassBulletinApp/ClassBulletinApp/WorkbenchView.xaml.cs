@@ -133,6 +133,13 @@ public sealed class WorkbenchModel
     public List<string> AdminRows { get; set; } = new();
     public string AdminMeta { get; set; } = "";
 
+    /// <summary>
+    /// 成绩速览卡（图 01 · v0.8）：本机成绩册最近一场考试的摘要（均分 / 前 60% 率 / 临界生 / 五档达标徽章）。
+    /// <para>★ 由 MainWindow 调 <c>WorkspaceCards.GradeCard(...)</c> 只读算好传进来；null = 没加载 / 教室机，整卡隐藏。
+    /// 非 null 但 <see cref="WorkspaceCards.GradeCardInfo.HasData"/> 为 false → 卡里显示空态「还没有成绩记录 …」。</para>
+    /// </summary>
+    public WorkspaceCards.GradeCardInfo? GradeCard { get; set; }
+
     /// <summary>顶部倒计时横幅；null = 没有未过期的事件，整块不出现。</summary>
     public WorkspaceCards.CountdownLead? Countdown { get; set; }
 
@@ -218,6 +225,7 @@ public partial class WorkbenchView : UserControl
         WorkspaceModuleKeys.Schedule, WorkspaceModuleKeys.Todo, WorkspaceModuleKeys.Classes,
         WorkspaceModuleKeys.Countdown, WorkspaceModuleKeys.Duty, WorkspaceModuleKeys.Notice,
         WorkspaceModuleKeys.CustomNotes,
+        WorkspaceModuleKeys.Grades,
         WorkspaceModuleKeys.Ledger,
         WorkspaceModuleKeys.Agenda, WorkspaceModuleKeys.Resources, WorkspaceModuleKeys.Admin,
         WorkspaceModuleKeys.ClassroomHomework, WorkspaceModuleKeys.ClassroomMissing
@@ -258,6 +266,8 @@ public partial class WorkbenchView : UserControl
         var sc = WorkspaceModuleKeys.Schedule;
         // 自定义便签默认贴着「通知公告」：都是"贴在板上的字"，老师找它们时也是往同一处看
         var cn = WorkspaceModuleKeys.CustomNotes;
+        // 成绩速览（教师机专属，v0.8）：紧跟任教班卡，看完班级顺手看最近一次考试
+        var gd = WorkspaceModuleKeys.Grades;
 
         string[][] grid = classroom
             ? cols switch
@@ -269,10 +279,10 @@ public partial class WorkbenchView : UserControl
             }
             : cols switch
             {
-                1 => new[] { new[] { t, n, cn, l, a, c, d, ag, r, cd, sc } },
-                2 => new[] { new[] { t, n, cn, l, a }, new[] { c, d, ag, r, cd, sc } },
-                4 => new[] { new[] { t, n }, new[] { cn, l, a }, new[] { c, d, ag, r }, new[] { cd, sc } },
-                _ => new[] { new[] { t, n, cn, l, a }, new[] { h, m, c, d, ag, r }, new[] { cd, sc } }
+                1 => new[] { new[] { t, n, cn, l, a, c, gd, d, ag, r, cd, sc } },
+                2 => new[] { new[] { t, n, cn, l, a }, new[] { c, gd, d, ag, r, cd, sc } },
+                4 => new[] { new[] { t, n }, new[] { cn, l, a }, new[] { c, gd, d, ag, r }, new[] { cd, sc } },
+                _ => new[] { new[] { t, n, cn, l, a }, new[] { h, m, c, gd, d, ag, r }, new[] { cd, sc } }
             };
         return string.Join("|", grid.Select(col => string.Join(",", col)));
     }
@@ -380,12 +390,84 @@ public partial class WorkbenchView : UserControl
         TxtResourceEmpty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ResourceItems.Visibility = files.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
+        TxtGradeTargetDetail.Text = "";
+        ApplyGradesCard(m.GradeCard);
         ApplyClassroomChrome(m);
         ApplyNoteColors(m);
         ApplyModules(m.Modules);
         SetColumnCount(m.ColumnCount, m.CardOrder);
         ApplyColumns(m.Columns ?? new WorkbenchColumns());
     }
+
+    /// <summary>成绩速览卡是否拿到了数据源（null = 没加载 → 整卡不占位；空对象 = 显示空态）。</summary>
+    private bool _gradeCardPresent;
+
+    /// <summary>
+    /// 填成绩速览卡（图 01）。★ 只负责把 MainWindow 算好的 <see cref="WorkspaceCards.GradeCardInfo"/> 写进控件；
+    /// 不在这里读成绩册 / 算统计，口径全在 <c>WorkspaceCards.GradeCard</c> 一处。
+    /// </summary>
+    private void ApplyGradesCard(WorkspaceCards.GradeCardInfo? info)
+    {
+        _gradeCardPresent = info != null;
+        bool has = info != null && info.HasData;
+        GradeBody.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        TxtGradeEmpty.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+        // v1.2 班级 chips：任教多班才出现，点谁看谁（ActionRequested → MainWindow 记住并刷新）
+        GradeClassChips.Items.Clear();
+        if (has && info!.AvailableClasses != null && info.AvailableClasses.Count > 1)
+        {
+            var accent = TryFindResource("TitleBarAccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.SteelBlue;
+            var soft = TryFindResource("PrimarySoftBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.AliceBlue;
+            var muted = TryFindResource("MutedBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray;
+            foreach (var c in info.AvailableClasses)
+            {
+                bool on = string.Equals(c, info.SelectedClass, StringComparison.Ordinal);
+                var b = new System.Windows.Controls.Button
+                {
+                    Content = c,
+                    Margin = new System.Windows.Thickness(0, 0, 6, 4),
+                    Padding = new System.Windows.Thickness(8, 2, 8, 2),
+                    FontSize = 11,
+                    FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal,
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Tag = c,
+                    Background = on ? soft : System.Windows.Media.Brushes.Transparent,
+                    Foreground = on ? accent : muted,
+                    BorderBrush = on ? accent : muted,
+                    BorderThickness = new System.Windows.Thickness(1)
+                };
+                b.Click += GradeChip_Click;
+                b.ToolTip = $"看「{c}」的成绩速览";
+                GradeClassChips.Items.Add(b);
+            }
+            GradeClassChips.Visibility = Visibility.Visible;
+        }
+        else GradeClassChips.Visibility = Visibility.Collapsed;
+        if (!has) return;
+
+        TxtGradeHead.Text = info!.HeadTitle;
+        TxtGradeSub.Text = info.SubLine;
+        TxtGradeMean.Text = info.Mean;
+        TxtGradeTop60.Text = info.Top60;
+        TxtGradeCrit.Text = info.Critical;
+        TxtGradeCritSub.Text = info.CriticalSub;
+        TxtGradeCritSub.Visibility = string.IsNullOrWhiteSpace(info.CriticalSub) ? Visibility.Collapsed : Visibility.Visible;
+        TxtGradeTarget.Text = info.TargetSummary;
+        TxtGradeTargetDetail.Text = info.TargetDetail;
+        TxtGradeTargetDetail.ToolTip = string.IsNullOrWhiteSpace(info.TargetDetail) ? null : info.TargetDetail;
+        GradeBadges.ItemsSource = info.Badges;
+    }
+
+    /// <summary>点班级 chips：通知 MainWindow 记住这个班并刷新整卡。</summary>
+    private void GradeChip_Click(object sender, System.Windows.RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button b && b.Tag is string cls && cls.Length > 0)
+            ActionRequested?.Invoke(this, "gradecardclass|" + cls);
+    }
+
+    /// <summary>空态那行「还没有成绩记录 · 录入第一次考试 ›」：点一下直接打开成绩中心。</summary>
+    private void GradeEmpty_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => ActionRequested?.Invoke(this, "grades");
 
     /// <summary>
     /// 长内容是否换行：开 → 行文字铺开、不省略；关 → 一行摘要 + 省略号（悬停仍能看全文）。
@@ -869,6 +951,7 @@ public partial class WorkbenchView : UserControl
             [WorkspaceModuleKeys.Duty] = CardDuty,
             [WorkspaceModuleKeys.Notice] = CardNotice,
             [WorkspaceModuleKeys.CustomNotes] = CardCustomNotes,
+            [WorkspaceModuleKeys.Grades] = CardGrades,
             [WorkspaceModuleKeys.Ledger] = CardLedger,
             [WorkspaceModuleKeys.Agenda] = CardAgenda,
             [WorkspaceModuleKeys.Resources] = CardResources,
@@ -884,6 +967,9 @@ public partial class WorkbenchView : UserControl
             if (on && kv.Key == WorkspaceModuleKeys.Admin) on = AdminItems.Items.Count > 0;
             // 自定义便签卡同理：一张便签都没建过就别占一列（开关是给「以后会建」的老师留的）
             if (on && kv.Key == WorkspaceModuleKeys.CustomNotes) on = CustomNoteItems.Items.Count > 0;
+            // 成绩速览：教师机专属（教室机不出现）；没拿到成绩册（null）时整卡不占位，
+            // 拿到了但还没导入成绩 → 留在卡里显示空态「还没有成绩记录 · 录入第一次考试 ›」
+            if (on && kv.Key == WorkspaceModuleKeys.Grades) on = !ClassroomMode && _gradeCardPresent;
             kv.Value.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -965,6 +1051,7 @@ public partial class WorkbenchView : UserControl
         Add(WorkspaceModuleKeys.Todo, CardTodo);
         Add(WorkspaceModuleKeys.Notice, CardNotice);
         Add(WorkspaceModuleKeys.CustomNotes, CardCustomNotes);
+        Add(WorkspaceModuleKeys.Grades, CardGrades);
         Add(WorkspaceModuleKeys.Ledger, CardLedger);
         Add(WorkspaceModuleKeys.Admin, CardAdmin);
         Add(WorkspaceModuleKeys.Classes, CardClasses);

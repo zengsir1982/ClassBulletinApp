@@ -666,6 +666,8 @@ public static class Store
                 if (UpgradeWorkbenchFontDefaults(s)) SaveSettings(s);
                 // 「全局玻璃底色」：出厂默认关闭，只把越界的通透度规范回合法区间。
                 if (UpgradeGlassDefaults(s)) SaveSettings(s);
+                // v1.2c：成绩速览卡「上次看的班」从单值改成按账号分开（一人一账号）
+                if (UpgradeGradeCardClassByUser(s)) SaveSettings(s);
                 // r74：悬浮窗与普通窗口通透度拆成两个字段，老配置先把老值复制过来，观感不变。
                 if (UpgradeGlassSplit(s)) SaveSettings(s);
                 // 通知条「开机默认显示 + 上课时间自动隐藏」：老配置里 AutoShowNotification /
@@ -1001,6 +1003,24 @@ public static class Store
             ? $"{from} → {s.BoardSyncClassKey}"
             : "（没有可选班级，只记迁移代次）";
         System.Diagnostics.Debug.WriteLine("[BoardSyncClassKey] 迁移：" + LastBoardSyncClassKeyMigration);
+        return true;
+    }
+
+    /// <summary>
+    /// v1.2c：成绩速览卡「上次看的班」从单值 <c>WorkbenchGradeCardClass</c> 迁到按账号字典
+    /// <c>WorkbenchGradeCardClassByUser</c>（一人一账号）。只在字典为空且旧值非空时迁一次，
+    /// 旧字段保留只读兼容，不再写回。幂等。
+    /// </summary>
+    public static bool UpgradeGradeCardClassByUser(AppSettings s)
+    {
+        if (s == null) return false;
+        string old = (s.WorkbenchGradeCardClass ?? "").Trim();
+        if (s.WorkbenchGradeCardClassByUser.Count > 0 || old.Length == 0) return false;
+        // 旧值是「谁点的」记不下来（单值时代没有账号键），挂到当前登录账号名下；没登录就丢弃
+        string who = UserSession.Current?.Username?.Trim() ?? "";
+        if (who.Length == 0) return false;
+        s.WorkbenchGradeCardClassByUser[who] = old;
+        s.WorkbenchGradeCardClass = ""; // 清掉旧值，防下次再迁
         return true;
     }
 

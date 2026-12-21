@@ -115,6 +115,21 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- 成绩速览卡的五档徽章：达标 = 绿底绿字，未达标 / 未设目标 = 浅灰 -->
+        <DataTemplate x:Key="GradeBadgeTpl">
+            <Border x:Name="Bd" CornerRadius="7" Padding="6,1" Margin="0,0,5,4"
+                    Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                <TextBlock x:Name="Txt" Text="{Binding Text}" FontSize="{DynamicResource WbSmallSize}"
+                           Foreground="{DynamicResource MutedBrush}"/>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Ok}" Value="True">
+                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
+                    <Setter TargetName="Txt" Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
         <Style x:Key="WorkbenchList" TargetType="ListBox">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -151,6 +166,9 @@
                         FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
                         Margin="0,0,8,0" Click="ActionButton_Click"/>
                 <Button Content="设置模块" Tag="settings" Style="{StaticResource AppGhostButton}"
+                        FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
+                        Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button Content="成绩中心" Tag="grades" Style="{StaticResource AppGhostButton}"
                         FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
                         Margin="0,0,8,0" Click="ActionButton_Click"/>
                 <Button Content="检查更新" Tag="checkupdate" Style="{StaticResource AppGhostButton}"
@@ -340,6 +358,77 @@
                         <TextBlock x:Name="TxtClassesNote" Text="" FontSize="{DynamicResource WbHintSize}"
                                    Foreground="{DynamicResource HintBrush}" Margin="0,6,0,0"
                                    TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 成绩速览（图 01 · v0.8）：只读本机成绩册最近一场考试，不写盘；点「成绩中心 ›」进 GradesWindow。
+                     ★ 模块键 grades 只在教师机 Optional 里（不进 ClassroomAll），教室机上这张卡不出现。
+                     卡面只放均分 / 前 60% 率 / 临界生 / 五档达标徽章，不出现等级总分行。 -->
+                <Border x:Name="CardGrades" Style="{StaticResource AppCard}" Padding="{DynamicResource WbCardPadding}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button Content="成绩中心 ›" Tag="grades" Style="{StaticResource WorkbenchLink}"
+                                    DockPanel.Dock="Right" Click="ActionButton_Click"
+                                    ToolTip="打开成绩中心（导入 / 总览 / 明细 / 逐题诊断 / 全科对比）"/>
+                            <TextBlock Text="成绩速览" Style="{StaticResource WorkbenchCardTitle}" DockPanel.Dock="Left"/>
+                            <TextBlock Text="最近一次考试" Style="{StaticResource WorkbenchMeta}" Margin="8,0,0,0"/>
+                        </DockPanel>
+                        <StackPanel x:Name="GradeBody" Margin="0,8,0,0">
+                            <!-- v1.2 多班：班级 chips，点谁看谁（只在任教班 >1 时出现） -->
+                            <ItemsControl x:Name="GradeClassChips" Margin="0,0,0,6" Visibility="Collapsed">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                            <TextBlock x:Name="TxtGradeHead" Text="" FontSize="{DynamicResource WbStrongSize}" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource InkBrush}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="TxtGradeSub" Text="" FontSize="{DynamicResource WbMetaSize}"
+                                       Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock x:Name="TxtGradeMean" Text="—" FontSize="{DynamicResource WbTodoSize}"
+                                               FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="平均分" FontSize="{DynamicResource WbSmallSize}" Foreground="{DynamicResource MutedBrush}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock x:Name="TxtGradeTop60" Text="—" FontSize="{DynamicResource WbStrongSize}"
+                                               FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="前 60% 率" FontSize="{DynamicResource WbSmallSize}" Foreground="{DynamicResource MutedBrush}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock x:Name="TxtGradeCrit" Text="—" FontSize="{DynamicResource WbTodoSize}"
+                                               FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="临界生" FontSize="{DynamicResource WbSmallSize}" Foreground="{DynamicResource MutedBrush}"/>
+                                    <TextBlock x:Name="TxtGradeCritSub" Text="" FontSize="{DynamicResource WbSmallSize}"
+                                               Foreground="{DynamicResource HintBrush}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,8,0,6"/>
+                            <DockPanel>
+                                <TextBlock x:Name="TxtGradeTarget" Text="" FontSize="{DynamicResource WbMetaSize}"
+                                           FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}" DockPanel.Dock="Left"/>
+                                <TextBlock x:Name="TxtGradeTargetDetail" Text="" FontSize="{DynamicResource WbSmallSize}"
+                                           Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <ItemsControl x:Name="GradeBadges" Margin="0,6,0,0"
+                                          ItemTemplate="{StaticResource GradeBadgeTpl}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </StackPanel>
+                        <!-- 空态：还没导入过成绩 → 点这行直接进成绩中心（图 01） -->
+                        <TextBlock x:Name="TxtGradeEmpty" Text="还没有成绩记录 · 录入第一次考试 ›"
+                                   FontSize="{DynamicResource WbBodySize}" Foreground="{DynamicResource PrimaryBrush}"
+                                   Cursor="Hand" Margin="0,8,0,0" Visibility="Collapsed"
+                                   MouseLeftButtonUp="GradeEmpty_Click"
+                                   ToolTip="打开成绩中心录入第一场考试"/>
                     </StackPanel>
                 </Border>
 

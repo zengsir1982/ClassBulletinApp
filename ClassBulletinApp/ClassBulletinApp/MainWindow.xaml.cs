@@ -3491,6 +3491,19 @@ public partial class MainWindow : Window
     /// <summary>空闲时把课表 / 覆盖表 / 今日看板读一遍，消除首次调课时的冷启动卡顿。</summary>
     private void WarmUpForFirstDrag()
     {
+        // v1.2e 性能：成绩册后台预热。grades.json 真实数据 ~10MB（1.6 万学生 / 3.5 万成绩行），
+        // 第一次读要几百毫秒到几秒；启动后空闲时在后台线程读进 GradeStore 内存缓存，
+        // 之后打开工作台 / 成绩中心直接命中缓存（0 ms），不再黑屏 / 白屏。
+        // 诊断 / 截图模式（SuppressWrites）不预热，避免干扰自动化。
+        try
+        {
+            if (!Store.SuppressWrites)
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try { ScheduleCore.Grades.GradeStore.Load(); } catch { /* 预热失败不影响任何功能 */ }
+                });
+        }
+        catch { }
         try
         {
             var s = Store.LoadSettings();
@@ -7482,7 +7495,9 @@ public partial class MainWindow : Window
             ColumnCount = WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
             Columns = ColumnsFrom(st.WorkspaceColRatios, st.WorkspaceColBases,
                 WorkspaceModuleKeys.NormalizeColumnCount(st.WorkspaceColumnCount, 3),
-                st.WorkspaceColARatio, st.WorkspaceColCRatio)
+                st.WorkspaceColARatio, st.WorkspaceColCRatio),
+            // 成绩速览卡（v0.8 · 图 01）：只读本机成绩册最近一场考试；模块没开就不读盘
+            GradeCard = LoadGradeCardForWorkbench(modules)
         };
 
         // ① 我的任教班：一行一个班，行内带今天的节次 + 作业 / 缺交 ——
@@ -7640,6 +7655,37 @@ public partial class MainWindow : Window
         // ★ 隐藏的四卡仍照常刷新，但它们<b>跟随顶栏显示对象</b>（与工作台解耦）：
         //   关掉工作台后切回原四卡时不能看到过期数据；诊断 r157 也按这个口径验。
         RefreshLegacyCards(st, today);
+    }
+
+    /// <summary>
+    /// 工作台「成绩速览」卡的取数入口（v0.8）：只在教师机、且模块键 <c>grades</c> 打开时读本机成绩册。
+    /// <para>★ 口径全在 <see cref="WorkspaceCards.GradeCard"/>（只读不写盘）；这里只负责取当前账号的
+    /// 任课科目与任教班，任何读取异常都退回 null（整卡不出现，不影响工作台其它卡）。</para>
+    /// <para>★ v1.2 多班：班级<b>只在任教班里挑</b>，默认「最近有考试的任教班」；老师点过卡上 chips
+    /// 就记在 <c>WorkbenchGradeCardClass</c>，下次打开优先它。</para>
+    /// </summary>
+    private static WorkspaceCards.GradeCardInfo? LoadGradeCardForWorkbench(IReadOnlyDictionary<string, bool> modules)
+    {
+        try
+        {
+            if (modules == null || !modules.TryGetValue(WorkspaceModuleKeys.Grades, out bool on) || !on) return null;
+            string subj = UserSession.Subject;
+            var cls = UserSession.SessionClassNames;
+            string saved = "";
+            try
+            {
+                var st = Store.LoadSettings();
+                string who = UserSession.Current?.Username?.Trim() ?? "";
+                if (who.Length > 0 && st.WorkbenchGradeCardClassByUser.TryGetValue(who, out var v))
+                    saved = v ?? "";
+            }
+            catch { }
+            return WorkspaceCards.GradeCard(ScheduleCore.Grades.GradeStore.Load(), subj, cls, "数学", saved);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>原四卡（隐藏时也在刷）的取数口径：完全跟随顶栏的显示对象。</summary>
@@ -7851,6 +7897,41 @@ public partial class MainWindow : Window
             if (action == "todo")
             {
                 OpenMyTodos();
+                return;
+            }
+            // v0.7 成绩中心：只在本机读写 grades.json（教师机），学生账号不开放
+            if (action == "grades")
+            {
+                if (string.Equals(UserSession.Role, UserRole.Student, StringComparison.OrdinalIgnoreCase))
+                {
+                    TxtStatus.Text = "学生账号不开放成绩中心。";
+                    return;
+                }
+                var gdlg = new GradesWindow { Owner = this };
+                gdlg.ShowDialog();
+                return;
+            }
+            // v1.2 成绩速览卡班级 chips：按账号记住上次看的班，只在任教班里切
+            if (action.StartsWith("gradecardclass|", StringComparison.Ordinal))
+            {
+                string picked = action.Length > 15 ? action[15..] : "";
+                var allowed = UserSession.SessionClassNames;
+                if (picked.Length == 0 || (allowed.Count > 0 && !allowed.Contains(picked, StringComparer.OrdinalIgnoreCase)))
+                {
+                    TxtStatus.Text = "只能在任教班里切换成绩速览。";
+                    return;
+                }
+                try
+                {
+                    string who = UserSession.Current?.Username?.Trim() ?? "";
+                    if (who.Length == 0) { TxtStatus.Text = "未登录账号，切班不记忆。"; return; }
+                    var st = Store.LoadSettings();
+                    st.WorkbenchGradeCardClassByUser[who] = picked;
+                    Store.SaveSettings(st);
+                    RefreshWorkbench(st, DateTime.Today);
+                    TxtStatus.Text = $"成绩速览已切到「{picked}」（账号 {who} 下次打开默认也是它）。";
+                }
+                catch (Exception ex) { TxtStatus.Text = "切班没存上：" + ex.Message; }
                 return;
             }
             if (action == "agenda")

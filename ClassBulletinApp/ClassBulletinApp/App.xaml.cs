@@ -12466,8 +12466,9 @@ public partial class App : System.Windows.Application
                         throw new Exception("缺交名单被顺带改了（应该跟随默认）");
 
                     // 教师机窗口：清单里没有教室机专属卡，最大字号也更小（48 号够文档阅读）
+                    // v0.8：多了一张「成绩速览」（教师机专属），11 → 12
                     var tw = new WorkbenchCardStyleWindow(false);
-                    if (tw.DiagCardItemCount != 11)
+                    if (tw.DiagCardItemCount != 12)
                         throw new Exception("教师机卡片清单数量不对：" + tw.DiagCardItemCount);
                 }
                 finally
