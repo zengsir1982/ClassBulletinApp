@@ -131,7 +131,7 @@ public class GradeExchangeWindow : Window
         var row1 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         row1.Children.Add(Lbl("只导某班", 12, false, Muted));
         _classCombo.Items.Add("（全部班级）");
-        foreach (var c in _book.Sheets.Select(s => s.ClassKey).Distinct().OrderBy(c => c, StringComparer.Ordinal))
+        foreach (var c in _book.Sheets.Select(s => s.ClassKey).Distinct().OrderBy(c => c, ScheduleCore.Grades.GradeConst.ClassComparer))
             _classCombo.Items.Add(c);
         _classCombo.SelectedIndex = 0;
         _classCombo.Margin = new Thickness(8, 0, 18, 0);
@@ -185,10 +185,10 @@ public class GradeExchangeWindow : Window
         sp.Children.Add(_impStatus);
 
         _impGrid.Columns.Add(new DataGridTextColumn { Header = "考试", Binding = new System.Windows.Data.Binding("Title"), Width = 190 });
-        _impGrid.Columns.Add(new DataGridTextColumn { Header = "班级", Binding = new System.Windows.Data.Binding("ClassKey"), Width = 130 });
+        _impGrid.Columns.Add(new DataGridTextColumn { Header = "班级", Binding = new System.Windows.Data.Binding("ClassKey"), SortMemberPath = "ClassSortKey", Width = 130 });
         _impGrid.Columns.Add(new DataGridTextColumn { Header = "科目", Binding = new System.Windows.Data.Binding("Subject"), Width = 70 });
         _impGrid.Columns.Add(new DataGridTextColumn { Header = "人数", Binding = new System.Windows.Data.Binding("Count"), Width = 60 });
-        _impGrid.Columns.Add(new DataGridTextColumn { Header = "均分", Binding = new System.Windows.Data.Binding("Mean"), Width = 70 });
+        _impGrid.Columns.Add(new DataGridTextColumn { Header = "均分", Binding = new System.Windows.Data.Binding("Mean") { StringFormat = "0.0", TargetNullValue = "—" }, SortMemberPath = "Mean", Width = 70 });
         _impGrid.Columns.Add(new DataGridTextColumn { Header = "等级口径", Binding = new System.Windows.Data.Binding("BandSource"), Width = 110 });
         _impGrid.Height = 300; _impGrid.Margin = new Thickness(0, 8, 0, 0);
         sp.Children.Add(_impGrid);
@@ -252,7 +252,7 @@ public class GradeExchangeWindow : Window
                 rows.Add(new PreviewRow
                 {
                     Title = e.Title, ClassKey = sh.ClassKey, Subject = sh.Subject, Count = scores.Count,
-                    Mean = scores.Count > 0 ? (scores.Average()).ToString("0.0") : "—",
+                    Mean = scores.Count > 0 ? (double?)scores.Average() : null,
                     BandSource = string.IsNullOrWhiteSpace(sh.BandSource) ? "—" : sh.BandSource
                 });
             }
@@ -263,9 +263,10 @@ public class GradeExchangeWindow : Window
     {
         public string Title { get; set; } = "";
         public string ClassKey { get; set; } = "";
+        public string ClassSortKey => ScheduleCore.Grades.GradeConst.ClassSortKey(ClassKey);
         public string Subject { get; set; } = "";
         public int Count { get; set; }
-        public string Mean { get; set; } = "";
+        public double? Mean { get; set; }
         public string BandSource { get; set; } = "";
     }
 }

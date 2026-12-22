@@ -169,6 +169,20 @@ public static class GradeRanking
     }
 
     /// <summary>
+    /// 单科横向对比「本班在年级排位」的备选口径：按班级均分降序排（同分并列，1,2,2,4）。
+    /// <para>默认口径（等级得分）直接用 <see cref="SubjectAchieve.Rank"/>（= 每科得分明细榜同口径）；
+    /// 本方法只给「按平均分」选项用。</para>
+    /// </summary>
+    public static (int Rank, int Count) RankByMean(IEnumerable<SubjectAchieve> perSubj, string subject, string classKey)
+    {
+        var list = perSubj.Where(x => x.Subject == subject).ToList();
+        var me = list.FirstOrDefault(x => x.ClassKey == classKey);
+        if (me == null) return (0, list.Count);
+        int rank = 1 + list.Count(x => x.ClassMean > me.ClassMean);
+        return (rank, list.Count);
+    }
+
+    /// <summary>
     /// 某科的全年级达标汇总（单科横向对比用）：分子 = 各班达标人数之和，分母 = 各班目标人数之和，
     /// 再按权重算四项得分（封顶同班级口径）。与"各班达标率的平均"不同，这是全级整体口径。
     /// </summary>

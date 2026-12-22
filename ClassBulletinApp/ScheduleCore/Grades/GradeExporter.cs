@@ -89,7 +89,7 @@ public static class GradeExporter
                                            && (opt.ClassKey == null || s.ClassKey == opt.ClassKey)).ToList();
         var subjects = OrderedSubjects(sheets.Select(s => s.Subject)).ToList();
         var classes = sheets.Select(s => s.ClassKey).Distinct()
-            .OrderBy(c => c, StringComparer.Ordinal).ToList();
+            .OrderBy(c => c, GradeConst.ClassComparer).ToList();
 
         // 学生：本场所有成绩单里出现过的（按班、考号）
         var studentIds = sheets.SelectMany(s => s.Rows.Select(r => r.StudentId)).Distinct().ToList();
@@ -260,7 +260,7 @@ public static class GradeExporter
         if (set == null) throw new InvalidOperationException($"「{exam.Title}」没有 {subject} 的逐题数据，无法导出逐题统计");
         var stats = book.ItemStats.Where(s => s.ExamId == exam.Id && s.Subject == subject).ToList();
         var grade = stats.FirstOrDefault(s => s.Scope == "年级");
-        var classes = stats.Where(s => s.Scope == "班级").OrderBy(s => s.ClassKey, StringComparer.Ordinal).ToList();
+        var classes = stats.Where(s => s.Scope == "班级").OrderBy(s => s.ClassKey, GradeConst.ClassComparer).ToList();
 
         using var wb = new XLWorkbook();
         var ws = wb.Worksheets.Add("逐题统计");
@@ -274,6 +274,7 @@ public static class GradeExporter
         var col = new Dictionary<string, int>();
         void H(string key, string title) { ws.Cell(4, hc).Value = title; col[key] = hc; hc++; }
         H("code", "题号");
+        H("tag", "知识点");
         H("type", "类型");
         H("full", "满分");
         H("n", "年级N");
@@ -301,6 +302,7 @@ public static class GradeExporter
             var def = set.Items[i];
             var g = grade != null && i < grade.Items.Count ? grade.Items[i] : null;
             ws.Cell(r, col["code"]).Value = def.Code;
+            ws.Cell(r, col["tag"]).Value = def.KnowledgeTag ?? "";
             ws.Cell(r, col["type"]).Value = def.Type == "ItemGroup" ? $"题组×{def.GroupSize}" : "题";
             ws.Cell(r, col["full"]).Value = def.FullScore;
             if (g != null)
@@ -368,7 +370,7 @@ public static class GradeExporter
                                                        && (opt.ClassKey == null || s.ClassKey == opt.ClassKey));
             var stuIds = (sheet?.Rows ?? new List<ScoreRow>()).Where(r => r.StudentId.Length > 0).Select(r => r.StudentId).Distinct().ToList();
             var students = stuIds.Select(id => stuMap.TryGetValue(id, out var st) ? st : null).Where(s => s != null).Select(s => s!)
-                .OrderBy(s => s.ClassKey, StringComparer.Ordinal).ThenBy(s => s.ExamNo, StringComparer.Ordinal).ToList();
+                .OrderBy(s => s.ClassKey, GradeConst.ClassComparer).ThenBy(s => s.ExamNo, StringComparer.Ordinal).ToList();
 
             var sw = wb.Worksheets.Add("个人成绩条");
             sw.Cell(1, 1).Value = $"{exam.Title} · {subject} · 个人成绩条（打印后沿虚线切开分发）";

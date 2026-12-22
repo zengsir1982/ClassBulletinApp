@@ -19,27 +19,129 @@ namespace ClassBulletinApp;
 public partial class StudentReportWindow : Window
 {
     readonly GradeBook _book;
-    readonly GradeStudent _stu;
+    GradeStudent _stu;
     readonly GradeExam _exam;
     readonly string _subject;
     readonly bool _isSubj;
     readonly string _mySub;
     readonly bool _seeAll;
     readonly Action? _saveBook;
+    readonly List<TrajectoryNavItem> _nav;
+    int _navIdx = -1;
+    bool _navUiLoading;
+    string _noteLoadedText = "";
+    string _noteLoadedStatus = "";
     GrowthReport? _rep;
     string _noteId = "";
 
     static SolidColorBrush Br(string hex) => (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
 
     public StudentReportWindow(GradeBook book, GradeStudent stu, GradeExam exam, string subject,
-        bool isSubjectTeacher, string? mySubject, bool seeAllSubjects, Action? saveBook = null)
+        bool isSubjectTeacher, string? mySubject, bool seeAllSubjects, Action? saveBook = null,
+        IReadOnlyList<TrajectoryNavItem>? nav = null)
     {
         _book = book; _stu = stu; _exam = exam; _subject = GradeConst.NormSubject(subject);
         _isSubj = isSubjectTeacher; _mySub = mySubject ?? ""; _seeAll = seeAllSubjects; _saveBook = saveBook;
+        _nav = nav == null ? new List<TrajectoryNavItem>()
+            : nav.Where(x => x != null && !string.IsNullOrWhiteSpace(x.StudentId)).ToList();
+        _navIdx = _nav.FindIndex(x => x.StudentId == stu.Id);
+        if (_navIdx < 0)
+        {
+            _nav.Insert(0, new TrajectoryNavItem { StudentId = stu.Id, Label = stu.Name });
+            _navIdx = 0;
+        }
         InitializeComponent();
         NoteStatusCombo.ItemsSource = GradeConst.NoteStatuses;
+        NavBar.Visibility = _nav.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         _rep = GradeGrowth.Build(book, stu, exam, _subject, isSubjectTeacher, _mySub, seeAllSubjects);
         Render();
+        SyncNavUi();
+        Closing += (_, e) =>
+        {
+            if (IsNoteDirty() && !ConfirmLeaveCurrent()) e.Cancel = true;
+        };
+    }
+
+    // ── 同班切换（v1.7）：上一个 / 下一个 / 下拉快速跳转 ──────────────
+    void SyncNavUi()
+    {
+        _navUiLoading = true;
+        try
+        {
+            NavBar.Visibility = _nav.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            BtnPrev.IsEnabled = _navIdx > 0;
+            BtnNext.IsEnabled = _navIdx >= 0 && _navIdx < _nav.Count - 1;
+            TxtNavPos.Text = _nav.Count > 1 ? $"第 {_navIdx + 1} / {_nav.Count} 人" : "";
+            StudentPickerCombo.ItemsSource = _nav;
+            StudentPickerCombo.SelectedIndex = _navIdx;
+        }
+        finally { _navUiLoading = false; }
+    }
+
+    bool IsNoteDirty()
+    {
+        string text = NoteBox.Text.Trim();
+        string status = NoteStatusCombo.SelectedItem as string ?? "";
+        return text != _noteLoadedText.Trim() || (text.Length > 0 && status != _noteLoadedStatus);
+    }
+
+    bool ConfirmLeaveCurrent()
+    {
+        if (!IsNoteDirty()) return true;
+        var r = MessageBox.Show(this,
+            $"当前学生「{_stu.Name}」的辅导备注有未保存的修改。\n\n是：保存备注后继续\n否：放弃修改继续\n取消：留在当前学生",
+            "辅导备注未保存", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (r == MessageBoxResult.Cancel) return false;
+        if (r == MessageBoxResult.Yes) return SaveCurrentNote(true);
+        return true;
+    }
+
+    void StepStudent(int delta)
+    {
+        if (_nav.Count <= 1) return;
+        SwitchStudent(_navIdx + delta);
+    }
+
+    void SwitchStudent(int idx)
+    {
+        if (idx < 0 || idx >= _nav.Count || idx == _navIdx) { SyncNavUi(); return; }
+        if (!ConfirmLeaveCurrent()) { SyncNavUi(); return; }
+        var item = _nav[idx];
+        var stu = _book.Students.FirstOrDefault(x => x.Id == item.StudentId);
+        if (stu == null)
+        {
+            MessageBox.Show(this, "找不到这名学生（名册可能已变化）。", "成长轨迹", MessageBoxButton.OK, MessageBoxImage.Information);
+            SyncNavUi();
+            return;
+        }
+        _navIdx = idx;
+        _stu = stu;
+        _rep = GradeGrowth.Build(_book, _stu, _exam, _subject, _isSubj, _mySub, _seeAll);
+        _noteId = "";
+        Render();
+        LeftScroll.ScrollToTop();
+        RightScroll.ScrollToTop();
+        SyncNavUi();
+    }
+
+    void BtnPrev_Click(object sender, RoutedEventArgs e) => StepStudent(-1);
+    void BtnNext_Click(object sender, RoutedEventArgs e) => StepStudent(1);
+
+    void StudentPicker_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_navUiLoading || StudentPickerCombo.SelectedIndex < 0) return;
+        SwitchStudent(StudentPickerCombo.SelectedIndex);
+    }
+
+    void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+        if ((key == System.Windows.Input.Key.Left || key == System.Windows.Input.Key.Right)
+            && System.Windows.Input.Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Alt)
+        {
+            StepStudent(key == System.Windows.Input.Key.Left ? -1 : 1);
+            e.Handled = true;
+        }
     }
 
     static string ShortTitle(string t)
@@ -67,8 +169,22 @@ public partial class StudentReportWindow : Window
     {
         if (_rep == null)
         {
+            TxtInitial.Text = string.IsNullOrWhiteSpace(_stu.Name) ? "?" : _stu.Name[..1];
             TxtName.Text = _stu.Name;
+            TxtExamNo.Text = "";
+            TxtClass.Text = _stu.ClassKey;
+            CritChip.Visibility = Visibility.Collapsed;
+            TxtCrit.Text = "";
             TxtSubLine.Text = "没有可展示的成长轨迹（本场该科没有成绩单）。";
+            TxtHistoryNote.Text = ""; ChartCanvas.Children.Clear(); TxtChartFoot.Text = "";
+            TxtSubjHead.Text = ""; SubjRateItems.ItemsSource = null; TxtSubjTip.Text = "";
+            TxtHistHead.Text = ""; HistoryItems.ItemsSource = null;
+            TileScoreTitle.Text = "本次成绩"; TxtTileScoreVal.Text = "—"; TxtTileScoreSub.Text = "—";
+            TxtTileDeltaVal.Text = "—"; TxtTileDeltaSub.Text = "—"; TxtTileBandVal.Text = "—"; TxtTileBandSub.Text = "—";
+            TxtTileWeakVal.Text = "—"; TxtTileWeakSub.Text = "—";
+            TxtTileDeltaVal.Foreground = Br("#0F172A"); TxtTileBandVal.Foreground = Br("#0F172A");
+            NoteBox.Text = ""; NoteStatusCombo.SelectedIndex = 0; _noteId = ""; TxtNoteState.Text = "状态：暂无备注";
+            _noteLoadedText = ""; _noteLoadedStatus = NoteStatusCombo.SelectedItem as string ?? "";
             return;
         }
         var r = _rep;
@@ -156,6 +272,8 @@ public partial class StudentReportWindow : Window
         NoteStatusCombo.SelectedItem = latest != null && GradeConst.NoteStatuses.Contains(latest.Status) ? latest.Status : "待跟进";
         _noteId = latest != null && latest.StudentId == _stu.Id ? latest.Id : "";
         TxtNoteState.Text = NoteStateText(r);
+        _noteLoadedText = NoteBox.Text;
+        _noteLoadedStatus = NoteStatusCombo.SelectedItem as string ?? "";
     }
 
     static string BuildSubjectTip(GrowthReport r)
@@ -280,14 +398,17 @@ public partial class StudentReportWindow : Window
         TxtChartFoot.Text = $"本次班均 {last.ClassRate:0.0}% · 共 {pts.Count} 次记录 · 折线按得分率（原始分 ÷ 满分）绘制，统考与平时测试之间只比得分率、不比等级";
     }
 
-    void BtnSaveNote_Click(object sender, RoutedEventArgs e)
+    void BtnSaveNote_Click(object sender, RoutedEventArgs e) => SaveCurrentNote(false);
+
+    /// <summary>保存当前学生辅导备注；quiet=true 时不弹成功提示（切换学生时用）。</summary>
+    bool SaveCurrentNote(bool quiet)
     {
-        if (_rep == null) return;
+        if (_rep == null) return false;
         string text = NoteBox.Text.Trim();
         if (text.Length == 0)
         {
             MessageBox.Show(this, "备注内容不能为空（可写一句下次目标或课堂观察）。", "辅导备注", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            return false;
         }
         string status = NoteStatusCombo.SelectedItem as string ?? "待跟进";
         var note = new StudentNote
@@ -298,13 +419,17 @@ public partial class StudentReportWindow : Window
         if (!GradeNotes.Save(_book, note, out var err))
         {
             MessageBox.Show(this, err, "辅导备注", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
+            return false;
         }
         _noteId = note.Id;
         _saveBook?.Invoke();
         _rep.Notes = GradeNotes.ForStudent(_book, _stu.Id, _stu.Name, _stu.ExamNo, _isSubj, _mySub);
+        _noteLoadedText = text;
+        _noteLoadedStatus = status;
         TxtNoteState.Text = NoteStateText(_rep);
-        MessageBox.Show(this, $"已保存辅导备注（状态：{note.Status}）。\n已跟进 {_rep.Notes.Count} 次 · 仅本机可见（按科任权限过滤）。", "辅导备注", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (!quiet)
+            MessageBox.Show(this, $"已保存辅导备注（状态：{note.Status}）。\n已跟进 {_rep.Notes.Count} 次 · 仅本机可见（按科任权限过滤）。", "辅导备注", MessageBoxButton.OK, MessageBoxImage.Information);
+        return true;
     }
 
     /// <summary>去掉 Windows 非法文件名字符（脱敏姓名里的 * 必须去掉，否则保存被系统拒收）。</summary>
@@ -349,6 +474,13 @@ public partial class StudentReportWindow : Window
     }
 
     void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+}
+
+/// <summary>成长轨迹窗口的同班切换条目（顺序 = 成绩中心明细表当前班级 / 筛选 / 排序）。</summary>
+public sealed class TrajectoryNavItem
+{
+    public string StudentId { get; init; } = "";
+    public string Label { get; init; } = "";
 }
 
 public sealed class SubjRateVm

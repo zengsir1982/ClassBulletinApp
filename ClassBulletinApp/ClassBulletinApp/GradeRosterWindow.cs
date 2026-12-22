@@ -108,7 +108,7 @@ public class GradeRosterWindow : Window
             }
         }
         var allClasses = curCount.Keys.Concat(everSet.Keys).Distinct(StringComparer.Ordinal)
-            .OrderBy(c => c, StringComparer.Ordinal).ToList();
+            .OrderBy(c => c, ScheduleCore.Grades.GradeConst.ClassComparer).ToList();
         foreach (var c in allClasses)
         {
             int cur = curCount.TryGetValue(c, out var n) ? n : 0;
@@ -131,7 +131,7 @@ public class GradeRosterWindow : Window
         _grid.Columns.Add(new DataGridTextColumn { Header = "考号", Binding = new System.Windows.Data.Binding("ExamNo"), Width = 110 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "入学届", Binding = new System.Windows.Data.Binding("EnrollYear"), Width = 70 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "当前年级", Binding = new System.Windows.Data.Binding("Grade"), Width = 80 });
-        _grid.Columns.Add(new DataGridTextColumn { Header = "当前班级", Binding = new System.Windows.Data.Binding("ClassKey"), Width = 120 });
+        _grid.Columns.Add(new DataGridTextColumn { Header = "当前班级", Binding = new System.Windows.Data.Binding("ClassKey"), SortMemberPath = "ClassSortKey", Width = 120 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "班级轨迹", Binding = new System.Windows.Data.Binding("PlacementsText"), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
         // 刷新 ItemsSource 会连带触发 SelectionChanged，抑制它，避免每次刷新重复做全量历史扫描
         _grid.SelectionChanged += (_, _) => { if (!_suppressDetail) ShowDetail(); };
@@ -143,7 +143,7 @@ public class GradeRosterWindow : Window
         var ps = new StackPanel();
         ps.Children.Add(Lbl("升学迁移（同一批学生升年级，StableId 不变）", 13, true));
         var prow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 6) };
-        var classes = _book.Roster.Select(r => r.ClassKey).Where(c => c.Length > 0).Distinct().OrderBy(c => c, StringComparer.Ordinal).ToList();
+        var classes = _book.Roster.Select(r => r.ClassKey).Where(c => c.Length > 0).Distinct().OrderBy(c => c, ScheduleCore.Grades.GradeConst.ClassComparer).ToList();
         foreach (var c in classes) { _fromClass.Items.Add(c); _toClass.Items.Add(c); }
         if (_fromClass.Items.Count > 0) _fromClass.SelectedIndex = 0;
         if (_toClass.Items.Count > 0) _toClass.SelectedIndex = 0;
@@ -266,7 +266,7 @@ public class GradeRosterWindow : Window
                     Name = r.Name, ExamNo = r.ExamNo, EnrollYear = r.EnrollYear, Grade = r.Grade, ClassKey = r.ClassKey,
                     PlacementsText = string.Join(" → ", r.Placements.Select(p => p.ClassKey + (p.FromExamTitle.Length > 0 ? "@" + p.FromExamTitle : ""))),
                     Stable = r
-                }).OrderBy(r => r.ClassKey, StringComparer.Ordinal).ThenBy(r => r.ExamNo, StringComparer.Ordinal).ToList();
+                }).OrderBy(r => r.ClassKey, ScheduleCore.Grades.GradeConst.ClassComparer).ThenBy(r => r.ExamNo, StringComparer.Ordinal).ToList();
             _grid.ItemsSource = list;
             _status.Foreground = Muted;
             _status.Text = (filter.Length > 0 ? $"「{filter}」" : "")
@@ -304,6 +304,7 @@ public class GradeRosterWindow : Window
         public string EnrollYear { get; set; } = "";
         public string Grade { get; set; } = "";
         public string ClassKey { get; set; } = "";
+        public string ClassSortKey => ScheduleCore.Grades.GradeConst.ClassSortKey(ClassKey);
         public string PlacementsText { get; set; } = "";
         public RosterStudent Stable { get; set; } = new();
     }

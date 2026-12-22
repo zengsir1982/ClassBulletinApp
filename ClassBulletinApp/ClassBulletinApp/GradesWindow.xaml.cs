@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Data;
 using System.Globalization;
 using System.IO;
@@ -33,6 +34,8 @@ namespace ClassBulletinApp;
 public partial class GradesWindow : Window
 {
     static readonly string[] SubjectOrder = { "语文", "数学", "英语", "物理", "化学", "历史", "道法", "地理", "生物", "体育" };
+    /// <summary>单科横向对比「本班在年级排位」口径（本次运行记住选择；默认等级得分，符合学校评价口径）。</summary>
+    static string s_compareRankBasis = "等级得分";
 
     GradeBook _book = null!;
     List<GradeExam> _exams = new();
@@ -40,6 +43,11 @@ public partial class GradesWindow : Window
     bool _loading;
     readonly Dictionary<string, string> _detailMap = new();
     List<DetailRowVm> _detailRows = new();
+    List<CompareRowVm> _compareRows = new();
+    List<RankClassRowVm> _rankClassRows = new();
+    List<RankSubjectRowVm> _rankSubjectRows = new();
+    string _detailSortCol = "";
+    bool _detailSortDesc;
     readonly HashSet<string> _coachSelected = new();
     int _coachTotal = 0;
     readonly Dictionary<string, ItemScoreMatrix?> _matrixCache = new();
@@ -87,6 +95,9 @@ public partial class GradesWindow : Window
         InitializeComponent();
         DetailFilterCombo.ItemsSource = new[] { "全部", "需关注", "A+", "A", "B+", "B", "C" };
         DetailFilterCombo.SelectedIndex = 0;
+        CompareRankBasisCombo.ItemsSource = new[] { "等级得分", "平均分" };
+        CompareRankBasisCombo.SelectedItem = s_compareRankBasis;
+        if (CompareRankBasisCombo.SelectedIndex < 0) CompareRankBasisCombo.SelectedIndex = 0;
         // v1.2e 性能：先把窗口骨架画出来（不再白屏），等首帧渲染完再读成绩册；
         // 成绩册调用走 GradeStore 内存缓存（启动已后台预热），通常几十毫秒内完成。
         Loaded += (_, _) =>
@@ -104,12 +115,7 @@ public partial class GradesWindow : Window
         foreach (var s in set.Where(x => !SubjectOrder.Contains(x)).OrderBy(x => x)) yield return s;
     }
 
-    static (int Grade, int No) ClassSort(string c)
-    {
-        var m = Regex.Match(c, @"^(七|八|九)年级(\d+)班$");
-        if (m.Success) return (m.Groups[1].Value == "七" ? 1 : m.Groups[1].Value == "八" ? 2 : 3, int.Parse(m.Groups[2].Value));
-        return (9, 0);
-    }
+    static (int Grade, int No) ClassSort(string c) => GradeConst.ClassSortParts(c);
 
     List<string> ClassesOf(GradeExam e) => _book.Sheets
         .Where(s => s.ExamId == e.Id && s.Kind == GradeConst.KindSubject)
@@ -451,26 +457,34 @@ public partial class GradesWindow : Window
         KpiCritVal.Text = $"{allCrit.Count} 人";
         KpiCritSub.Text = $"冲级 {critChong} · 守线 {allCrit.Count - critChong}";
 
-        // 历次均分（同班同科）
+        // 历次均分（同班同科；v1.6：本场及以前纳入「同一批学生的历史班级」，升级后走势不断档）
         var order = ExamOrderIds();
-        var series = new List<(string Id, string Title, double Mean, int N)>();
-        foreach (var eid in order)
+        int curExamPos = order.IndexOf(_exam.Id);
+        var scopeHistory = GradeProgress.CohortClasses(_book, scopeClasses);
+        var series = new List<(string Id, string Title, double Mean, int N, bool Cross)>();
+        for (int oi = 0; oi < order.Count; oi++)
         {
-            var ss = _book.Sheets.Where(s => s.ExamId == eid && s.Kind == GradeConst.KindSubject && s.Subject == subj && scopeClasses.Contains(s.ClassKey)).ToList();
+            var eid = order[oi];
+            // 本场及更早：允许升学前同班号（同一届）；本场之后的考试只看当前班
+            var allow = oi <= curExamPos ? scopeHistory : scopeClasses;
+            var ss = _book.Sheets.Where(s => s.ExamId == eid && s.Kind == GradeConst.KindSubject && s.Subject == subj && allow.Contains(s.ClassKey)).ToList();
             if (ss.Count == 0) continue;
             var vals = new List<decimal>();
             foreach (var sh in ss)
                 vals.AddRange(sh.Rows.Where(r => r.Status == GradeConst.StatusOk && r.Score != null && (r.Score > 0 || (r.Score == 0 && zeroAs))).Select(r => r.Score!.Value));
             if (vals.Count == 0) continue;
             var ex = _book.Exams.FirstOrDefault(e => e.Id == eid);
-            series.Add((eid, ex?.Title ?? "", vals.Average(x => (double)x), vals.Count));
+            bool cross = ss.Any(s => !scopeClasses.Contains(s.ClassKey));
+            series.Add((eid, ex?.Title ?? "", vals.Average(x => (double)x), vals.Count, cross));
         }
         int curIdx = series.FindIndex(x => x.Id == _exam.Id);
         double? prevMean = curIdx > 0 ? series[curIdx - 1].Mean : (double?)null;
+        bool prevCross = curIdx > 0 && series[curIdx - 1].Cross;
+        string prevTitle = curIdx > 0 ? ShortTitle(series[curIdx - 1].Title) : "";
         if (attendedCount > 0 && prevMean != null)
         {
             double dm = mean - prevMean.Value;
-            KpiMeanDelta.Text = $"较上次 {(dm >= 0 ? "+" : "")}{dm:0.0} 分";
+            KpiMeanDelta.Text = $"{(prevCross ? "较升学前" : "较上次")} {(dm >= 0 ? "+" : "")}{dm:0.0} 分";
             KpiMeanDelta.Foreground = Br(dm > 0 ? "#DC2626" : dm < 0 ? "#16A34A" : "#64748B");
         }
         else
@@ -478,7 +492,7 @@ public partial class GradesWindow : Window
             KpiMeanDelta.Text = series.Count <= 1 ? "首次记录" : "";
             KpiMeanDelta.Foreground = Br("#64748B");
         }
-        TxtTrendHead.Text = $"{scopeLabel} · 同班同科对比";
+        TxtTrendHead.Text = $"{scopeLabel} · 同班同科对比{(scopeHistory.Count > scopeClasses.Count ? "（含升学前同班号）" : "")}";
         int endIdx = curIdx >= 0 ? curIdx : series.Count - 1;
         var shown = series.Take(endIdx + 1).Skip(Math.Max(0, endIdx + 1 - 6)).ToList();
         if (shown.Count == 0)
@@ -489,9 +503,9 @@ public partial class GradesWindow : Window
         else
         {
             TxtTrendSub.Text = endIdx + 1 <= 1 ? "首场记录（同班同科只有这一场）" : $"近 {shown.Count} 次同班同科均分（跨满分 / 跨统考与平时只作趋势参考）";
-            DrawTrend(shown, _exam.Id);
+            DrawTrend(shown.Select(x => (x.Id, x.Title, x.Mean, x.N)).ToList(), _exam.Id);
             TxtTrendNote.Text = prevMean != null
-                ? $"本次 {mean:0.0} · 上次 {prevMean:0.0} · Δ {(mean - prevMean.Value >= 0 ? "+" : "")}{mean - prevMean.Value:0.0} 分 · 共 {endIdx + 1} 次同班同科记录（只比同科均分）"
+                ? $"本次 {mean:0.0} · {(prevCross ? $"升学前（{prevTitle}）" : "上次")} {prevMean:0.0} · Δ {(mean - prevMean.Value >= 0 ? "+" : "")}{mean - prevMean.Value:0.0} 分 · 共 {endIdx + 1} 次同班同科记录（只比同科均分）"
                 : "首场同班同科记录：以后有同科考试即自动画趋势";
         }
 
@@ -689,8 +703,6 @@ public partial class GradesWindow : Window
         bool zeroAs = _book.Settings.CountZeroAsAttended;
         bool canEdit = CanManage;
         var stuMap = _book.Students.ToDictionary(s => s.Id, s => s);
-        var orderIds = ExamOrderIds();
-        int curOrderIdx = orderIds.IndexOf(_exam.Id);
         // v1.4：校排优先用导入表「校」列；没有就按本场该科全年级现算（同分并列）
         var gradeScores = _book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && s.Subject == subj)
             .SelectMany(s => s.Rows)
@@ -698,47 +710,8 @@ public partial class GradesWindow : Window
             .Select(r => r.Score!.Value).ToList();
         // v1.4：上次成绩 + 上次班排。匹配顺序 StableId → 姓名+考号 → 同班唯一姓名，
         // 八年级考号改流水号时也能对上（原来只按姓名+考号，所以「较上次」全是空的）。
-        var prevCache = new Dictionary<string, Dictionary<string, (decimal Score, int Rank)>>(StringComparer.Ordinal);
-        Dictionary<string, (decimal Score, int Rank)> PrevScores(string ck)
-        {
-            if (prevCache.TryGetValue(ck, out var cached)) return cached;
-            for (int k = curOrderIdx - 1; k >= 0; k--)
-            {
-                var psh = _book.Sheets.FirstOrDefault(s => s.ExamId == orderIds[k] && s.Kind == GradeConst.KindSubject && s.ClassKey == ck && s.Subject == subj);
-                if (psh == null) continue;
-                var att = psh.Rows.Where(r => r.Status == GradeConst.StatusOk && r.Score != null
-                    && (r.Score > 0 || (r.Score == 0 && zeroAs))).ToList();
-                if (att.Count == 0) continue;
-                var scores = att.Select(r => r.Score!.Value).ToList();
-                var m0 = new Dictionary<string, (decimal Score, int Rank)>(StringComparer.Ordinal);
-                var nameCount = new Dictionary<string, int>(StringComparer.Ordinal);
-                foreach (var r0 in att)
-                {
-                    if (!stuMap.TryGetValue(r0.StudentId, out var st0)) continue;
-                    string nm = st0.Name ?? "";
-                    nameCount[nm] = nameCount.TryGetValue(nm, out var nc0) ? nc0 + 1 : 1;
-                }
-                foreach (var r0 in att)
-                {
-                    if (!stuMap.TryGetValue(r0.StudentId, out var st0)) continue;
-                    int prevRank = r0.ClassRank ?? (scores.Count(x => x > r0.Score!.Value) + 1);
-                    var info = (r0.Score!.Value, prevRank);
-                    bool uniqueName = nameCount.TryGetValue(st0.Name ?? "", out var nc1) && nc1 == 1;
-                    // 同名多人不写 N2 键，避免误配
-                    foreach (var pkey in GradeCalculator.PrevMatchKeys(st0, uniqueName)) m0.TryAdd(pkey, info);
-                }
-                if (m0.Count > 0) { prevCache[ck] = m0; return m0; }
-            }
-            var empty = new Dictionary<string, (decimal Score, int Rank)>(StringComparer.Ordinal);
-            prevCache[ck] = empty;
-            return empty;
-        }
-        static bool TryPrev(Dictionary<string, (decimal Score, int Rank)> m, GradeStudent stu, out (decimal Score, int Rank) info)
-        {
-            foreach (var k in GradeCalculator.PrevMatchKeys(stu))
-                if (m.TryGetValue(k, out info)) return true;
-            info = default; return false;
-        }
+        // v1.6：升级（七→八）后本班在升学前没有同班号成绩单 → 再按同一个学生跨班 / 跨年级找（PrevLookup）。
+        var prevLookup = new PrevLookup(_book, _exam, subj, zeroAs);
 
         var rows = new List<DetailRowVm>();
         var critAll = new List<(GradeStudent Stu, decimal Score, string Band, CriticalStudent C)>();
@@ -747,7 +720,6 @@ public partial class GradesWindow : Window
         {
             var okAtt = sh.Rows.Where(r => r.Status == GradeConst.StatusOk && r.Score != null && (r.Score > 0 || (r.Score == 0 && zeroAs))).Select(r => r.Score!.Value).ToList();
             var critMap = GradeCalculator.Critical(sh).GroupBy(c => c.StudentId).ToDictionary(g => g.Key, g => g.First());
-            var pm = PrevScores(sh.ClassKey);
             foreach (var r in sh.Rows)
             {
                 if (!stuMap.TryGetValue(r.StudentId, out var stu)) continue;
@@ -761,10 +733,10 @@ public partial class GradesWindow : Window
                 if (attended) { rank = okAtt.Count(x => x > sc!.Value) + 1; attendedCnt++; }
                 critMap.TryGetValue(r.StudentId, out var crit);
                 if (attended && crit != null) critAll.Add((stu, sc!.Value, band, crit));
-                (decimal Score, int Rank) prev = default; // 短路时也要有确定值
-                bool hasPrev = hasScore && TryPrev(pm, stu, out prev);
-                decimal? delta = hasPrev ? sc!.Value - prev.Score : (decimal?)null;
-                int? rankDelta = hasPrev && rank > 0 && prev.Rank > 0 ? prev.Rank - rank : (int?)null;
+                PrevScoreInfo? prev = null;
+                bool hasPrev = hasScore && prevLookup.TryFind(stu, sh.ClassKey, out prev);
+                decimal? delta = hasPrev ? sc!.Value - prev!.Score : (decimal?)null;
+                int? rankDelta = hasPrev && rank > 0 && prev!.Rank > 0 ? prev.Rank - rank : (int?)null;
                 string tagText = crit != null && attended ? TagTextOf(crit) : "";
                 string deltaText; System.Windows.Media.Brush deltaBrush;
                 if (delta == null) { deltaText = hasScore ? "—" : ""; deltaBrush = Br("#94A3B8"); }
@@ -776,16 +748,20 @@ public partial class GradesWindow : Window
                 if (rankDelta > 0) { rankDeltaText = $"+{rankDelta} 名 ↑"; rankDeltaBrush = Br("#DC2626"); }
                 else if (rankDelta < 0) { rankDeltaText = $"{rankDelta} 名 ↓"; rankDeltaBrush = Br("#16A34A"); }
                 else if (rankDelta == 0) { rankDeltaText = "持平"; }
-                string schoolText = attended ? (r.SchoolRank ?? (gradeScores.Count(x => x > sc!.Value) + 1)).ToString() : "";
-                string leagueText = attended && r.LeagueRank.HasValue ? r.LeagueRank.Value.ToString() : "";
+                int? schoolRankValue = attended ? (r.SchoolRank ?? (gradeScores.Count(x => x > sc!.Value) + 1)) : null;
+                int? leagueRankValue = attended ? r.LeagueRank : null;
+                string schoolText = schoolRankValue?.ToString() ?? "";
+                string leagueText = leagueRankValue?.ToString() ?? "";
                 string scoreText = hasScore ? sc!.Value.ToString("0.##")
                     : r.Status == GradeConst.StatusAbsent ? "缺考" : r.Status == GradeConst.StatusExempt ? "免考" : "未录";
                 rows.Add(new DetailRowVm
                 {
                     StudentId = stu.Id, ClassKey = sh.ClassKey, ExamNo = stu.ExamNo, Name = stu.Name.Length > 0 ? stu.Name : "（待重导）",
                     RankText = rank > 0 ? rank.ToString() : "—", SchoolRankText = schoolText, LeagueRankText = leagueText,
+                    RankValue = rank > 0 ? rank : null, SchoolRankValue = schoolRankValue, LeagueRankValue = leagueRankValue,
                     RankDeltaText = rankDeltaText, RankDeltaBrush = rankDeltaBrush,
-                    Band = band, ScoreText = scoreText,
+                    RankDeltaValue = rankDelta, DeltaValue = delta,
+                    Band = band, BandOrder = BandOrderOf(band), ScoreText = scoreText,
                     ScoreValue = sc, Attended = attended, HasCritical = attended && crit != null,
                     DeltaText = deltaText, DeltaBrush = deltaBrush,
                     TagText = tagText, TagVisibility = tagText.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
@@ -807,7 +783,7 @@ public partial class GradesWindow : Window
             q = q.Where(x => (x.Name ?? "").Contains(search, StringComparison.OrdinalIgnoreCase)
                           || (x.ExamNo ?? "").Contains(search, StringComparison.OrdinalIgnoreCase)
                           || GradeConst.MaskExamNo(x.ExamNo).Contains(search, StringComparison.OrdinalIgnoreCase));
-        _detailRows = q.ToList();
+        _detailRows = ApplyDetailSort(q);
         DetailGrid.ItemsSource = _detailRows;
 
         decimal full = sheets.Count > 0 ? sheets.Max(s => s.FullScore) : 0m;
@@ -817,6 +793,7 @@ public partial class GradesWindow : Window
             + (filter != "全部" || search.Length > 0 ? $" · 当前筛选 {_detailRows.Count} 人" : "")
             + (IsSubjectTeacher ? " · 科任视角：本班全科只读 · 仅本科可写辅导备注" : "")
             + " · 校排：表内「校」列优先，无则按本场该科全年级现算（同分并列）"
+            + " · 较上次：同班同科上一次；没有则回溯升学前同一学生（花名册稳定身份 / 升学键）"
             + (_book.Settings.ShowLeagueRank
                 ? (rows.Count(x => x.LeagueRankText.Length > 0) > 0 ? " · 联排：表内「联」列" : " · 联排：本场无源数据（列显示「—」）")
                 : "");
@@ -955,6 +932,64 @@ public partial class GradesWindow : Window
         Status($"显示联排：{(v ? "开" : "关")}（与「成绩口径…」同一个开关）" + leagueNote);
     }
 
+    // ── 明细表排序（v1.6 修复）────────────────────────────────
+    // DataGrid 默认按绑定文本排序：RankText "1" / "10" / "2" 会排成 1、10、2。
+    // 这里统一改成按数值（空值 / 「—」永远排最后），姓名按中文，等级按 A+ → C。
+    static int? BandOrderOf(string band) => band switch
+    {
+        "A+" => 1, "A" => 2, "B+" => 3, "B" => 4, "C" => 5, _ => null
+    };
+
+    static List<T> SortByNum<T>(IEnumerable<T> src, Func<T, decimal?> key, bool desc)
+    {
+        var rows = src.ToList();
+        return desc
+            ? rows.OrderBy(x => key(x).HasValue ? 0 : 1).ThenByDescending(x => key(x) ?? 0m).ToList()
+            : rows.OrderBy(x => key(x).HasValue ? 0 : 1).ThenBy(x => key(x) ?? 0m).ToList();
+    }
+
+    static List<T> SortByText<T>(IEnumerable<T> src, Func<T, string?> key, bool desc)
+    {
+        var rows = src.ToList();
+        Func<T, string> k = x => key(x) ?? "";
+        return desc
+            ? rows.OrderBy(x => k(x).Length == 0 ? 1 : 0).ThenByDescending(k, StringComparer.CurrentCulture).ToList()
+            : rows.OrderBy(x => k(x).Length == 0 ? 1 : 0).ThenBy(k, StringComparer.CurrentCulture).ToList();
+    }
+
+    List<DetailRowVm> ApplyDetailSort(IEnumerable<DetailRowVm> src)
+    {
+        if (string.IsNullOrEmpty(_detailSortCol)) return src.ToList();
+        bool d = _detailSortDesc;
+        return _detailSortCol switch
+        {
+            "班排" => SortByNum(src, r => r.RankValue, d),
+            "校排" => SortByNum(src, r => r.SchoolRankValue, d),
+            "联排" => SortByNum(src, r => r.LeagueRankValue, d),
+            "姓名" => SortByText(src, r => r.Name, d),
+            "等级" => SortByNum(src, r => r.BandOrder, d),
+            "分数" => SortByNum(src, r => r.ScoreValue, d),
+            "较上次" => SortByNum(src, r => r.DeltaValue, d),
+            "名次进步" => SortByNum(src, r => r.RankDeltaValue, d),
+            _ => src.ToList()
+        };
+    }
+
+    void DetailGrid_Sorting(object sender, DataGridSortingEventArgs e)
+    {
+        string key = (e.Column.Header as string ?? "").Trim();
+        if (key.Length == 0 || key == "关注标记" || key == "操作") { e.Handled = true; return; }
+        e.Handled = true;
+        var dir = e.Column.SortDirection == ListSortDirection.Ascending
+            ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        foreach (var c in DetailGrid.Columns) c.SortDirection = null;
+        _detailSortCol = key;
+        _detailSortDesc = dir == ListSortDirection.Descending;
+        _detailRows = ApplyDetailSort(_detailRows);
+        DetailGrid.ItemsSource = _detailRows;
+        e.Column.SortDirection = dir;
+    }
+
     void DetailGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (DetailGrid.SelectedItem is DetailRowVm vm && _exam != null) ShowStudentDetail(vm.StudentId);
@@ -962,15 +997,28 @@ public partial class GradesWindow : Window
 
     void BtnTrajectory_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is DetailRowVm vm) OpenTrajectory(vm.StudentId);
+        if (sender is FrameworkElement fe && fe.DataContext is DetailRowVm vm) OpenTrajectory(vm);
     }
 
-    void OpenTrajectory(string sid)
+    void OpenTrajectory(DetailRowVm row)
     {
         if (_exam == null || SelectedMainSubject.Length == 0) return;
-        var stu = _book.Students.FirstOrDefault(s => s.Id == sid);
+        var stu = _book.Students.FirstOrDefault(s => s.Id == row.StudentId);
         if (stu == null) { MessageBox.Show(this, "找不到这名学生（名册可能已变化）。", "成长轨迹", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var win = new StudentReportWindow(_book, stu, _exam, SelectedMainSubject, IsSubjectTeacher, MySubject, SeeAllSubjects, SaveBook) { Owner = this };
+        // v1.7：同班切换列表 = 明细表当前该班学生，沿用当前筛选 + 排序（未筛选时就是全班按班排/考号顺序）
+        var nav = new List<TrajectoryNavItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var r in _detailRows)
+        {
+            if (r.ClassKey != row.ClassKey || !seen.Add(r.StudentId)) continue;
+            bool hasRank = r.RankText.Length > 0 && r.RankText != "—";
+            string scorePart = r.Attended && r.ScoreText.Length > 0 ? r.ScoreText + " 分" : r.ScoreText;
+            string label = hasRank ? $"{r.Name}（班排 {r.RankText} · {scorePart}）" : $"{r.Name}（{scorePart}）";
+            nav.Add(new TrajectoryNavItem { StudentId = r.StudentId, Label = label });
+        }
+        if (!seen.Contains(row.StudentId))
+            nav.Insert(0, new TrajectoryNavItem { StudentId = row.StudentId, Label = row.Name });
+        var win = new StudentReportWindow(_book, stu, _exam, SelectedMainSubject, IsSubjectTeacher, MySubject, SeeAllSubjects, SaveBook, nav) { Owner = this };
         win.ShowDialog();
         RefreshDetail();   // 备注可能已变
         Status($"成长轨迹：{stu.Name} · {_exam.Title} · {SelectedMainSubject}");
@@ -1209,8 +1257,30 @@ public partial class GradesWindow : Window
 
     void BtnKnowledge_Click(object sender, RoutedEventArgs e)
     {
-        MessageBox.Show(this, "知识点标签：首版只留入口、不建库（不改任何数据）。\n等有了命题蓝图 / 知识点清单，再按题打标签并出知识点聚合与薄弱知识点。\n当前逐题诊断只按题号（一.1 … 一.23、题组 一.11-15）给出得分率 / D / 临界段。",
-            "知识点标签（首版留入口）", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (_exam == null || SelectedItemSubject.Length == 0)
+        {
+            MessageBox.Show(this, "先在顶部「统计科目」里选一个有逐题表的科目，再给题目加知识点标签。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var subj = SelectedItemSubject;
+        var set = _book.ItemSets.FirstOrDefault(s => s.ExamId == _exam.Id && s.Subject == subj);
+        if (set == null)
+        {
+            MessageBox.Show(this, $"「{subj}」本场没有逐题表，暂无题目可打标签。\n先在「＋ 新建考试」导入带小题列的「单科逐题表」。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        // 科任只读：标签属于成绩册编辑，和编辑分数 / 等级线同口径（班主任 / 管理员可改）
+        if (!CanManage)
+        {
+            MessageBox.Show(this, "科任老师帐号只读：不能修改知识点标签。\n请用班主任 / 电教管理员帐号。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var win = new GradeKnowledgeWindow(_exam, set) { Owner = this };
+        win.ShowDialog();
+        if (!win.Changed) return;
+        SaveBook();
+        RefreshItemDiag();
+        Status($"知识点标签已保存（{subj} · {set.Items.Count(i => !string.IsNullOrWhiteSpace(i.KnowledgeTag))} 题已标注）");
     }
 
     void RefreshItemDiag()
@@ -1229,6 +1299,9 @@ public partial class GradesWindow : Window
         TxtPersonRateMine.Text = TxtPersonRateClass.Text = TxtPersonRateGrade.Text = "—";
         PersonBarMine.Width = PersonBarClass.Width = PersonBarGrade.Width = 0;
         _heatSuppress = true; HeatStuCombo.ItemsSource = null; _heatSuppress = false;
+        KnowledgeItems.ItemsSource = null;
+        TxtKnowledgeHead.Text = "知识点掌握（按标签聚合）";
+        TxtKnowledgeEmpty.Text = "";
         _heatStudents = new(); _heatSet = null; _heatSheet = null; _heatMatrix = null;
         _heatClassStats = null; _heatGradeStats = null;
 
@@ -1250,11 +1323,11 @@ public partial class GradesWindow : Window
         var cs = cls.Length > 0 ? stats.FirstOrDefault(s => s.Scope == "班级" && s.ClassKey == cls) : null;
         _heatSet = set; _heatSheet = null; _heatMatrix = null; _heatClassStats = cs; _heatGradeStats = grade;
 
-        const double maxBar = 140.0;
+        const double maxBar = 106.0;
         static double Bar(double p) => Math.Max(0, Math.Min(100, p)) / 100.0 * maxBar;
         string Fmt1(double v) => v.ToString("0.0", CultureInfo.InvariantCulture);
 
-        // ── 19 列逐题行（两栏）──
+        // ── 逐题行（两栏，带知识点标签）──
         var rows = new List<DiagRowVm>();
         for (int i = 0; i < set.Items.Count; i++)
         {
@@ -1263,7 +1336,9 @@ public partial class GradesWindow : Window
             var c = cs != null && i < cs.Items.Count ? cs.Items[i] : null;
             double? cP = c?.P;
             string delta = c != null && g != null ? $"{(c.P - g.P):+0.0;-0.0;0.0}pp" : "—";
+            string tag = GradeKnowledge.NormalizeTagText(def.KnowledgeTag);
             string tip = $"{def.Code}（{def.FullScore:0.#} 分 · {(def.Type == "ItemGroup" ? $"题组×{def.GroupSize}，只出组级" : "题")}）";
+            if (tag.Length > 0) tip += $"\n知识点：{tag}";
             if (g != null)
                 tip += $"\n年级：均 {g.Mean:0.00} · 得分率 {g.P:0.0}% · 0 分率 {g.ZeroRate:0.0}% · D {(g.D != null ? g.D.Value.ToString("0.0") : "—")} · r {(g.R != null ? g.R.Value.ToString("0.000") : "—")}";
             if (c != null) tip += $"\n{cls}：均 {c.Mean:0.00} · 得分率 {c.P:0.0}% · 0 分率 {c.ZeroRate:0.0}%";
@@ -1272,6 +1347,8 @@ public partial class GradesWindow : Window
                 Code = def.Code,
                 FullText = def.FullScore.ToString("0.#"),
                 Tip = tip,
+                Tag = tag,
+                TagTip = tag.Length > 0 ? "知识点：" + tag : "未打知识点标签（点上方「给题目加知识点标签…」可手填或表格导入）",
                 GradeBarWidth = g != null ? Bar(g.P) : 0,
                 ClassBarWidth = c != null ? Bar(c.P) : 0,
                 ClassPText = c != null ? Fmt1(c.P) : "—",
@@ -1365,6 +1442,39 @@ public partial class GradesWindow : Window
             .Select(x => new DiagZeroVm { Code = x.Code, RateText = $"{x.ZeroRate:0.0}%" }).ToList() ?? new List<DiagZeroVm>();
         ZeroItems.ItemsSource = zeros;
         TxtZeroHead.Text = zeros.Count == 0 ? "0 分率最高（全卷）：暂无年级统计" : "0 分率最高（全卷）";
+
+        // ── 知识点掌握（按标签聚合，最薄弱排前）──
+        var kn = GradeKnowledge.Aggregate(set, grade, cs);
+        if (kn.Count == 0)
+        {
+            TxtKnowledgeEmpty.Text = "还没有知识点标签：点上方「给题目加知识点标签…」手工填，或从 Excel 表格导入。";
+            KnowledgeItems.ItemsSource = null;
+        }
+        else
+        {
+            int total = kn.Count;
+            var top = kn.Take(10).ToList();
+            TxtKnowledgeHead.Text = $"知识点掌握（共 {total} 个标签，按掌握率从低到高{(total > 10 ? "，列最弱 10 个" : "")}）";
+            TxtKnowledgeEmpty.Text = cs == null
+                ? "未选班级：掌握率按年级口径；顶部选班可看本班与年级差。"
+                : "掌握率 = 该标签下各题均分之和 ÷ 满分之和；<60% 标红为薄弱。";
+            KnowledgeItems.ItemsSource = top.Select(x =>
+            {
+                double? mastery = x.Mastery;
+                string rate = mastery == null ? "—" : (x.ClassP != null ? "本班 " : "年级 ") + mastery.Value.ToString("0.0") + "%";
+                string sub = "题 " + string.Join("、", x.Codes);
+                if (x.GradeP != null && x.ClassP != null) sub += $" · 年级 {x.GradeP:0.0}%";
+                if (x.DeltaP != null) sub += $" · Δ{(x.DeltaP >= 0 ? "+" : "")}{x.DeltaP:0.0}pp";
+                return new KnowledgeVm
+                {
+                    Title = x.Tag + (x.Weak ? " · 薄弱" : ""),
+                    Sub = sub,
+                    RateText = rate,
+                    TitleBrush = Br(x.Weak ? "#DC2626" : "#0F172A"),
+                    RateBrush = Br(x.Weak ? "#DC2626" : "#1D4ED8")
+                };
+            }).ToList();
+        }
 
         var hint = new StringBuilder();
         if (cs != null && grade != null)
@@ -1662,7 +1772,7 @@ public partial class GradesWindow : Window
         RankSubjectFilter.Items.Clear(); RankClassFilter.Items.Clear();
         RankSubjectFilter.Items.Add("（全部）"); RankClassFilter.Items.Add("（全部）");
         foreach (var s in subjects) RankSubjectFilter.Items.Add(s);
-        foreach (var c in classes.OrderBy(x => x, StringComparer.Ordinal)) RankClassFilter.Items.Add(c);
+        foreach (var c in classes.OrderBy(ClassSort).ThenBy(x => x, StringComparer.Ordinal)) RankClassFilter.Items.Add(c);
         RankSubjectFilter.SelectedItem = RankSubjectFilter.Items.Contains(s0) ? s0 : "（全部）";
         RankClassFilter.SelectedItem = RankClassFilter.Items.Contains(c0) ? c0 : "（全部）";
         _loading = false;
@@ -1684,9 +1794,11 @@ public partial class GradesWindow : Window
 
     void RefreshRanking()
     {
-        var classDt = new DataTable();
-        var subjDt = new DataTable();
-        if (_exam == null) { RankClassGrid.ItemsSource = classDt.DefaultView; RankSubjectGrid.ItemsSource = subjDt.DefaultView; return; }
+        _rankClassRows = new List<RankClassRowVm>();
+        _rankSubjectRows = new List<RankSubjectRowVm>();
+        var classRows = _rankClassRows;
+        var subjRows = _rankSubjectRows;
+        if (_exam == null) { RankClassGrid.ItemsSource = classRows; RankSubjectGrid.ItemsSource = subjRows; return; }
 
         var allowed = VisibleClasses(_exam).ToHashSet();
         var sheets = _book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject
@@ -1699,31 +1811,35 @@ public partial class GradesWindow : Window
         var perClass = GradeRanking.ComputeClasses(perSubj);
         FillRankFilters(subjects, perClass.Select(x => x.ClassKey));
 
-        foreach (var h in new[] { "排名", "班级", "A+得分", "B+得分", "B得分", "均分得分", "班级总分", "科目数" })
-            classDt.Columns.Add(h);
-        foreach (var c in perClass.OrderBy(x => x.Rank).ThenBy(x => x.ClassKey, StringComparer.Ordinal))
-            classDt.Rows.Add($"{c.Rank} / {c.RankCount}", c.ClassKey,
-                c.APlusScore.ToString("0.00"), c.BPlusScore.ToString("0.00"), c.BScore.ToString("0.00"),
-                c.AvgScore.ToString("0.00"), c.Total.ToString("0.00"), perSubj.Count(x => x.ClassKey == c.ClassKey));
+        foreach (var c in perClass.OrderBy(x => x.Rank).ThenBy(x => x.ClassKey, GradeConst.ClassComparer))
+            classRows.Add(new RankClassRowVm
+            {
+                Rank = c.Rank, RankCount = c.RankCount, ClassKey = c.ClassKey,
+                APlusScore = c.APlusScore, BPlusScore = c.BPlusScore, BScore = c.BScore,
+                AvgScore = c.AvgScore, Total = c.Total,
+                SubjectCount = perSubj.Count(x => x.ClassKey == c.ClassKey)
+            });
 
-        foreach (var h in new[] { "科目", "班级", "排名", "实考", "A+人数", "A+目标", "A+达标率%", "A+得分", "B+人数", "B+目标", "B+达标率%", "B+得分", "B人数", "B目标", "B达标率%", "B得分", "班均分", "级均分", "平均分率%", "均分得分", "科目得分" })
-            subjDt.Columns.Add(h);
         string fs = RankSubjectFilter.SelectedItem as string ?? "（全部）";
         string fc = RankClassFilter.SelectedItem as string ?? "（全部）";
         var shown = perSubj.Where(x => (fs == "（全部）" || x.Subject == fs) && (fc == "（全部）" || x.ClassKey == fc))
-            .OrderBy(x => x.Subject, StringComparer.Ordinal).ThenBy(x => x.Rank).ThenBy(x => x.ClassKey, StringComparer.Ordinal).ToList();
+            .OrderBy(x => x.Subject, StringComparer.Ordinal).ThenBy(x => x.Rank).ThenBy(x => x.ClassKey, GradeConst.ClassComparer).ToList();
         foreach (var s in shown)
-            subjDt.Rows.Add(s.Subject, s.ClassKey, $"{s.Rank} / {s.RankCount}", s.Attended,
-                s.APlusCount, s.APlusTarget, (s.APlusRate * 100m).ToString("0.0"), s.APlusScore.ToString("0.00"),
-                s.BPlusCount, s.BPlusTarget, (s.BPlusRate * 100m).ToString("0.0"), s.BPlusScore.ToString("0.00"),
-                s.BCount, s.BTarget, (s.BRate * 100m).ToString("0.0"), s.BScore.ToString("0.00"),
-                s.ClassMean.ToString("0.00"), s.GradeMean.ToString("0.00"), (s.AvgRate * 100m).ToString("0.0"),
-                s.AvgScore.ToString("0.00"), s.Total.ToString("0.00"));
+            subjRows.Add(new RankSubjectRowVm
+            {
+                Subject = s.Subject, ClassKey = s.ClassKey, Rank = s.Rank, RankCount = s.RankCount, Attended = s.Attended,
+                APlusCount = s.APlusCount, APlusTarget = s.APlusTarget, APlusRatePct = s.APlusRate * 100m, APlusScore = s.APlusScore,
+                BPlusCount = s.BPlusCount, BPlusTarget = s.BPlusTarget, BPlusRatePct = s.BPlusRate * 100m, BPlusScore = s.BPlusScore,
+                BCount = s.BCount, BTarget = s.BTarget, BRatePct = s.BRate * 100m, BScore = s.BScore,
+                ClassMean = s.ClassMean, GradeMean = s.GradeMean, AvgRatePct = s.AvgRate * 100m, AvgScore = s.AvgScore, Total = s.Total
+            });
         TxtRankFilterInfo.Text = $"显示 {shown.Count} / {perSubj.Count} 行"
             + (fs != "（全部）" || fc != "（全部）" ? $"（科目：{fs} · 班级：{fc}）" : "");
 
-        RankClassGrid.ItemsSource = classDt.DefaultView;
-        RankSubjectGrid.ItemsSource = subjDt.DefaultView;
+        foreach (var c in RankClassGrid.Columns) c.SortDirection = null;
+        foreach (var c in RankSubjectGrid.Columns) c.SortDirection = null;
+        RankClassGrid.ItemsSource = classRows;
+        RankSubjectGrid.ItemsSource = subjRows;
         TxtRankScope.Text = $"权重 A+ {w.APlus:0.##} / B+ {w.BPlus:0.##} / B {w.B:0.##} / 均分 {w.Average:0.##}"
             + $"　·　班级 {perClass.Count} 个 · 科目 {subjects.Count} 科 · 达标率 = 达标人数 ÷ 目标人数（可超 100%，单项封顶）";
         if (perClass.Count == 0)
@@ -1744,23 +1860,35 @@ public partial class GradesWindow : Window
         Status($"达标率权重已保存：A+ {w.APlus:0.##} / B+ {w.BPlus:0.##} / B {w.B:0.##} / 均分 {w.Average:0.##}（班级总分榜与每科明细已重算）");
     }
 
+    void CompareRankBasis_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || _book == null || _exam == null) return;
+        string basis = CompareRankBasisCombo.SelectedItem as string ?? "等级得分";
+        if (basis == s_compareRankBasis) return;
+        s_compareRankBasis = basis;
+        RefreshCompare();
+        Status($"单科横向对比：本班在年级排位改按「{basis}」排名。");
+    }
+
     void RefreshCompare()
     {
         RefreshRanking();
-        var dt = new DataTable();
-        if (_exam == null) { CompareGrid.ItemsSource = dt.DefaultView; return; }
-        // v1.5：删除及格率（学校已不评价），改为等级得分 + A+/B+/B 达标率对比（本班 vs 全年级）
-        foreach (var h in new[] { "科目", "本班均分", "年级均分", "差值", "本班实考", "年级实考",
-            "本班A+达标率%", "年级A+达标率%", "本班B+达标率%", "年级B+达标率%", "本班B达标率%", "年级B达标率%",
-            "本班等级得分", "年级等级得分", "本班在年级排位" })
-            dt.Columns.Add(h);
+        _compareRows = new List<CompareRowVm>();
+        string basis = CompareRankBasisCombo.SelectedItem as string ?? "等级得分";
+        if (basis != "等级得分" && basis != "平均分") basis = "等级得分";
+        bool byMean = basis == "平均分";
+        ColCompareRank.Header = byMean ? "本班在年级排位（平均分）" : "本班在年级排位（等级得分）";
+        TxtCompareRankNote.Text = byMean
+            ? "按本班均分在各班中降序排（同分并列）"
+            : "按等级得分（A+/B+/B/均分四项加权，与「每科得分明细」同口径；同分并列）";
+        if (_exam == null) { CompareGrid.ItemsSource = _compareRows; return; }
         var cls = SelectedClass;
         var allowed = VisibleClasses(_exam).ToHashSet();
         var sheets = _book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && allowed.Contains(s.ClassKey)).ToList();
         if (cls.Length == 0)
         {
-            dt.Rows.Add("请在上方「班级」里选一个班查看横向对比", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
-            CompareGrid.ItemsSource = dt.DefaultView;
+            _compareRows.Add(new CompareRowVm { Subject = "请在上方「班级」里选一个班查看横向对比" });
+            CompareGrid.ItemsSource = _compareRows;
             return;
         }
         bool zeroAs = _book.Settings.CountZeroAsAttended;
@@ -1787,19 +1915,35 @@ public partial class GradesWindow : Window
                 + GradeRanking.CappedScore(level.BPlusRate, w.BPlus)
                 + GradeRanking.CappedScore(level.BRate, w.B)
                 + GradeRanking.CappedScore(1m, w.Average); // 年级自身均分率 = 1
-            // 班排位：同科各班均分排序
-            var classMeans = ss.Select(s =>
+            // 本班在年级排位：默认按等级得分（= 每科得分明细榜 Rank，同分并列）；可选按本班均分
+            int rank, rankCount;
+            if (byMean)
             {
-                var v = s.Rows.Where(r => r.Status == GradeConst.StatusOk && r.Score != null && (r.Score > 0 || (r.Score == 0 && zeroAs))).Select(r => r.Score!.Value).ToList();
-                return (s.ClassKey, Mean: v.Count > 0 ? v.Average(x => (double)x) : double.MinValue);
-            }).OrderByDescending(x => x.Mean).ThenBy(x => x.ClassKey, StringComparer.Ordinal).ToList();
-            int rank = classMeans.FindIndex(x => x.ClassKey == cls) + 1;
-            dt.Rows.Add(subj, mm.ToString("0.00"), gm.ToString("0.00"), (mm - gm).ToString("+0.00;-0.00;0.00"),
-                myVals.Count, gradeVals.Count,
-                (my.APlusRate * 100m).ToString("0.0"), (level.APlusRate * 100m).ToString("0.0"),
-                (my.BPlusRate * 100m).ToString("0.0"), (level.BPlusRate * 100m).ToString("0.0"),
-                (my.BRate * 100m).ToString("0.0"), (level.BRate * 100m).ToString("0.0"),
-                my.Total.ToString("0.00"), levelScore.ToString("0.00"), $"{rank} / {classMeans.Count}");
+                (rank, rankCount) = GradeRanking.RankByMean(perSubj, subj, cls);
+            }
+            else
+            {
+                rank = my.Rank;
+                rankCount = my.RankCount;
+            }
+            _compareRows.Add(new CompareRowVm
+            {
+                Subject = subj,
+                ThisMeanText = mm.ToString("0.00"), ThisMean = (decimal?)mm,
+                GradeMeanText = gm.ToString("0.00"), GradeMean = (decimal?)gm,
+                DiffText = (mm - gm).ToString("+0.00;-0.00;0.00"), Diff = (decimal?)(mm - gm),
+                ThisCountText = myVals.Count.ToString(), ThisCount = myVals.Count,
+                GradeCountText = gradeVals.Count.ToString(), GradeCount = gradeVals.Count,
+                ThisAPlusText = (my.APlusRate * 100m).ToString("0.0"), ThisAPlus = my.APlusRate * 100m,
+                GradeAPlusText = (level.APlusRate * 100m).ToString("0.0"), GradeAPlus = level.APlusRate * 100m,
+                ThisBPlusText = (my.BPlusRate * 100m).ToString("0.0"), ThisBPlus = my.BPlusRate * 100m,
+                GradeBPlusText = (level.BPlusRate * 100m).ToString("0.0"), GradeBPlus = level.BPlusRate * 100m,
+                ThisBText = (my.BRate * 100m).ToString("0.0"), ThisB = my.BRate * 100m,
+                GradeBText = (level.BRate * 100m).ToString("0.0"), GradeB = level.BRate * 100m,
+                ThisLevelText = my.Total.ToString("0.00"), ThisLevel = my.Total,
+                GradeLevelText = levelScore.ToString("0.00"), GradeLevel = levelScore,
+                RankText = rank > 0 ? $"{rank} / {rankCount}" : "—", Rank = rank > 0 ? rank : null, RankCount = rankCount
+            });
         }
         var totals = !IsSubjectTeacher || SeeAllSubjects
             ? _book.Totals.Where(t => t.ExamId == _exam.Id && allowed.Contains(t.ClassKey)).ToList()
@@ -1810,11 +1954,126 @@ public partial class GradesWindow : Window
             var all = totals.Select(sel).Where(v => v != null).Select(v => v!.Value).ToList();
             if (my.Count == 0 || all.Count == 0) continue;
             double mm = my.Average(v => (double)v), gm = all.Average(v => (double)v);
-            dt.Rows.Add(name, mm.ToString("0.0"), gm.ToString("0.0"), (mm - gm).ToString("+0.0;-0.0;0.0"),
-                my.Count, all.Count, "—", "—", "—", "—", "—", "—", "—", "—", "—");
+            _compareRows.Add(new CompareRowVm
+            {
+                Subject = name,
+                ThisMeanText = mm.ToString("0.0"), ThisMean = (decimal?)mm,
+                GradeMeanText = gm.ToString("0.0"), GradeMean = (decimal?)gm,
+                DiffText = (mm - gm).ToString("+0.00;-0.00;0.00"), Diff = (decimal?)(mm - gm),
+                ThisCountText = my.Count.ToString(), ThisCount = my.Count,
+                GradeCountText = all.Count.ToString(), GradeCount = all.Count,
+                ThisAPlusText = "—", GradeAPlusText = "—", ThisBPlusText = "—", GradeBPlusText = "—",
+                ThisBText = "—", GradeBText = "—", ThisLevelText = "—", GradeLevelText = "—", RankText = "—"
+            });
         }
-        CompareGrid.ItemsSource = dt.DefaultView;
-        Status($"全科对比：{cls} · {dt.Rows.Count} 行 · 等级得分 = A+/B+/B/均分四项（达标人数÷目标人数）");
+        foreach (var c in CompareGrid.Columns) c.SortDirection = null;
+        CompareGrid.ItemsSource = _compareRows;
+        Status($"全科对比：{cls} · {_compareRows.Count} 行 · 等级得分 = A+/B+/B/均分四项（达标人数÷目标人数）");
+    }
+
+    // ── 班级总分榜 / 每科得分明细榜：自定义排序（班级列按真实序号，其它列按数值）──
+    static List<T> SortByClass<T>(IEnumerable<T> src, Func<T, string> key, bool desc)
+    {
+        var rows = src.ToList();
+        return desc
+            ? rows.OrderByDescending(key, GradeConst.ClassComparer).ToList()
+            : rows.OrderBy(key, GradeConst.ClassComparer).ToList();
+    }
+
+    void RankClassGrid_Sorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true;
+        string key = (e.Column.Header as string ?? "").Trim();
+        if (key.Length == 0) return;
+        var dir = e.Column.SortDirection == ListSortDirection.Ascending
+            ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        bool desc = dir == ListSortDirection.Descending;
+        foreach (var c in RankClassGrid.Columns) c.SortDirection = null;
+        var src = _rankClassRows;
+        _rankClassRows = key switch
+        {
+            "排名" => SortByNum(src, r => r.Rank, desc),
+            "班级" => SortByClass(src, r => r.ClassKey, desc),
+            "A+得分" => SortByNum(src, r => r.APlusScore, desc),
+            "B+得分" => SortByNum(src, r => r.BPlusScore, desc),
+            "B得分" => SortByNum(src, r => r.BScore, desc),
+            "均分得分" => SortByNum(src, r => r.AvgScore, desc),
+            "班级总分" => SortByNum(src, r => r.Total, desc),
+            "科目数" => SortByNum(src, r => r.SubjectCount, desc),
+            _ => src
+        };
+        RankClassGrid.ItemsSource = _rankClassRows;
+        e.Column.SortDirection = dir;
+    }
+
+    void RankSubjectGrid_Sorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true;
+        string key = (e.Column.Header as string ?? "").Trim();
+        if (key.Length == 0) return;
+        var dir = e.Column.SortDirection == ListSortDirection.Ascending
+            ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        bool desc = dir == ListSortDirection.Descending;
+        foreach (var c in RankSubjectGrid.Columns) c.SortDirection = null;
+        var src = _rankSubjectRows;
+        _rankSubjectRows = key switch
+        {
+            "科目" => SortByText(src, r => r.Subject, desc),
+            "班级" => SortByClass(src, r => r.ClassKey, desc),
+            "排名" => SortByNum(src, r => r.Rank, desc),
+            "实考" => SortByNum(src, r => r.Attended, desc),
+            "A+人数" => SortByNum(src, r => r.APlusCount, desc),
+            "A+目标" => SortByNum(src, r => r.APlusTarget, desc),
+            "A+达标率%" => SortByNum(src, r => r.APlusRatePct, desc),
+            "A+得分" => SortByNum(src, r => r.APlusScore, desc),
+            "B+人数" => SortByNum(src, r => r.BPlusCount, desc),
+            "B+目标" => SortByNum(src, r => r.BPlusTarget, desc),
+            "B+达标率%" => SortByNum(src, r => r.BPlusRatePct, desc),
+            "B+得分" => SortByNum(src, r => r.BPlusScore, desc),
+            "B人数" => SortByNum(src, r => r.BCount, desc),
+            "B目标" => SortByNum(src, r => r.BTarget, desc),
+            "B达标率%" => SortByNum(src, r => r.BRatePct, desc),
+            "B得分" => SortByNum(src, r => r.BScore, desc),
+            "班均分" => SortByNum(src, r => r.ClassMean, desc),
+            "级均分" => SortByNum(src, r => r.GradeMean, desc),
+            "平均分率%" => SortByNum(src, r => r.AvgRatePct, desc),
+            "均分得分" => SortByNum(src, r => r.AvgScore, desc),
+            "科目得分" => SortByNum(src, r => r.Total, desc),
+            _ => src
+        };
+        RankSubjectGrid.ItemsSource = _rankSubjectRows;
+        e.Column.SortDirection = dir;
+    }
+
+    // ── 横向对比表排序（空值 / 「—」永远排最后）────────────────
+    void CompareGrid_Sorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true;
+        string key = (e.Column.Header as string ?? "").Trim();
+        Func<CompareRowVm, decimal?>? sel = key switch
+        {
+            "本班均分" => r => r.ThisMean,
+            "年级均分" => r => r.GradeMean,
+            "差值" => r => r.Diff,
+            "本班实考" => r => r.ThisCount,
+            "年级实考" => r => r.GradeCount,
+            "本班A+达标率%" => r => r.ThisAPlus,
+            "年级A+达标率%" => r => r.GradeAPlus,
+            "本班B+达标率%" => r => r.ThisBPlus,
+            "年级B+达标率%" => r => r.GradeBPlus,
+            "本班B达标率%" => r => r.ThisB,
+            "年级B达标率%" => r => r.GradeB,
+            "本班等级得分" => r => r.ThisLevel,
+            "年级等级得分" => r => r.GradeLevel,
+            _ => key.StartsWith("本班在年级排位", StringComparison.Ordinal) ? (r => r.Rank) : null
+        };
+        if (sel == null) return;
+        var dir = e.Column.SortDirection == ListSortDirection.Ascending
+            ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        foreach (var c in CompareGrid.Columns) c.SortDirection = null;
+        _compareRows = SortByNum(_compareRows, sel, dir == ListSortDirection.Descending);
+        CompareGrid.ItemsSource = _compareRows;
+        e.Column.SortDirection = dir;
     }
 
     // ── 导入 ─────────────────────────────────────────────────
@@ -2085,9 +2344,11 @@ public partial class GradesWindow : Window
         Rebuild();
 
         var btns = new WinStack { Orientation = WinOrientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var tplBtn = new Button { Content = "导出表格模板…", Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 8, 0), ToolTip = "导出本班子题分补录模板（考号 / 姓名 + 每个题组每个子题一列），填完可再点「从表格导入…」" };
+        var impBtn = new Button { Content = "从表格导入…", Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 8, 0), ToolTip = "按模板格式一次导入全班子题分：空着=0，Σ子题须=组得分；整组空白=不改原值" };
         var okBtn = new Button { Content = "保存子题分", Width = 100, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 8, 0) };
-        var cancelBtn = new Button { Content = "取消", Width = 72, Padding = new Thickness(8, 5, 8, 5), IsCancel = true };
-        btns.Children.Add(okBtn); btns.Children.Add(cancelBtn);
+        var cancelBtn = new Button { Content = "关闭", Width = 72, Padding = new Thickness(8, 5, 8, 5), IsCancel = true };
+        btns.Children.Add(tplBtn); btns.Children.Add(impBtn); btns.Children.Add(okBtn); btns.Children.Add(cancelBtn);
         root.Children.Add(btns);
         win.Content = new Border { Padding = new Thickness(22, 16, 22, 14), Child = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 6, 0) } };
         cancelBtn.Click += (_, _) => win.Close();
@@ -2132,6 +2393,71 @@ public partial class GradesWindow : Window
             Status($"已保存 {stu.Name} 的 {grp.Code} 子题分（{string.Join("/", vals.Select(v => v?.ToString("0.##") ?? "—"))}）");
             win.Close();
             RefreshDetail();
+        };
+        tplBtn.Click += (_, _) =>
+        {
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "导出子题分补录模板", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx",
+                FileName = SafeFileName(_exam.Title) + "_" + subj + "_" + SafeFileName(cls) + "_子题分补录模板.xlsx",
+                DefaultExt = ".xlsx", AddExtension = true
+            };
+            if (dlg.ShowDialog(win) != true) return;
+            try
+            {
+                GradeSubScoreSheet.ExportTemplate(_book, _exam, set, sh, matrix, dlg.FileName);
+                string cols = string.Join("、", groups.Select(g => $"{g.Code}-1 … {g.Code}-{g.GroupSize}"));
+                MessageBox.Show(win, $"已导出模板：{stuList.Count} 名学生 × {groups.Count} 个题组。\n列名：考号 / 姓名 / {cols}\n\n在 Excel 里只填子题分（空着按 0 记；同一题组 Σ子题 必须 = 组得分；整组空白 = 不改原值），填完点「从表格导入…」。\n文件：{dlg.FileName}",
+                    "导出子题分模板", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(win, "导出失败：" + ex.Message, "导出子题分模板", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        };
+        impBtn.Click += (_, _) =>
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Title = "从表格导入子题分", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx", Multiselect = false };
+            if (dlg.ShowDialog(win) != true) return;
+            try
+            {
+                var r = GradeSubScoreSheet.Import(_book, set, sh, matrix, dlg.FileName);
+                if (r.Ok)
+                {
+                    if (Store.EnablePersistence)
+                    {
+                        GradeStore.SaveMatrix(matrix);
+                        if (!string.IsNullOrWhiteSpace(Store.LastWriteError)) Status("矩阵没存上：" + Store.LastWriteError);
+                    }
+                    _matrixCache.Remove(set.Id);
+                    Rebuild();
+                }
+                var sb = new StringBuilder();
+                sb.AppendLine(r.Ok
+                    ? $"已导入：{r.StudentsOk} 名学生 / {r.GroupsOk} 个题组子题分（已写入逐题矩阵）。"
+                    : "没有写入任何子题分。");
+                if (r.StudentsBlank > 0) sb.AppendLine($"{r.StudentsBlank} 名学生整组空白（视为未填，未改动原值）。");
+                if (r.RowsSkipped > 0) sb.AppendLine($"{r.RowsSkipped} 行空白已跳过。");
+                if (r.Errors.Count > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine($"未导入 {r.Errors.Count} 条：");
+                    sb.AppendLine(string.Join("\n", r.Errors.Take(10)));
+                    if (r.Errors.Count > 10) sb.AppendLine("…（只列前 10 条）");
+                }
+                MessageBox.Show(win, sb.ToString().TrimEnd(), "表格导入子题分", MessageBoxButton.OK,
+                    r.Errors.Count > 0 || !r.Ok ? MessageBoxImage.Warning : MessageBoxImage.Information);
+                if (r.Ok)
+                {
+                    Status($"已从表格导入子题分：{r.StudentsOk} 名学生 / {r.GroupsOk} 个题组（{subj} · {cls}）");
+                    RefreshDetail();
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(win, "导入失败：" + ex.Message + "\n\n请确认选的是 .xlsx 文件，且表头含「考号 / 姓名」和「题组代码-第几题」列（可先点「导出表格模板…」）。",
+                    "表格导入子题分", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         };
         win.ShowDialog();
     }
@@ -2412,7 +2738,18 @@ public sealed class DiagRowVm
     public string ClassPText { get; init; } = "";
     public string DeltaText { get; init; } = "";
     public string DText { get; init; } = "";
+    public string Tag { get; init; } = "";
+    public string TagTip { get; init; } = "";
     public bool Low { get; init; }
+}
+/// <summary>逐题诊断 · 右栏知识点掌握一行（按标签聚合）。</summary>
+public sealed class KnowledgeVm
+{
+    public string Title { get; init; } = "";
+    public string Sub { get; init; } = "";
+    public string RateText { get; init; } = "";
+    public System.Windows.Media.Brush TitleBrush { get; init; } = System.Windows.Media.Brushes.Black;
+    public System.Windows.Media.Brush RateBrush { get; init; } = System.Windows.Media.Brushes.SteelBlue;
 }
 /// <summary>逐题诊断 · 临界段该讲哪几题（图 10 右栏）。</summary>
 public sealed class DiagGapVm
@@ -2504,6 +2841,86 @@ public sealed class CoachGroupVm
     public List<CoachPickVm> Students { get; init; } = new();
 }
 
+/// <summary>v1.6 · 班级总分榜一行（数值列用强类型，点表头才是按数值排序，不会 1→10→2）。</summary>
+public sealed class RankClassRowVm
+{
+    public int Rank { get; init; }
+    public int RankCount { get; init; }
+    public string RankText => $"{Rank} / {RankCount}";
+    public string ClassKey { get; init; } = "";
+    public string ClassSortKey => GradeConst.ClassSortKey(ClassKey);
+    public decimal APlusScore { get; init; }
+    public decimal BPlusScore { get; init; }
+    public decimal BScore { get; init; }
+    public decimal AvgScore { get; init; }
+    public decimal Total { get; init; }
+    public int SubjectCount { get; init; }
+}
+
+/// <summary>v1.6 · 每科得分明细榜一行（同上，全部数值强类型）。</summary>
+public sealed class RankSubjectRowVm
+{
+    public string Subject { get; init; } = "";
+    public string ClassKey { get; init; } = "";
+    public string ClassSortKey => GradeConst.ClassSortKey(ClassKey);
+    public int Rank { get; init; }
+    public int RankCount { get; init; }
+    public string RankText => $"{Rank} / {RankCount}";
+    public int Attended { get; init; }
+    public int APlusCount { get; init; }
+    public int APlusTarget { get; init; }
+    public decimal APlusRatePct { get; init; }
+    public decimal APlusScore { get; init; }
+    public int BPlusCount { get; init; }
+    public int BPlusTarget { get; init; }
+    public decimal BPlusRatePct { get; init; }
+    public decimal BPlusScore { get; init; }
+    public int BCount { get; init; }
+    public int BTarget { get; init; }
+    public decimal BRatePct { get; init; }
+    public decimal BScore { get; init; }
+    public decimal ClassMean { get; init; }
+    public decimal GradeMean { get; init; }
+    public decimal AvgRatePct { get; init; }
+    public decimal AvgScore { get; init; }
+    public decimal Total { get; init; }
+}
+
+/// <summary>v1.6 · 单科横向对比一行：显示文本与排序键分开（「—」的汇总行排序永远垫底）。</summary>
+public sealed class CompareRowVm
+{
+    public string Subject { get; init; } = "";
+    public string ThisMeanText { get; init; } = "";
+    public string GradeMeanText { get; init; } = "";
+    public string DiffText { get; init; } = "";
+    public string ThisCountText { get; init; } = "";
+    public string GradeCountText { get; init; } = "";
+    public string ThisAPlusText { get; init; } = "";
+    public string GradeAPlusText { get; init; } = "";
+    public string ThisBPlusText { get; init; } = "";
+    public string GradeBPlusText { get; init; } = "";
+    public string ThisBText { get; init; } = "";
+    public string GradeBText { get; init; } = "";
+    public string ThisLevelText { get; init; } = "";
+    public string GradeLevelText { get; init; } = "";
+    public string RankText { get; init; } = "";
+    public decimal? ThisMean { get; init; }
+    public decimal? GradeMean { get; init; }
+    public decimal? Diff { get; init; }
+    public int? ThisCount { get; init; }
+    public int? GradeCount { get; init; }
+    public decimal? ThisAPlus { get; init; }
+    public decimal? GradeAPlus { get; init; }
+    public decimal? ThisBPlus { get; init; }
+    public decimal? GradeBPlus { get; init; }
+    public decimal? ThisB { get; init; }
+    public decimal? GradeB { get; init; }
+    public decimal? ThisLevel { get; init; }
+    public decimal? GradeLevel { get; init; }
+    public int? Rank { get; init; }
+    public int? RankCount { get; init; }
+}
+
 /// <summary>图 03 · 明细表一行（排名 / 姓名 / 等级 / 分数 / 较上次 / 关注标记 / 成长轨迹）。</summary>
 public sealed class DetailRowVm
 {
@@ -2514,6 +2931,13 @@ public sealed class DetailRowVm
     public string RankText { get; init; } = "";
     public string SchoolRankText { get; init; } = "";
     public string LeagueRankText { get; init; } = "";
+    // 排序键（数值）：界面绑定仍是 *Text，排序走这些属性，避免 "1/10/2" 按首字符排
+    public int? RankValue { get; init; }
+    public int? SchoolRankValue { get; init; }
+    public int? LeagueRankValue { get; init; }
+    public int? BandOrder { get; init; }
+    public decimal? DeltaValue { get; init; }
+    public int? RankDeltaValue { get; init; }
     public string RankDeltaText { get; init; } = "";
     public System.Windows.Media.Brush RankDeltaBrush { get; init; } = System.Windows.Media.Brushes.Gray;
     public string Band { get; init; } = "";

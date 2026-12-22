@@ -108,7 +108,7 @@ public static class WorkspaceCards
             .OrderByDescending(d => HasLesson(d) && d.HasSnapshot)
             .ThenByDescending(d => d.HasSnapshot)
             .ThenByDescending(d => HasLesson(d))
-            .ThenBy(d => d.ClassKey, StringComparer.CurrentCulture)
+            .ThenBy(d => d.ClassKey, GradeConst.ClassComparer)
             .ToList();
 
         var rows = new List<ClassBoardLine>();
@@ -540,23 +540,7 @@ public static class WorkspaceCards
     }
 
     static bool ClassMatches(string? userCls, string clsKey)
-    {
-        var a = GradeConst.NormClass(userCls);
-        if (a.Length == 0) return false;
-        if (string.Equals(a, clsKey, StringComparison.OrdinalIgnoreCase)) return true;
-        static string No(string s)
-        {
-            int i = s.LastIndexOf('班');
-            if (i <= 0) return "";
-            var sb = new System.Text.StringBuilder();
-            for (int j = i - 1; j >= 0 && char.IsDigit(s[j]); j--) sb.Insert(0, s[j]);
-            return sb.ToString();
-        }
-        string na = No(a), nb = No(clsKey);
-        if (na.Length == 0 || nb.Length == 0 || na != nb) return false;
-        // 账号只写「22班」时按班号匹配（七22 / 八22 都可能命中）；带年级前缀的按全名比
-        return !(a.StartsWith("七") || a.StartsWith("八") || a.StartsWith("九"));
-    }
+        => GradeConst.SameClass(userCls, clsKey);
 
     static string ShortExamTitle(GradeExam exam)
     {
@@ -608,7 +592,7 @@ public static class WorkspaceCards
         else
         {
             // 账号没填任教班（管理员）：退回全库第一个班
-            var any = allSheets.OrderBy(s => s.ClassKey, StringComparer.Ordinal).FirstOrDefault();
+            var any = allSheets.OrderBy(s => s.ClassKey, GradeConst.ClassComparer).FirstOrDefault();
             if (any == null) return empty;
             available.Add(any.ClassKey);
         }

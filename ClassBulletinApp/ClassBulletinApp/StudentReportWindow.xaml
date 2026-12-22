@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="成长轨迹" Width="960" Height="680" MinWidth="900" MinHeight="600"
         WindowStartupLocation="CenterOwner" Background="#F1F5F9" ResizeMode="CanResizeWithGrip"
-        FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI">
+        FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI" PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <Style x:Key="Card" TargetType="Border">
             <Setter Property="Background" Value="White"/>
@@ -55,6 +55,7 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
@@ -87,14 +88,35 @@
                 </StackPanel>
             </DockPanel>
 
+            <!-- 学生切换条：同班上一个 / 下一个 + 快速跳转（范围与顺序跟随成绩中心明细表当前筛选与排序） -->
+            <Border Grid.Row="1" x:Name="NavBar" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1"
+                    CornerRadius="10" Padding="8,5" Margin="0,0,0,10">
+                <DockPanel LastChildFill="False">
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="BtnPrev" Content="‹ 上一个" Padding="10,3" Cursor="Hand" Click="BtnPrev_Click"
+                                ToolTip="同班上一个学生（Alt+←）"/>
+                        <Button x:Name="BtnNext" Content="下一个 ›" Padding="10,3" Margin="6,0,0,0" Cursor="Hand" Click="BtnNext_Click"
+                                ToolTip="同班下一个学生（Alt+→）"/>
+                        <TextBlock x:Name="TxtNavPos" FontSize="11.5" Foreground="#475569" VerticalAlignment="Center" Margin="10,0,0,0"
+                                   ToolTip="范围与顺序跟随成绩中心明细表当前的班级、筛选与排序"/>
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="快速跳转" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="StudentPickerCombo" Width="250" Height="26" FontSize="12" MaxDropDownHeight="320"
+                                  DisplayMemberPath="Label" SelectionChanged="StudentPicker_Changed"
+                                  ToolTip="列出同班学生（班排 · 分数），直接选人查看，不用逐个翻"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
             <!-- 主体：左列（走势 + 各科得分率）/ 右列（2×2 + 历次记录 + 辅导备注） -->
-            <Grid Grid.Row="1">
+            <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="292"/>
                 </Grid.ColumnDefinitions>
 
-                <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,10,0">
+                <ScrollViewer x:Name="LeftScroll" Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,10,0">
                     <StackPanel>
                         <Border Style="{StaticResource Card}" Margin="0,0,0,10">
                             <StackPanel>
@@ -130,7 +152,7 @@
                     </StackPanel>
                 </ScrollViewer>
 
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer x:Name="RightScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <UniformGrid Rows="2" Columns="2" Margin="0,0,-6,-6">
                             <Border Style="{StaticResource Tile}">

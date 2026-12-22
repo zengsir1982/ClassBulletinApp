@@ -66,6 +66,12 @@ public static class ClassBoardProbe
     static readonly object Gate = new();
     static readonly Dictionary<string, CacheEntry> Cache = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 诊断注入：替换「读教室机快照」这一步（<c>--qa-check</c> 用来模拟远程读卡住，验 Peek 不被锁住）。
+    /// 正式运行恒为 <c>null</c>，走 <see cref="BoardSyncService.LoadRemoteSnapshot"/>。
+    /// </summary>
+    public static Func<string, (BoardSnapshot? Snapshot, string Message)>? RemoteReaderForDiag { get; set; }
+
     sealed class CacheEntry
     {
         public ClassBoardDigest Digest = new();
@@ -91,40 +97,48 @@ public static class ClassBoardProbe
         if (ck.Length == 0)
             return new ClassBoardDigest { Problem = "没有班级" };
 
+        var now = DateTime.Now;
         lock (Gate)
         {
-            var now = DateTime.Now;
             if (Cache.TryGetValue(ck, out var hit) &&
                 (now - hit.FetchedAt).TotalSeconds < Math.Max(1, maxAgeSeconds))
                 return hit.Digest;
-
-            ClassBoardDigest digest;
-            try
-            {
-                if (!BoardSyncService.IsEnabled)
-                {
-                    digest = new ClassBoardDigest { ClassKey = ck, Problem = "这台机器没有启用内容同步" };
-                }
-                else
-                {
-                    var (snap, msg) = BoardSyncService.LoadRemoteSnapshot(ck);
-                    digest = snap != null
-                        ? Parse(snap, ck, today ?? DateTime.Today)
-                        : new ClassBoardDigest
-                        {
-                            ClassKey = ck,
-                            Problem = string.IsNullOrWhiteSpace(msg) ? "教室机还没有上报现场" : msg.Trim()
-                        };
-                }
-            }
-            catch (Exception ex)
-            {
-                digest = new ClassBoardDigest { ClassKey = ck, Problem = "读取失败：" + ex.Message };
-            }
-
-            Cache[ck] = new CacheEntry { Digest = digest, FetchedAt = now };
-            return digest;
         }
+
+        // ★ 共享盘 / FTP 的读取绝不能在锁里做：后台探测一旦卡在不可达数据源上（每请求 8~20 秒超时），
+        //   UI 线程刷新工作台会调 Peek() 拿缓存，若等同一把锁就会一起冻结到超时结束 ——
+        //   这正是「点登录后十几秒才出控制面板」（FTP 在家连不上学校时必现、关掉 FTP 就正常）的根因。
+        //   锁只留给内存里的缓存读写（微秒级），I/O 在锁外跑，界面永远拿上次缓存先渲染。
+        ClassBoardDigest digest;
+        try
+        {
+            var reader = RemoteReaderForDiag;
+            if (reader == null && !BoardSyncService.IsEnabled)
+            {
+                digest = new ClassBoardDigest { ClassKey = ck, Problem = "这台机器没有启用内容同步" };
+            }
+            else
+            {
+                var (snap, msg) = reader != null ? reader(ck) : BoardSyncService.LoadRemoteSnapshot(ck);
+                digest = snap != null
+                    ? Parse(snap, ck, today ?? DateTime.Today)
+                    : new ClassBoardDigest
+                    {
+                        ClassKey = ck,
+                        Problem = string.IsNullOrWhiteSpace(msg) ? "教室机还没有上报现场" : msg.Trim()
+                    };
+            }
+        }
+        catch (Exception ex)
+        {
+            digest = new ClassBoardDigest { ClassKey = ck, Problem = "读取失败：" + ex.Message };
+        }
+
+        lock (Gate)
+        {
+            Cache[ck] = new CacheEntry { Digest = digest, FetchedAt = DateTime.Now };
+        }
+        return digest;
     }
 
     /// <summary>清缓存（改完内容 / 诊断用）。</summary>

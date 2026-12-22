@@ -7916,7 +7916,9 @@ public partial class MainWindow : Window
             {
                 string picked = action.Length > 15 ? action[15..] : "";
                 var allowed = UserSession.SessionClassNames;
-                if (picked.Length == 0 || (allowed.Count > 0 && !allowed.Contains(picked, StringComparer.OrdinalIgnoreCase)))
+                // 账号里的班名可能是「八年级(22)班」，成绩册 ClassKey 是「八年级22班」：
+                // 必须用同一套班名归一（SameClass）比对，不能字符串精确 Contains，否则点 chips 必被拒绝。
+                if (picked.Length == 0 || (allowed.Count > 0 && !allowed.Any(c => ScheduleCore.Grades.GradeConst.SameClass(c, picked))))
                 {
                     TxtStatus.Text = "只能在任教班里切换成绩速览。";
                     return;

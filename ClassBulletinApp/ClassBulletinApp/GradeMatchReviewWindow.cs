@@ -120,7 +120,7 @@ public class GradeMatchReviewWindow : Window
         // 表格
         _grid.Columns.Add(new DataGridTextColumn { Header = "状态", Binding = new System.Windows.Data.Binding("KindText"), Width = 90 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "考次", Binding = new System.Windows.Data.Binding("ExamTitle"), Width = 140 });
-        _grid.Columns.Add(new DataGridTextColumn { Header = "班级", Binding = new System.Windows.Data.Binding("ClassKey"), Width = 110 });
+        _grid.Columns.Add(new DataGridTextColumn { Header = "班级", Binding = new System.Windows.Data.Binding("ClassKey"), SortMemberPath = "ClassSortKey", Width = 110 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "姓名", Binding = new System.Windows.Data.Binding("Name"), Width = 80 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "考号", Binding = new System.Windows.Data.Binding("ExamNo"), Width = 100 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "当前绑定", Binding = new System.Windows.Data.Binding("RosterClass"), Width = 110 });
@@ -171,7 +171,7 @@ public class GradeMatchReviewWindow : Window
                 || (r.Name ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
                 || (r.ClassKey ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
                 || (r.ExamNo ?? "").Contains(q, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(r => r.ClassKey, StringComparer.Ordinal).ThenBy(r => r.Name, StringComparer.Ordinal))
+            .OrderBy(r => r.ClassKey, ScheduleCore.Grades.GradeConst.ClassComparer).ThenBy(r => r.Name, StringComparer.Ordinal))
             _target.Items.Add(new ComboBoxItem { Content = $"{r.Name} · {r.ClassKey} · {r.ExamNo}", Tag = r.StableId });
         // 过滤后尽量保留原选中项（仍在列表里），否则回到提示行
         int idx = 0;
@@ -223,7 +223,7 @@ public class GradeMatchReviewWindow : Window
             },
             ExamTitle = i.ExamTitle, ClassKey = i.ClassKey, Name = i.Name, ExamNo = i.ExamNo,
             RosterClass = i.RosterClass, Reason = i.Reason, Stable = i
-        }).OrderBy(i => i.KindText, StringComparer.Ordinal).ThenBy(i => i.ClassKey, StringComparer.Ordinal).ToList();
+        }).OrderBy(i => i.KindText, StringComparer.Ordinal).ThenBy(i => i.ClassKey, ScheduleCore.Grades.GradeConst.ClassComparer).ToList();
         _grid.ItemsSource = items;
         _status.Foreground = (rv.Suspicious + rv.Unlinked) > 0 ? WarnBrush : OkBrush;
         _status.Text = rv.SummaryText() + $"　·　当前筛选 {items.Count} 条"
@@ -316,6 +316,7 @@ public class GradeMatchReviewWindow : Window
         public string KindText { get; set; } = "";
         public string ExamTitle { get; set; } = "";
         public string ClassKey { get; set; } = "";
+        public string ClassSortKey => ScheduleCore.Grades.GradeConst.ClassSortKey(ClassKey);
         public string Name { get; set; } = "";
         public string ExamNo { get; set; } = "";
         public string RosterClass { get; set; } = "";

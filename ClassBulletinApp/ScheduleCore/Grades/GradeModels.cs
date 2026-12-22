@@ -72,6 +72,57 @@ public static class GradeConst
         return v;
     }
 
+    /// <summary>
+    /// 两个班名是否指同一个班：先 <see cref="NormClass"/> 归一（八年级(22)班 / 八22 → 八年级22班）。
+    /// <para>账号里只写「22班」（不带年级前缀）时按班号匹配任意年级（七22 / 八22 都算）；
+    /// 带年级前缀的必须年级 + 班号都一致。成绩册里的 ClassKey 一律是归一后的全名。</para>
+    /// </summary>
+    public static bool SameClass(string? a, string? b)
+    {
+        string na = NormClass(a), nb = NormClass(b);
+        if (na.Length == 0 || nb.Length == 0) return false;
+        if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase)) return true;
+        if (na.StartsWith("七") || na.StartsWith("八") || na.StartsWith("九")) return false;
+        string ca = ClassNo(na), cb = ClassNo(nb);
+        return ca.Length > 0 && ca == cb;
+    }
+
+    /// <summary>班级自然排序拆分：年级（七年级 1 / 八年级 2 / 九年级 3 / 其它 9）+ 班号数值（取不到 = int.MaxValue）。</summary>
+    public static (int Grade, int No) ClassSortParts(string? classKey)
+    {
+        string c = NormClass(classKey ?? "");
+        int g = c.StartsWith("七年级") ? 1 : c.StartsWith("八年级") ? 2 : c.StartsWith("九年级") ? 3 : 9;
+        string no = ClassNo(c);
+        int n = int.TryParse(no, out var v) ? v : int.MaxValue;
+        return (g, n);
+    }
+
+    /// <summary>班级自然排序比较器：年级 → 班号数值 → 原名（八2班 在 八10班 前，不能按字符串逐位比）。</summary>
+    public static int CompareClass(string? a, string? b)
+    {
+        var pa = ClassSortParts(a);
+        var pb = ClassSortParts(b);
+        int c = pa.Grade.CompareTo(pb.Grade);
+        if (c != 0) return c;
+        c = pa.No.CompareTo(pb.No);
+        if (c != 0) return c;
+        return string.Compare(a ?? "", b ?? "", StringComparison.Ordinal);
+    }
+
+    /// <summary>班级名比较器（OrderBy / ThenBy 用）。</summary>
+    public static readonly IComparer<string> ClassComparer = Comparer<string>.Create(CompareClass);
+
+    /// <summary>
+    /// 班级排序键（字符串，可直接当 DataGrid 的 SortMemberPath）：
+    /// 如 八2班 → <c>"02|00002|八年级2班"</c>、八10班 → <c>"02|00010|八年级10班"</c>，按字符串升序即自然序号顺序。
+    /// </summary>
+    public static string ClassSortKey(string? classKey)
+    {
+        var (g, n) = ClassSortParts(classKey);
+        if (n == int.MaxValue) n = 99999;
+        return $"{g:D2}|{n:D5}|{NormClass(classKey ?? "")}";
+    }
+
     /// <summary>去掉「考生数学成绩表 / 成绩表」等尾巴，让同场考试不同导出版本落到同一考次。</summary>
     public static string NormExamTitle(string? s)
     {

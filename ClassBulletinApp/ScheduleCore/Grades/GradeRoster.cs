@@ -701,7 +701,7 @@ public static class GradeRoster
                 LeftStudents = left.OrderBy(r => r.ExamNo, StringComparer.Ordinal).ToList()
             });
         }
-        return res.OrderBy(x => x.ClassKey, StringComparer.Ordinal).ToList();
+        return res.OrderBy(x => x.ClassKey, GradeConst.ClassComparer).ToList();
     }
 
     /// <summary>

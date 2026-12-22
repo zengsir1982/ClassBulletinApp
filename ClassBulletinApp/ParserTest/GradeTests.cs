@@ -81,6 +81,7 @@ public static class GradeTests
             TestV14WizardProbeAndForceImport(srcDir);
             TestV14bProgressAndRosterPerf();
             TestV15AchieveRanking();
+            TestV16SubScoreKnowledgeProgress();
             TestV09CreateEditNotesGrowth(outDir);
             TestV10RosterExchangeReadTable(outDir);
             TestV11PromoteKeyMerge();
@@ -932,6 +933,29 @@ public static class GradeTests
         // 账号没任教班：退回第一个班（旧行为），但只给 1 个
         var card4 = WorkspaceCards.GradeCard(book5, "数学", null, "数学");
         Assert(card4.HasData && card4.AvailableClasses.Count == 1, $"无任教班退回首个班：{card4.SelectedClass}");
+
+        // v1.7 真实账号班名带括号：「八年级(22)班」也能匹配成绩册 ClassKey「八年级22班」，
+        // 点 chips 切第二个班时校验必须用同一套班名归一（原来精确 Contains → 永远提示只能在任教班里切）
+        var cardP = WorkspaceCards.GradeCard(book5, "数学", new List<string> { "八年级(22)班", "八年级(23)班" }, "数学", "八年级23班");
+        Assert(cardP.HasData && cardP.AvailableClasses.Count == 2 && cardP.SelectedClass == "八年级23班" && cardP.Mean == "90.0",
+            $"括号班名可用且能切到第二个班：{string.Join("/", cardP.AvailableClasses)} → {cardP.SelectedClass}");
+        var accountClasses = new List<string> { "八年级(22)班", "八年级(23)班" };
+        Assert(accountClasses.Any(c => GradeConst.SameClass(c, "八年级23班"))
+               && !accountClasses.Any(c => GradeConst.SameClass(c, "八年级24班")),
+            "切班校验：账号「八年级(23)班」认可 chips 传来的「八年级23班」，不认未任教的 24 班");
+        Assert(GradeConst.SameClass("八年级(22)班", "八年级22班")
+               && GradeConst.SameClass("22班", "八年级22班")
+               && GradeConst.SameClass("八22", "八年级22班")
+               && !GradeConst.SameClass("七年级(22)班", "八年级22班")
+               && !GradeConst.SameClass("八年级(22)班", "八年级23班"),
+            "SameClass 班名归一：括号 / 简写 / 短班号等价，跨年级或不同班号不等价");
+        // v1.7 班级排序必须按真实序号（八2 在 八10 前），不能按字符串首字符（原来 10 会跑到 2 前）
+        var clsRaw = new[] { "八年级10班", "八年级2班", "九年级3班", "八年级1班", "七年级22班", "八年级30班", "七年级2班", "七年级10班" };
+        var clsWant = new[] { "七年级2班", "七年级10班", "七年级22班", "八年级1班", "八年级2班", "八年级10班", "八年级30班", "九年级3班" };
+        var clsByCmp = clsRaw.OrderBy(c => c, GradeConst.ClassComparer).ToList();
+        var clsByKey = clsRaw.OrderBy(GradeConst.ClassSortKey, StringComparer.Ordinal).ToList();
+        Assert(clsByCmp.SequenceEqual(clsWant), "班级排序（比较器）：" + string.Join("、", clsByCmp));
+        Assert(clsByKey.SequenceEqual(clsWant), "班级排序（SortMemberPath 键）：" + string.Join("、", clsByKey));
     }
 
     // ── 5d. 旧版裸考号主键迁移（合成数据）───────────────────────
@@ -1522,9 +1546,9 @@ public static class GradeTests
             int rows = 0; for (int r = 5; r <= ws.LastRowUsed()!.RowNumber(); r++) if (ws.Cell(r, 1).GetString().Length > 0) rows++;
             Assert(rows == 19, $"一行一题：{rows} 行（期望 19）");
             var r23 = Enumerable.Range(5, rows).First(r => ws.Cell(r, 1).GetString() == "一.23");
-            Assert(Math.Abs(ws.Cell(r23, 6).GetDouble() - 18.2) < 0.3, $"一.23 得分率 P% = {ws.Cell(r23, 6).GetDouble():0.0}（报告 18.2）");
-            Assert(ws.Cell(r23, 2).GetString().Contains("题组") == false && ws.Cell(r23, 2).GetString().Length > 0, "类型列有值");
-            Assert(ws.Cell(r23, 12).GetString().Length > 0, "临界差 pp 列有值");
+            Assert(Math.Abs(ws.Cell(r23, 7).GetDouble() - 18.2) < 0.3, $"一.23 得分率 P% = {ws.Cell(r23, 7).GetDouble():0.0}（报告 18.2）");
+            Assert(ws.Cell(r23, 3).GetString().Contains("题组") == false && ws.Cell(r23, 3).GetString().Length > 0, "类型列有值（题号/知识点/类型之后）");
+            Assert(ws.Cell(r23, 13).GetString().Length > 0, "临界差 pp 列有值");
         }
         // 出口文件不出现学生姓名 / 完整考号
         Assert(ExportHasNoPii(pItem, b1), "逐题统计导出不含任何姓名 / 完整考号");
@@ -1747,6 +1771,52 @@ public static class GradeTests
             $"语文同科排名：1班第1、2班第2（实际 {string.Join("、", yw.Select(x => x.ClassKey + "=" + x.Rank))}）");
         Assert(subsAll.All(x => x.RankCount == 2), $"每科排名范围 = 该科班级数 2（实际 {string.Join("、", subsAll.Select(x => x.Subject + "=" + x.RankCount))}）");
 
+        // v1.7：单科横向对比排位口径选项（默认等级得分，可选平均分）
+        // 独立成绩本（避免给上面的 b 增科影响导出列断言）
+        // 英语构造：3班均分 85 但无 A+（等级得分 40，年级第2）；4班均分 76.25 但有 2 个 A+（等级得分约 49.46，年级第1）
+        // → 等级得分第1 = 4班，平均分第1 = 3班，两种口径顺序相反
+        var eb = GradeStore.NewBook();
+        eb.Exams.Add(new GradeExam { Id = "e1", Title = "七年级下期中", Date = "2026-04-10" });
+        void AddEnglish(string ck, int idx, params decimal[] scores)
+        {
+            var ids = new List<string>();
+            for (int i = 0; i < scores.Length; i++) ids.Add(AddStu(eb, "e1", ck, $"e{idx}{i:00}", $"英{idx}{i}"));
+            eb.Sheets.Add(new ExamSheet { Id = "en" + idx, ExamId = "e1", ClassKey = ck, Subject = "英语", FullScore = 100m,
+                Bands = bands.Select(x => new Band { Name = x.Name, MinScore = x.MinScore, TargetCount = x.TargetCount }).ToList(),
+                Rows = scores.Select((sc, i) => new ScoreRow { StudentId = ids[i], Score = sc, Status = GradeConst.StatusOk }).ToList() });
+        }
+        AddEnglish("七年级3班", 3, 85m, 85m, 85m, 85m);
+        AddEnglish("七年级4班", 4, 95m, 95m, 75m, 40m);
+        string[] enCls = { "七年级3班", "七年级4班" };
+        var en = GradeRanking.ComputeSubjects(eb, eb.Exams[0], enCls, new[] { "英语" }, true, w);
+        var en3 = en.First(x => x.ClassKey == "七年级3班");
+        var en4 = en.First(x => x.ClassKey == "七年级4班");
+        Assert(en3.ClassMean == 85m && en4.ClassMean == 76.25m,
+            $"英语均分：3班 {en3.ClassMean:0.##}（应 85）、4班 {en4.ClassMean:0.##}（应 76.25）");
+        Assert(en4.Total > en3.Total,
+            $"等级得分与均分反向：4班得分 {en4.Total:0.##} > 3班 {en3.Total:0.##}（虽然 4班均分更低）");
+        Assert(en4.Rank == 1 && en3.Rank == 2,
+            $"默认口径（等级得分）：英语 4班第1、3班第2（实际 {string.Join("、", en.Select(x => x.ClassKey + "=" + x.Rank))}）");
+        Assert(en3.RankCount == 2 && en4.RankCount == 2, "英语等级得分排名范围 = 2 个班");
+        var (r3, cnt3) = GradeRanking.RankByMean(en, "英语", "七年级3班");
+        var (r4, cnt4) = GradeRanking.RankByMean(en, "英语", "七年级4班");
+        Assert(r3 == 1 && r4 == 2 && cnt3 == 2 && cnt4 == 2,
+            $"平均分口径：3班第 {r3}、4班第 {r4}（应 1/2，与等级得分相反），范围 {cnt3}/{cnt4}");
+        // 同分并列（1, 2, 2, 4）与不存在的班（0, N）
+        var tie = new List<SubjectAchieve> {
+            new() { ClassKey = "A", Subject = "英语", ClassMean = 90m },
+            new() { ClassKey = "B", Subject = "英语", ClassMean = 85m },
+            new() { ClassKey = "C", Subject = "英语", ClassMean = 85m },
+            new() { ClassKey = "D", Subject = "英语", ClassMean = 70m } };
+        var tieA = GradeRanking.RankByMean(tie, "英语", "A");
+        var tieB = GradeRanking.RankByMean(tie, "英语", "B");
+        var tieC = GradeRanking.RankByMean(tie, "英语", "C");
+        var tieD = GradeRanking.RankByMean(tie, "英语", "D");
+        var tieX = GradeRanking.RankByMean(tie, "英语", "X");
+        Assert(tieA == (1, 4) && tieB == (2, 4) && tieC == (2, 4) && tieD == (4, 4),
+            $"RankByMean 同分并列：A={tieA.Rank}、B={tieB.Rank}、C={tieC.Rank}、D={tieD.Rank}（应 1/2/2/4）");
+        Assert(tieX == (0, 4), $"RankByMean 查无此班返回 (0, {tieX.Count})（应 (0, 4)）");
+
         // v1.5b：导出成绩单带校排 / 联排（有数据才出列，无数据不新增空列）
         var rb = GradeStore.NewBook();
         rb.Exams.Add(new GradeExam { Id = "rk", Title = "排名样例", Date = "2026-04-10" });
@@ -1796,6 +1866,207 @@ public static class GradeTests
             Assert(string.IsNullOrWhiteSpace(wsN.Cell(4, 9).GetString()) && string.IsNullOrWhiteSpace(wsN.Cell(4, 10).GetString()),
                 $"无排名数据时不出空列（第9列={wsN.Cell(4, 9).GetString()}，第10列={wsN.Cell(4, 10).GetString()}）");
         }
+    }
+
+    // ── 6. v1.6：子题分表格导入 / 知识点标签 / 升级（七→八）进步 ──
+    static void TestV16SubScoreKnowledgeProgress()
+    {
+        Console.WriteLine("\n-- 6. v1.6 子题分表格导入 / 知识点标签 / 升级进步 --");
+        var dir = FreshDir("v16");
+        var b = GradeStore.NewBook();
+        b.Exams.Add(new GradeExam { Id = "s1", Title = "八年级期中", Date = "2026-11-10", Kind = "期中" });
+        string a = AddStu(b, "s1", "八年级22班", "001", "甲一");
+        string bb = AddStu(b, "s1", "八年级22班", "002", "乙二");
+        string c = AddStu(b, "s1", "八年级22班", "003", "丙三");
+        var sheet = new ExamSheet
+        {
+            Id = "sh-s1", ExamId = "s1", ClassKey = "八年级22班", Kind = GradeConst.KindSubject, Subject = "数学", FullScore = 120m,
+            Rows = new List<ScoreRow>
+            {
+                new() { StudentId = a, Score = 75m, Status = GradeConst.StatusOk },
+                new() { StudentId = bb, Score = 60m, Status = GradeConst.StatusOk },
+                new() { StudentId = c, Score = 0m, Status = GradeConst.StatusOk }
+            }
+        };
+        b.Sheets.Add(sheet);
+        var set = new ExamItemSet
+        {
+            Id = "set-s1", ExamId = "s1", Subject = "数学", FullScore = 120m,
+            Items = new List<ItemDef>
+            {
+                new() { Code = "一.1", Type = "Item", FullScore = 3m, Order = 1 },
+                new() { Code = "一.11-15", Type = "ItemGroup", FullScore = 15m, GroupSize = 5, Order = 2 }
+            }
+        };
+        b.ItemSets.Add(set);
+        var mx = new ItemScoreMatrix
+        {
+            ItemSetId = set.Id, Items = new List<string> { "一.1", "一.11-15" },
+            Rows = new Dictionary<string, List<decimal?>>
+            {
+                [a] = new() { 3m, 12m }, [bb] = new() { 2m, 10m }, [c] = new() { 0m, 0m }
+            }
+        };
+
+        // (1) 补录子题分：模板导出 → 填表 → 导入（Σ=组得分才收，整组空白不改）
+        string tpl = Path.Combine(dir, "子题分模板.xlsx");
+        GradeSubScoreSheet.ExportTemplate(b, b.Exams[0], set, sheet, mx, tpl);
+        Assert(File.Exists(tpl), "子题分补录模板导出成功");
+        decimal[] valsA = { 3m, 3m, 2m, 2m, 2m };
+        decimal[] valsB = { 2m, 2m, 2m, 2m, 1m };
+        using (var wb = new XLWorkbook(tpl))
+        {
+            var ws = wb.Worksheet(1);
+            Assert(ws.Cell(2, 1).GetString() == "考号" && ws.Cell(2, 2).GetString() == "姓名"
+                   && ws.Cell(2, 3).GetString() == "一.11-15-1" && ws.Cell(2, 7).GetString() == "一.11-15-5",
+                $"模板表头：考号 / 姓名 / 一.11-15-1 … 一.11-15-5（实际 {ws.Cell(2, 3).GetString()} … {ws.Cell(2, 7).GetString()}）");
+            Assert(ws.Cell(3, 1).GetString() == "001" && ws.Cell(3, 2).GetString() == "甲一",
+                $"模板按考号预填学生（第 3 行 {ws.Cell(3, 1).GetString()} / {ws.Cell(3, 2).GetString()}）");
+            for (int i = 0; i < 5; i++) { ws.Cell(3, 3 + i).Value = valsA[i]; ws.Cell(4, 3 + i).Value = valsB[i]; }
+            wb.Save();
+        }
+        var sr = GradeSubScoreSheet.Import(b, set, sheet, mx, tpl);
+        Assert(sr.GroupsOk == 1 && sr.StudentsOk == 1 && sr.Errors.Count == 1 && sr.Errors[0].Contains("Σ子题 9 ≠ 组得分 10"),
+            $"导入只收 Σ子题=组得分 的行（写入 {sr.StudentsOk} 人 / {sr.GroupsOk} 组；错误 {sr.Errors.Count} 条：{(sr.Errors.Count > 0 ? sr.Errors[0] : "")}）");
+        Assert(mx.SubRows != null && mx.SubRows.ContainsKey(a) && !mx.SubRows.ContainsKey(bb) && !mx.SubRows.ContainsKey(c)
+               && mx.SubRows[a].TryGetValue("一.11-15", out var gotA) && gotA.Select(x => x ?? 0m).SequenceEqual(valsA),
+            "子题分写入 SubRows：甲一 12=3+3+2+2+2；乙二 9≠10 被拒；丙三整组空白不改动");
+
+        // (2) 知识点标签：表格导入（多个用「、」归一）/ 清空 / 未知题号报错 / 模板导出 / 聚合
+        set.Items.Add(new ItemDef { Code = "一.2", Type = "Item", FullScore = 3m, Order = 3, KnowledgeTag = "旧" });
+        set.Items.Add(new ItemDef { Code = "一.3", Type = "Item", FullScore = 3m, Order = 4, KnowledgeTag = "待清除" });
+        string kpath = Path.Combine(dir, "知识点.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var ws = wb.Worksheets.Add("知识点标签");
+            ws.Cell(1, 1).Value = "标题行（可省）";
+            ws.Cell(2, 1).Value = "题号"; ws.Cell(2, 2).Value = "知识点";
+            ws.Cell(3, 1).Value = "一.1"; ws.Cell(3, 2).Value = " 有理数 ；数轴 ";
+            ws.Cell(4, 1).Value = "一.2"; ws.Cell(4, 2).Value = "有理数";
+            ws.Cell(5, 1).Value = "一.3"; ws.Cell(5, 2).Value = "";
+            ws.Cell(6, 1).Value = "一.99"; ws.Cell(6, 2).Value = "不存在";
+            wb.SaveAs(kpath);
+        }
+        var kr = GradeKnowledge.Import(set, kpath);
+        Assert(kr.Tagged == 2 && kr.Cleared == 1 && kr.Errors.Count == 1,
+            $"知识点导入：打标签 {kr.Tagged} / 清除 {kr.Cleared} / 未变 {kr.Unchanged} / 错误 {kr.Errors.Count}（应 2/1/1）");
+        Assert(set.Items.First(i => i.Code == "一.1").KnowledgeTag == "有理数、数轴"
+               && set.Items.First(i => i.Code == "一.2").KnowledgeTag == "有理数"
+               && set.Items.First(i => i.Code == "一.3").KnowledgeTag == null,
+            "标签归一：全角分号/空格 → 「有理数、数轴」；空知识点清除原标签");
+        string ktpl = Path.Combine(dir, "知识点模板.xlsx");
+        GradeKnowledge.ExportTemplate(set, ktpl, "测试");
+        using (var wb = new XLWorkbook(ktpl))
+        {
+            var ws = wb.Worksheet(1);
+            int RowOf(string code) { for (int r = 3; r <= ws.LastRowUsed()!.RowNumber(); r++) if (ws.Cell(r, 1).GetString() == code) return r; return -1; }
+            int r1 = RowOf("一.1"), r2 = RowOf("一.2"), r3 = RowOf("一.3");
+            Assert(ws.Cell(2, 1).GetString() == "题号" && ws.Cell(2, 4).GetString() == "知识点"
+                   && r1 > 0 && r2 > 0 && ws.Cell(r1, 4).GetString() == "有理数、数轴" && ws.Cell(r2, 4).GetString() == "有理数"
+                   && ws.Cell(r3, 4).GetString() == "",
+                $"知识点模板导出：题号 / 题型 / 满分 / 知识点（一.1 → {ws.Cell(r1, 4).GetString()}；一.2 → {ws.Cell(r2, 4).GetString()}）");
+        }
+        var gStats = new ItemStats
+        {
+            ExamId = "s1", Subject = "数学", Scope = "年级", N = 10,
+            Items = new List<ItemStatRow>
+            {
+                new() { Code = "一.1", N = 10, Mean = 2.4 }, new() { Code = "一.2", N = 10, Mean = 1.5 },
+                new() { Code = "一.3", N = 10, Mean = 3.0 }
+            }
+        };
+        var cStats = new ItemStats
+        {
+            ExamId = "s1", Subject = "数学", Scope = "班级", ClassKey = "八年级22班", N = 10,
+            Items = new List<ItemStatRow>
+            {
+                new() { Code = "一.1", N = 10, Mean = 1.8 }, new() { Code = "一.2", N = 10, Mean = 1.5 },
+                new() { Code = "一.3", N = 10, Mean = 3.0 }
+            }
+        };
+        var ks = GradeKnowledge.Aggregate(set, gStats, cStats);
+        // 有理数 = 一.1 + 一.2：年级 (2.4+1.5)/6=65%，本班 (1.8+1.5)/6=55%，差 -10pp，薄弱
+        // 数轴 = 一.1：年级 80%，本班 60%，差 -20pp，不薄弱（60% 不算 <60）
+        var k1 = ks.FirstOrDefault(x => x.Tag == "有理数");
+        var k2 = ks.FirstOrDefault(x => x.Tag == "数轴");
+        Assert(ks.Count == 2 && k1 != null && k1.Codes.Count == 2 && Math.Abs((k1.GradeP ?? 0) - 65.0) < 0.05
+               && Math.Abs((k1.ClassP ?? 0) - 55.0) < 0.05 && k1.Weak && Math.Abs((k1.DeltaP ?? 0) + 10.0) < 0.05,
+            $"知识点聚合「有理数」：年级 {k1?.GradeP:0.0}% / 本班 {k1?.ClassP:0.0}% / Δ{k1?.DeltaP:+0.0;-0.0}pp / 薄弱={k1?.Weak}（应 65/55/-10/True）");
+        Assert(k2 != null && Math.Abs((k2.GradeP ?? 0) - 80.0) < 0.05 && Math.Abs((k2.ClassP ?? 0) - 60.0) < 0.05 && !k2.Weak
+               && ks[0].Tag == "有理数",
+            $"知识点聚合「数轴」：年级 {k2?.GradeP:0.0}% / 本班 {k2?.ClassP:0.0}% / 薄弱={k2?.Weak}；最薄弱排最前");
+        Assert(ks.All(x => x.Codes.All(code => code != "一.3")), "未打标签的题（一.3）不进入知识点聚合");
+
+        // (3) 升级（七→八）进步：PrevLookup 跨年级找到上次成绩 / 班排
+        var pb = GradeStore.NewBook();
+        pb.Exams.Add(new GradeExam { Id = "p1", Title = "七年级第二学期期中", Date = "2026-04-10" });
+        pb.Exams.Add(new GradeExam { Id = "p2", Title = "八年级期中", Date = "2026-10-20" });
+        string p1a = AddStu(pb, "p1", "七年级22班", "56252201", "甲一");
+        string p1b = AddStu(pb, "p1", "七年级22班", "56252202", "乙二");
+        string p2a = AddStu(pb, "p2", "八年级22班", "88880001", "甲一");
+        string p2b = AddStu(pb, "p2", "八年级22班", "88880002", "乙二");
+        string p2d = AddStu(pb, "p2", "八年级22班", "88880003", "丁四");
+        string sidA = GradeConst.StableId("甲一", "56252201", "2025");
+        pb.Students.First(s => s.Id == p1a).StableId = sidA;
+        pb.Students.First(s => s.Id == p2a).StableId = sidA;
+        pb.Sheets.Add(new ExamSheet
+        {
+            Id = "ps1", ExamId = "p1", ClassKey = "七年级22班", Kind = GradeConst.KindSubject, Subject = "数学", FullScore = 120m,
+            Rows = new List<ScoreRow> { new() { StudentId = p1a, Score = 80m }, new() { StudentId = p1b, Score = 82m } }
+        });
+        pb.Sheets.Add(new ExamSheet
+        {
+            Id = "ps2", ExamId = "p2", ClassKey = "八年级22班", Kind = GradeConst.KindSubject, Subject = "数学", FullScore = 120m,
+            Rows = new List<ScoreRow> { new() { StudentId = p2a, Score = 90m }, new() { StudentId = p2b, Score = 85m }, new() { StudentId = p2d, Score = 70m } }
+        });
+        var lk = new PrevLookup(pb, pb.Exams[1], "数学", true);
+        var stA = pb.Students.First(s => s.Id == p2a);
+        bool okA = lk.TryFind(stA, "八年级22班", out var infoA);
+        Assert(okA && infoA != null && infoA.CrossGrade && infoA.Score == 80m && infoA.Rank == 2 && infoA.ExamId == "p1",
+            $"升级后按 StableId 找到上次（跨年级）：{(infoA != null ? infoA.Score + " 分 / 班排 " + infoA.Rank : "未找到")}（应 80 / 2）");
+        var stB = pb.Students.First(s => s.Id == p2b);
+        bool okB = lk.TryFind(stB, "八年级22班", out var infoB);
+        Assert(okB && infoB != null && infoB.CrossGrade && infoB.Score == 82m && infoB.Rank == 1,
+            $"无 StableId 时按升学键（姓名+班号）跨年级匹配：{(infoB != null ? infoB.Score + " 分 / 班排 " + infoB.Rank : "未找到")}（应 82 / 1）");
+        var stD = pb.Students.First(s => s.Id == p2d);
+        Assert(!lk.TryFind(stD, "八年级22班", out _), "升学前没考过的学生不瞎配（丁四无上次）");
+
+        // 同级更近的考试优先于升学前：加一场八年级开学考（只有甲一）
+        pb.Exams.Add(new GradeExam { Id = "p0", Title = "八年级开学考", Date = "2026-09-05" });
+        string p0a = AddStu(pb, "p0", "八年级22班", "88880001", "甲一");
+        pb.Students.First(s => s.Id == p0a).StableId = sidA;
+        pb.Sheets.Add(new ExamSheet
+        {
+            Id = "ps0", ExamId = "p0", ClassKey = "八年级22班", Kind = GradeConst.KindSubject, Subject = "数学", FullScore = 120m,
+            Rows = new List<ScoreRow> { new() { StudentId = p0a, Score = 92m } }
+        });
+        var lk2 = new PrevLookup(pb, pb.Exams[1], "数学", true);
+        bool okA2 = lk2.TryFind(stA, "八年级22班", out var infoA2);
+        bool okB2 = lk2.TryFind(stB, "八年级22班", out var infoB2);
+        Assert(okA2 && infoA2 != null && !infoA2.CrossGrade && infoA2.ExamId == "p0" && infoA2.Score == 92m,
+            $"同班更近的考试优先：甲一取八年级开学考 {infoA2?.Score} 分（同班={!infoA2?.CrossGrade}, 跨年级={infoA2?.CrossGrade}）");
+        Assert(okB2 && infoB2 != null && infoB2.CrossGrade && infoB2.Score == 82m,
+            $"该场没有的学生继续往前回溯升学前：乙二仍取七下 {infoB2?.Score} 分（跨年级={infoB2?.CrossGrade}）");
+
+        // 总览走势的「同科历史班级」：花名册轨迹 + 同班号低年级兜底
+        pb.Roster.Add(new RosterStudent
+        {
+            StableId = sidA, Name = "甲一", ClassKey = "八年级22班", Grade = "八年级", EnrollYear = "2025",
+            Placements = new List<RosterPlacement>
+            {
+                new() { ClassKey = "七年级22班", Grade = "七年级" },
+                new() { ClassKey = "八年级22班", Grade = "八年级" }
+            }
+        });
+        var cc = GradeProgress.CohortClasses(pb, new[] { "八年级22班" });
+        Assert(cc.Contains("七年级22班") && cc.Contains("八年级22班"),
+            $"总览走势历史班级：八22 → 含 七22（{string.Join("/", cc.OrderBy(x => x))}）");
+        var tb = GradeStore.NewBook();
+        tb.Sheets.Add(new ExamSheet { Id = "t1", ExamId = "tx", ClassKey = "七年级22班", Kind = GradeConst.KindSubject, Subject = "数学" });
+        tb.Sheets.Add(new ExamSheet { Id = "t2", ExamId = "ty", ClassKey = "八年级22班", Kind = GradeConst.KindSubject, Subject = "数学" });
+        tb.Sheets.Add(new ExamSheet { Id = "t3", ExamId = "ty", ClassKey = "八年级23班", Kind = GradeConst.KindSubject, Subject = "数学" });
+        var cc2 = GradeProgress.CohortClasses(tb, new[] { "八年级22班" });
+        Assert(cc2.Contains("七年级22班") && !cc2.Contains("八年级23班"), "花名册缺失时按同班号低年级兜底（不混入 23 班）");
     }
 
     // ── 7. 其余模板识别（只报类型，不解析内容） ─────────────────

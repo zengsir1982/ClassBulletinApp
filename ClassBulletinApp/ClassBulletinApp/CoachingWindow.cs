@@ -113,7 +113,7 @@ public class CoachingWindow : Window
 
         // 列
         _grid.Columns.Add(new DataGridTextColumn { Header = "姓名", Binding = new Binding("StudentName"), Width = 84 });
-        _grid.Columns.Add(new DataGridTextColumn { Header = "班级", Binding = new Binding("ClassKey"), Width = 92 });
+        _grid.Columns.Add(new DataGridTextColumn { Header = "班级", Binding = new Binding("ClassKey"), SortMemberPath = "ClassSortKey", Width = 92 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "状态", Binding = new Binding("Status"), Width = 62 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "临界类型", Binding = new Binding("CriticalGroup"), Width = 68 });
         _grid.Columns.Add(new DataGridTextColumn { Header = "本次分数", Binding = new Binding("Score") { StringFormat = "0.##" }, Width = 62 });

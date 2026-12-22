@@ -1727,6 +1727,59 @@ public partial class App : System.Windows.Application
                     if (prev != null) UserSession.SignIn(prev); else UserSession.SignOut();
                 }
 
+                // ===== r292 回归：后台 ClassBoardProbe.Get 卡在远程读（FTP 在家连不上学校，每请求 8~20s 超时）时，
+                //       UI 线程的 Peek() 绝不能跟着等锁 —— 否则点登录后要十几秒才出控制面板。
+                {
+                    string ck = "qa-lock-" + DateTime.Now.Ticks.ToString("x");
+                    using var entered = new System.Threading.ManualResetEventSlim(false);
+                    using var release = new System.Threading.ManualResetEventSlim(false);
+                    var prevReader = ClassBoardProbe.RemoteReaderForDiag;
+                    try
+                    {
+                        // ① 冷缓存：后台 Get 被远程读卡住 → Peek 立刻返回 null（不等锁）
+                        ClassBoardProbe.RemoteReaderForDiag = k =>
+                        {
+                            entered.Set();
+                            release.Wait(3000);
+                            return (new BoardSnapshot { ClassKey = k, CreatedAt = DateTime.Now, DeviceName = "qa" }, "");
+                        };
+                        var slow = System.Threading.Tasks.Task.Run(() => ClassBoardProbe.Get(ck, 90));
+                        bool enteredOk = entered.Wait(1500);
+                        var swPeek = System.Diagnostics.Stopwatch.StartNew();
+                        var cold = ClassBoardProbe.Peek(ck);
+                        swPeek.Stop();
+                        Check("r292 后台 Get 读远程时 Peek 不等锁（冷缓存）",
+                              enteredOk && swPeek.ElapsedMilliseconds < 300 && cold == null,
+                              $"entered={enteredOk} peekMs={swPeek.ElapsedMilliseconds}");
+                        release.Set();
+                        bool slowDone = slow.Wait(2000);
+                        Check("r292 后台 Get 读完后缓存可被 Peek 读到",
+                              slowDone && ClassBoardProbe.Peek(ck)?.HasSnapshot == true,
+                              $"done={slowDone}");
+
+                        // ② 有旧缓存：过期后后台 Get 再次卡住时，Peek 仍立刻拿到上次的摘要
+                        System.Threading.Thread.Sleep(1100);   // 过掉最短 1 秒 TTL
+                        entered.Reset();
+                        release.Reset();
+                        var refresh = System.Threading.Tasks.Task.Run(() => ClassBoardProbe.Get(ck, 0));
+                        bool entered2 = entered.Wait(1500);
+                        var swWarm = System.Diagnostics.Stopwatch.StartNew();
+                        var warm = ClassBoardProbe.Peek(ck);
+                        swWarm.Stop();
+                        Check("r292 后台 Get 刷新卡住时 Peek 仍立刻返回旧缓存",
+                              entered2 && swWarm.ElapsedMilliseconds < 300 && warm != null && warm.HasSnapshot,
+                              $"entered={entered2} peekMs={swWarm.ElapsedMilliseconds} cached={warm != null}");
+                        release.Set();
+                        refresh.Wait(2000);
+                    }
+                    finally
+                    {
+                        ClassBoardProbe.RemoteReaderForDiag = prevReader;
+                        release.Set();
+                        ClassBoardProbe.Clear();
+                    }
+                }
+
                 sb.AppendLine($"RESULT {(fail == 0 ? "PASS" : "FAIL")}  {pass}/{pass + fail}");
                 File.WriteAllText(log, sb.ToString());
                 Shutdown(fail == 0 ? 0 : 1);

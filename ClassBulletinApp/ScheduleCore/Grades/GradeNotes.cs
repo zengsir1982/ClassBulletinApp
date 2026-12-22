@@ -10,6 +10,7 @@ public class CoachingRow
     public string StudentId { get; set; } = "";
     public string StudentName { get; set; } = "";
     public string ClassKey { get; set; } = "";
+    public string ClassSortKey => GradeConst.ClassSortKey(ClassKey);
     public string ExamNo { get; set; } = "";
     /// <summary>最近一条备注的状态。</summary>
     public string Status { get; set; } = "待跟进";
@@ -178,7 +179,7 @@ public static class GradeNotes
             rows.Add(row);
         }
         return rows.OrderBy(r => StatusOrder(r.Status))
-            .ThenBy(r => r.ClassKey, StringComparer.Ordinal)
+            .ThenBy(r => r.ClassKey, GradeConst.ClassComparer)
             .ThenBy(r => r.ExamNo, StringComparer.Ordinal)
             .ThenBy(r => r.StudentName, StringComparer.Ordinal).ToList();
     }
