@@ -55,7 +55,15 @@ public static class GradeTests
             if (also != null) return alsoNot ? !n.Contains(also) : n.Contains(also);
             return true;
         }).ToList();
-        if (hit.Count != 1) throw new InvalidOperationException($"找不到唯一文件：{must}（命中 {hit.Count}）");
+        if (hit.Count == 0) throw new InvalidOperationException($"找不到文件：{must}");
+        if (hit.Count > 1)
+        {
+            // 参考目录里可能同时放着「全年级表」和「某班截取表」（如 *_八年级16班.xlsx）：
+            // 回归测试只认全年级正本 = 文件名最短的那个，避免被新增单班文件打断。
+            hit = hit.OrderBy(f => Path.GetFileName(f).Length)
+                     .ThenByDescending(f => new FileInfo(f).Length).ToList();
+            Console.WriteLine($"  info 「{must}」命中 {hit.Count} 个，取全年级正本：{Path.GetFileName(hit[0])}");
+        }
         return hit[0];
     }
 
@@ -82,6 +90,8 @@ public static class GradeTests
             TestV14bProgressAndRosterPerf();
             TestV15AchieveRanking();
             TestV16SubScoreKnowledgeProgress();
+            TestV17TotalSubjectAndModules(outDir);
+            TestAutoLoginPolicy();
             TestV09CreateEditNotesGrowth(outDir);
             TestV10RosterExchangeReadTable(outDir);
             TestV11PromoteKeyMerge();
@@ -375,7 +385,8 @@ public static class GradeTests
             $"表内总分入库 {book.Totals.Count(x => x.ExamId == s1.ExamId)} 条（总分A/B/总分）");
 
         var s2 = GradeImporter.Import(plain, book);
-        Assert(s2.Ok && s2.ExamId == s1.ExamId && book.Exams.Count == 1, "同场无 G 并入同一考次（不新增考试）");
+        Assert(s2.Ok && s2.ExamId == s1.ExamId && book.Exams.Count == 1,
+            $"同场无 G 并入同一考次（不新增考试）：ok={s2.Ok} exam={s2.ExamId}/{s1.ExamId} count={book.Exams.Count} msg={s2.Message}");
         Assert(s2.Merged && book.Sheets.Count == sheets1, $"合并后成绩单数不变（{book.Sheets.Count} 份）");
         var warnBand = s2.Warnings.FirstOrDefault(w => w.Contains("等级"));
         Assert(warnBand != null, "提示两版等级冲突条数（按导入版本保留）：" + warnBand);
@@ -2067,6 +2078,216 @@ public static class GradeTests
         tb.Sheets.Add(new ExamSheet { Id = "t3", ExamId = "ty", ClassKey = "八年级23班", Kind = GradeConst.KindSubject, Subject = "数学" });
         var cc2 = GradeProgress.CohortClasses(tb, new[] { "八年级22班" });
         Assert(cc2.Contains("七年级22班") && !cc2.Contains("八年级23班"), "花名册缺失时按同班号低年级兜底（不混入 23 班）");
+    }
+
+    // ── 6z. v1.7：统计科目总分 / 总分A / 总分B + 内置可选模块（清单/开关/权限/数据目录）──
+    static void TestV17TotalSubjectAndModules(string outDir)
+    {
+        Console.WriteLine("\n-- 6z. v1.7 总分统计口径 · 内置可选模块 --");
+
+        // A. 内置可选模块清单 / 开关 / 安装种子
+        Assert(BuiltInModules.Find(BuiltInModules.Grades)?.Name == "成绩中心"
+               && BuiltInModules.Find(BuiltInModules.Grades)!.DataDirectory.Contains("grades.json"),
+            "清单里有「成绩中心」，标明数据目录 grades.json / items/*.json");
+        Assert(BuiltInModules.Find(BuiltInModules.Grades)!.Permission.Contains("教师"),
+            "权限说明写明教师可启停 / 学生不开放");
+        Assert(BuiltInModules.Find(BuiltInModules.Board)?.Name.Contains("黑板") == true
+               && BuiltInModules.Find(BuiltInModules.Board)!.DataDirectory.Contains("DoodleBoards")
+               && BuiltInModules.Find(BuiltInModules.Board)!.DataDirectory.Contains("doodle/"),
+            "清单里有「黑板（涂鸦板）」，标明数据目录 DoodleBoards / doodle/*.isf");
+        Assert(BuiltInModules.Optional.Count() == 2,
+            $"可选模块清单 = 成绩中心 + 黑板（实际 {BuiltInModules.Optional.Count()} 项，核心常驻不在可选里）");
+        var st0 = new AppSettings();
+        Assert(BuiltInModules.IsEnabled(st0, "core") && BuiltInModules.IsEnabled(st0, BuiltInModules.Grades)
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Board),
+            "默认配置下核心、成绩中心、黑板都启用（老配置零改动）");
+        Assert(!BuiltInModules.SetEnabled(st0, "core", false) && BuiltInModules.IsEnabled(st0, "core"),
+            "核心模块不可关闭");
+        Assert(BuiltInModules.SetEnabled(st0, BuiltInModules.Grades, false)
+               && !BuiltInModules.IsEnabled(st0, BuiltInModules.Grades)
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Board),
+            "运行时可单独关闭成绩中心（黑板不受影响）");
+        Assert(BuiltInModules.ToSeed(st0) == "board"
+               && BuiltInModules.ParseSeed("grades")[BuiltInModules.Grades]
+               && !BuiltInModules.ParseSeed("grades")[BuiltInModules.Board],
+            "安装种子序列化 / 解析：关成绩中心后为 board；grades 种子只开成绩中心、关黑板");
+        Assert(BuiltInModules.SetEnabled(st0, BuiltInModules.Grades, true)
+               && BuiltInModules.ToSeed(st0) == "grades,board",
+            "重新启用成绩中心后种子 = grades,board（顺序固定）");
+        Assert(BuiltInModules.ParseSeed("grades,board").Values.All(v => v)
+               && BuiltInModules.ParseSeed("").Values.All(v => !v)
+               && BuiltInModules.ParseSeed(null).Values.All(v => !v),
+            "空 / 缺省种子 = 全部可选模块关闭；grades,board = 全开");
+        Assert(BuiltInModules.SetEnabled(st0, BuiltInModules.Board, false)
+               && !BuiltInModules.IsEnabled(st0, BuiltInModules.Board)
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Grades)
+               && BuiltInModules.ToSeed(st0) == "grades",
+            "运行时可单独关闭黑板（成绩中心不受影响，种子只剩 grades；配置与笔迹不删）");
+        Assert(BuiltInModules.Normalize(new Dictionary<string, bool> { ["grades"] = true, ["bogus"] = false })["board"]
+               && BuiltInModules.Find("bogus") == null,
+            "Normalize 剔除未知键并补齐黑板默认值");
+
+        // B. 总分口径虚拟成绩单（总分 / 总分A / 总分B 有哪项显示哪项；不写回原册）
+        var book = GradeStore.NewBook();
+        var e1 = new GradeExam { Id = "e17-1", Title = "七年级下期中", Kind = "期中", Date = "2027-04-15" };
+        var e2 = new GradeExam { Id = "e17-2", Title = "八年级上期中", Kind = "期中", Date = "2027-11-15" };
+        book.Exams.Add(e1); book.Exams.Add(e2);
+        book.Settings.CompositeRules = new List<CompositeRule>
+        {
+            new() { Key = GradeConst.CompA, Name = "总分A", FullScore = 600m },
+            new() { Key = GradeConst.CompB, Name = "总分B", FullScore = 600m }
+        };
+        string sid1 = AddStu(book, e1.Id, "七年级22班", "01", "甲");
+        string sid2 = AddStu(book, e1.Id, "七年级22班", "02", "乙");
+        string sid3 = AddStu(book, e2.Id, "八年级22班", "01", "甲");
+        book.Sheets.Add(new ExamSheet
+        {
+            Id = "s17-m1", ExamId = e1.Id, ClassKey = "七年级22班", Kind = GradeConst.KindSubject,
+            Subject = "数学", FullScore = 120m, Rows = new List<ScoreRow>
+            {
+                new() { StudentId = sid1, Score = 110m, Status = GradeConst.StatusOk },
+                new() { StudentId = sid2, Score = 90m, Status = GradeConst.StatusOk }
+            }
+        });
+        book.Sheets.Add(new ExamSheet
+        {
+            Id = "s17-y1", ExamId = e1.Id, ClassKey = "七年级22班", Kind = GradeConst.KindSubject,
+            Subject = "语文", FullScore = 120m, Rows = new List<ScoreRow>
+            {
+                new() { StudentId = sid1, Score = 105m, Status = GradeConst.StatusOk },
+                new() { StudentId = sid2, Score = 95m, Status = GradeConst.StatusOk }
+            }
+        });
+        book.Totals.Add(new ExamTotal
+        {
+            ExamId = e1.Id, ClassKey = "七年级22班", StudentId = sid1,
+            TotalRaw = 215m, TotalA = 540m, TotalB = 520m,
+            ClassRankRaw = 1, ClassRankA = 1, ClassRankB = 2, SchoolRankA = 12
+        });
+        book.Totals.Add(new ExamTotal
+        {
+            ExamId = e1.Id, ClassKey = "七年级22班", StudentId = sid2,
+            TotalRaw = 185m, TotalA = 510m, TotalB = 530m,
+            ClassRankRaw = 2, ClassRankA = 2, ClassRankB = 1, SchoolRankA = 45
+        });
+        book.Totals.Add(new ExamTotal
+        {
+            ExamId = e2.Id, ClassKey = "八年级22班", StudentId = sid3,
+            TotalRaw = 230m, TotalA = 560m, // 本场没有总分B → 总分B 标签不该出现
+            ClassRankRaw = 1, ClassRankA = 1
+        });
+        e1.TotalBands = new List<ExamTotalBands>
+        {
+            new() { Key = GradeConst.CompA, Name = "总分A", Bands = new List<Band>
+            {
+                new() { Name = "A+", MinScore = 530m, Direction = "ge", BandText = "A+ ≥ 530", TargetCount = 1 },
+                new() { Name = "A", MinScore = 500m, Direction = "ge", BandText = "A ≥ 500", TargetCount = 2 },
+                new() { Name = "C", MinScore = 0m, Direction = "le", BandText = "C < 500", TargetCount = 0 }
+            }}
+        };
+        var labels1 = GradeTotalView.AvailableLabels(book, e1);
+        Assert(labels1.SequenceEqual(new[] { "总分", "总分A", "总分B" }),
+            $"第一场总分标签齐全：{string.Join("/", labels1)}");
+        Assert(GradeTotalView.AvailableLabels(book, e2).SequenceEqual(new[] { "总分", "总分A" }),
+            "第二场无总分B数据 → 只出「总分 / 总分A」");
+        Assert(GradeTotalView.FullScoreOf(book, e1, "总分A") == 600m
+               && GradeTotalView.FullScoreOf(book, e1, "总分") == 240m,
+            "满分：总分A 取合成规则 600；总分（原始）按各科满分去重求和 240");
+        var vsA = GradeTotalView.VirtualSheets(book, e1, "总分A");
+        Assert(vsA.Count == 1 && vsA[0].Rows.Count == 2 && vsA[0].Bands.Count == 3
+               && vsA[0].BandSource == "总分等级线",
+            "总分A 虚拟成绩单：1 张班单 / 2 行 / 3 条总分等级线");
+        Assert(vsA[0].Rows.First(r => r.StudentId == sid1).SchoolRank == 12
+               && vsA[0].Rows.First(r => r.StudentId == sid1).ClassRank == 1,
+            "虚拟行保留表内班排 / 校排");
+        Assert(GradeCalculator.RowBand(vsA[0], vsA[0].Rows.First(r => r.StudentId == sid1)) == "A+"
+               && GradeCalculator.RowBand(vsA[0], vsA[0].Rows.First(r => r.StudentId == sid2)) == "A",
+            "总分等级线判定：540 = A+，510 = A");
+        int sheetsBefore = book.Sheets.Count;
+        var copy = GradeTotalView.WithVirtualSheets(book, "总分");
+        Assert(book.Sheets.Count == sheetsBefore && copy.Sheets.Count == sheetsBefore + 2
+               && copy.Totals == book.Totals && copy.Notes == book.Notes,
+            "WithVirtualSheets 只扩副本 Sheets，绝不改原成绩册（跨考次 2 张虚拟单）");
+
+        // C. 成长轨迹（总分口径跨考次复用）
+        var report = GradeGrowth.Build(book, book.Students.First(s => s.Id == sid3), e2, "总分A", false, null, true);
+        Assert(report != null && report.History.Count >= 2 && report.History.Any(p => p.Score == 560m)
+               && report.History.Any(p => p.Score == 540m),
+            $"成长轨迹支持总分A 跨考次走势（{report?.History.Count} 点：{string.Join("/", report!.History.Select(p => p.Score?.ToString() ?? "—"))}）");
+
+        // D. 导出成绩单按总分口径（不出现各科列、保留班排 / 校排 / 等级 / 脱敏）
+        string xlsx = Path.Combine(outDir, "v17_totalA.xlsx");
+        int exported = GradeExporter.ExportScoreSheet(book, e1, xlsx,
+            new ExportOptions { TotalSubject = "总分A", MaskName = false, MaskExamNo = false });
+        Assert(exported == 2 && File.Exists(xlsx), $"总分A 口径导出 {exported} 行");
+        using (var wb = new XLWorkbook(xlsx))
+        {
+            var ws = wb.Worksheet("总分成绩单");
+            string h1 = ws.Cell(4, 4).GetString();
+            string h2 = ws.Cell(4, 5).GetString();
+            string h3 = ws.Cell(4, 6).GetString();
+            Assert(h1 == "总分A" && h2 == "班排" && h3 == "校排",
+                $"导出表头：{h1} / {h2} / {h3}（无各科列）");
+            int Col(string title)
+            {
+                for (int c = 1; c <= 20; c++) if (ws.Cell(4, c).GetString() == title) return c;
+                return 0;
+            }
+            int cRank = Col("班排"), cSch = Col("校排"), cBand = Col("等级");
+            string got = $"{ws.Cell(5, 4).GetString()} / {ws.Cell(5, cRank).GetString()} / {ws.Cell(5, cSch).GetString()} / {ws.Cell(5, cBand).GetString()}";
+            Assert(ws.Cell(5, 4).GetDouble() == 540d && ws.Cell(5, cRank).GetDouble() == 1d
+                   && ws.Cell(5, cSch).GetDouble() == 12d && ws.Cell(5, cBand).GetString() == "A+",
+                "导出数据：540 分 / 班排 1 / 校排 12 / A+（实际 " + got + "）");
+            Assert(ws.Cell(2, 1).GetString().Contains("统计口径：总分A"), "导出口径行标明总分A");
+        }
+        string slip = Path.Combine(outDir, "v17_totalA_slip.xlsx");
+        GradeExporter.ExportScoreSheet(book, e1, slip,
+            new ExportOptions { TotalSubject = "总分A", ScoreSlip = true });
+        using (var wb = new XLWorkbook(slip))
+            Assert(wb.Worksheet("总分成绩单").Cell(7, 4).GetString() == "总分A",
+                "总分口径成绩条模式：每生之前重复总分表头");
+    }
+
+    // ── 6zz. v1.7 管理员（含教师兼管理员）开机自动登录策略 ─────────────
+    static void TestAutoLoginPolicy()
+    {
+        Console.WriteLine("\n-- 6zz. v1.7 管理员开机自动登录（须本机确认） --");
+
+        var st = new AppSettings();
+        Assert(!st.AutoLoginAdminAck && st.AutoLogin,
+            "默认配置：自动登录总开关开、管理员确认标记默认关（旧配置升级不会静默放开管理员自动登录）");
+
+        var admin = new AppUser { Username = "zr", Role = UserRole.Admin, Enabled = true };
+        var teacher = new AppUser { Username = "bzr", Role = UserRole.Teacher, Enabled = true };
+        var subject = new AppUser { Username = "kr", Role = UserRole.SubjectTeacher, Enabled = true };
+        var student = new AppUser { Username = "local", Role = UserRole.Student, Enabled = true };
+
+        Assert(!AutoLoginPolicy.IsAllowed(st, admin),
+            "未确认风险时管理员（含教师兼管理员）不能自动登录");
+        Assert(AutoLoginPolicy.IsAllowed(st, teacher) && AutoLoginPolicy.IsAllowed(st, subject)
+               && AutoLoginPolicy.IsAllowed(st, student),
+            "班主任 / 科任老师 / 电教管理员不受管理员确认限制");
+
+        st.AutoLoginAdminAck = true;
+        Assert(AutoLoginPolicy.IsAllowed(st, admin),
+            "用户看过强提醒并明确确认后（AutoLoginAdminAck=true）管理员可自动登录");
+
+        st.AutoLoginAdminAck = false;
+        st.AutoLogin = false;
+        Assert(!AutoLoginPolicy.IsAllowed(st, teacher) && !AutoLoginPolicy.IsAllowed(st, admin),
+            "自动登录总开关关闭时任何角色都不自动登录");
+
+        st.AutoLogin = true;
+        var offAdmin = new AppUser { Username = "off-admin", Role = UserRole.Admin, Enabled = false };
+        Assert(!AutoLoginPolicy.IsAllowed(st, offAdmin) && !AutoLoginPolicy.IsAllowed(st, null),
+            "已停用账号 / 空账号不能自动登录");
+
+        string warn = AutoLoginPolicy.AdminWarningText("zr");
+        Assert(warn.Contains("管理员账号「zr」") && warn.Contains("开机自动登录")
+               && warn.Contains("任何能操作这台电脑的人") && warn.Contains("明文"),
+            "强提醒文案写明账号、风险（任何人可操作管理员权限）与明文密码代价");
+        Assert(warn.Contains("选「否」") && !string.IsNullOrWhiteSpace(AutoLoginPolicy.AdminWarningText(null)),
+            "强提醒说明默认「否」= 不开启自动登录，空用户名也有兜底文案");
     }
 
     // ── 7. 其余模板识别（只报类型，不解析内容） ─────────────────

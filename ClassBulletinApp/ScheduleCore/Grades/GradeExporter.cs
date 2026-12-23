@@ -19,6 +19,8 @@ public class ExportOptions
     /// 成绩单 = 每行学生后空一行；逐题统计 = 另出「个人成绩条」工作表（每生一块，块间空行）。
     /// </summary>
     public bool ScoreSlip { get; set; }
+    /// <summary>v1.7：统计科目为「总分 / 总分A / 总分B」时，导出按该总分口径出单（null = 常规全科目成绩单）。</summary>
+    public string? TotalSubject { get; set; }
 }
 
 /// <summary>
@@ -82,6 +84,8 @@ public static class GradeExporter
     public static int ExportScoreSheet(GradeBook book, GradeExam exam, string outPath, ExportOptions? opt = null)
     {
         opt ??= new ExportOptions();
+        if (GradeTotalView.IsTotalSubject(opt.TotalSubject))
+            return ExportTotalSheet(book, exam, opt.TotalSubject!, outPath, opt);
         bool maskName = opt.MaskName ?? book.Settings.MaskNameOnExport;
         bool maskNo = opt.MaskExamNo ?? book.Settings.MaskExamNo;
 
@@ -250,6 +254,96 @@ public static class GradeExporter
 
         SaveWorkbook(wb, outPath);
         return rows.Count;
+    }
+
+    /// <summary>
+    /// v1.7：统计科目选「总分 / 总分A / 总分B」时的成绩单导出。
+    /// 用 <see cref="GradeTotalView.VirtualSheets"/> 取总分排名 / 等级线 / 临界口径，不出各科列，不写回成绩册。
+    /// </summary>
+    public static int ExportTotalSheet(GradeBook book, GradeExam exam, string subj, string outPath, ExportOptions? opt = null)
+    {
+        opt ??= new ExportOptions();
+        if (!GradeTotalView.IsTotalSubject(subj))
+            throw new InvalidOperationException("总分口径导出只支持「总分 / 总分A / 总分B」");
+        bool maskName = opt.MaskName ?? book.Settings.MaskNameOnExport;
+        bool maskNo = opt.MaskExamNo ?? book.Settings.MaskExamNo;
+        var sheets = GradeTotalView.VirtualSheets(book, exam, subj,
+            opt.ClassKey == null ? null : new[] { opt.ClassKey });
+        var stuMap = book.Students.ToDictionary(s => s.Id, s => s);
+        bool hasSchool = sheets.Any(s => s.Rows.Any(r => r.SchoolRank.HasValue));
+        bool hasLeague = sheets.Any(s => s.Rows.Any(r => r.LeagueRank.HasValue));
+
+        int hc = 1;
+        int cNo = hc++, cName = hc++, cCls = hc++, cScore = hc++, cRank = hc++;
+        int cSch = hasSchool ? hc++ : 0, cLg = hasLeague ? hc++ : 0;
+        int cBand = hc++, cCrit = hc++, cFull = hc++;
+
+        using var wb = new XLWorkbook();
+        var ws = wb.Worksheets.Add("总分成绩单");
+        ws.Cell(1, 1).Value = $"{exam.Title} · {subj} 成绩单" + (opt.ClassKey != null ? $"（{opt.ClassKey}）" : "");
+        ws.Cell(1, 1).Style.Font.Bold = true;
+        ws.Cell(1, 1).Style.Font.FontSize = 14;
+        ws.Cell(2, 1).Value = CaliberLine(book, exam) + $" · 统计口径：{subj}（等级线取总分等级线）";
+        ws.Cell(2, 1).Style.Font.FontColor = XLColor.FromHtml("#666666");
+
+        void WriteSlipHeader(int row)
+        {
+            int c = 1;
+            ws.Cell(row, c++).Value = "考号";
+            ws.Cell(row, c++).Value = "姓名";
+            ws.Cell(row, c++).Value = "班级";
+            ws.Cell(row, c++).Value = subj;
+            ws.Cell(row, c++).Value = "班排";
+            if (cSch > 0) ws.Cell(row, cSch).Value = "校排";
+            if (cLg > 0) ws.Cell(row, cLg).Value = "联排";
+            ws.Cell(row, cBand).Value = "等级";
+            ws.Cell(row, cCrit).Value = "临界标记";
+            ws.Cell(row, cFull).Value = "满分";
+            ws.Range(row, 1, row, hc - 1).Style.Font.Bold = true;
+            ws.Range(row, 1, row, hc - 1).Style.Fill.BackgroundColor = XLColor.FromHtml("#EEF2F7");
+        }
+
+        WriteSlipHeader(4);
+        int r = 5, count = 0;
+        bool first = true;
+        foreach (var sh in sheets)
+        {
+            var crit = GradeCalculator.Critical(sh).GroupBy(c => c.StudentId).ToDictionary(g => g.Key, g => g.First());
+            var byScore = sh.Rows.Where(x => x.Score.HasValue).OrderByDescending(x => x.Score!.Value).ToList();
+            foreach (var row in byScore)
+            {
+                if (!stuMap.TryGetValue(row.StudentId, out var stu)) continue;
+                if (opt.ClassKey != null && stu.ClassKey != opt.ClassKey) continue;
+                if (opt.ScoreSlip && !first) { WriteSlipHeader(r); r++; }
+                first = false;
+                ws.Cell(r, cNo).Value = maskNo ? GradeConst.MaskExamNo(stu.ExamNo) : stu.ExamNo;
+                ws.Cell(r, cName).Value = maskName ? GradeConst.MaskName(stu.Name) : stu.Name;
+                ws.Cell(r, cCls).Value = sh.ClassKey;
+                ws.Cell(r, cScore).Value = row.Score!.Value;
+                int rank = byScore.Count(x => x.Score!.Value > row.Score!.Value) + 1;
+                ws.Cell(r, cRank).Value = row.ClassRank ?? rank;
+                if (cSch > 0 && row.SchoolRank.HasValue) ws.Cell(r, cSch).Value = row.SchoolRank.Value;
+                if (cLg > 0 && row.LeagueRank.HasValue) ws.Cell(r, cLg).Value = row.LeagueRank.Value;
+                ws.Cell(r, cBand).Value = GradeCalculator.RowBand(sh, row);
+                ws.Cell(r, cCrit).Value = crit.TryGetValue(row.StudentId, out var c) ? $"{c.Group} 距线 {c.Gap:0.##}" : "";
+                ws.Cell(r, cFull).Value = sh.FullScore;
+                r++;
+                count++;
+                if (opt.ScoreSlip)
+                {
+                    ws.Range(r, 1, r, hc - 1).Style.Border.BottomBorder = XLBorderStyleValues.Dashed;
+                    ws.Range(r, 1, r, hc - 1).Style.Border.BottomBorderColor = XLColor.FromHtml("#94A3B8");
+                    r++;
+                }
+            }
+        }
+        int lastRow = Math.Max(4, r - 1);
+        ws.Range(4, 1, lastRow, hc - 1).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        ws.Range(4, 1, lastRow, hc - 1).Style.Border.InsideBorder = XLBorderStyleValues.Hair;
+        ws.SheetView.FreezeRows(4);
+        ws.Columns(1, hc - 1).AdjustToContents(8, 40);
+        SaveWorkbook(wb, outPath);
+        return count;
     }
 
     // ── 逐题统计 ──────────────────────────────────────────────

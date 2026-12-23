@@ -593,9 +593,11 @@ public static class SchedulePackage
     }
 
     /// <summary>
-    /// 包内用户表会不会让本机<b>开机后进不去</b>（自动登录账号被删 / 停用 / 升成管理员）。
+    /// 包内用户表会不会让本机<b>开机后进不去</b>（自动登录账号被删 / 停用 / 升成未确认的管理员）。
     /// <para>本机没开自动登录、或没配自动登录账号时一律返回 false ——
     /// 那种机器本来就是开机弹登录窗的，用户表怎么变都不影响它。</para>
+    /// <para>★ v1.7：管理员账号也能自动登录，但必须本机确认过风险（<see cref="AppSettings.AutoLoginAdminAck"/>）。
+    /// 包把自动登录账号升成管理员而本机未确认时仍算「会断自动登录」，避免教室机静默停在登录窗。</para>
     /// </summary>
     static bool AutoLoginWouldBreak(UserBook incoming, out string why)
     {
@@ -609,7 +611,11 @@ public static class SchedulePackage
         var u = incoming.Find(name);
         if (u == null) { why = $"包里已经没有账号「{name}」"; return true; }
         if (!u.Enabled) { why = $"账号「{name}」在包里是停用状态"; return true; }
-        if (u.Role == UserRole.Admin) { why = $"账号「{name}」在包里变成了管理员，而管理员不参与自动登录"; return true; }
+        if (u.Role == UserRole.Admin && !st.AutoLoginAdminAck)
+        {
+            why = $"账号「{name}」在包里变成了管理员，而本机尚未确认允许管理员自动登录";
+            return true;
+        }
         return false;
     }
 
@@ -1116,7 +1122,7 @@ public static class SchedulePackage
                     //   停用了、或升成管理员，那 30 台机器会同时停在登录窗——而且没人值班，
                     //   课表就挂了。宁可这次名单不同步，也不能让机器开不了机。
                     res.Warnings.Add($"包内用户表会让本机开机后无法自动登录（{why}），已忽略（保留本机用户表）。"
-                                   + "请在发布机的「用户管理」里确认开机账号仍然存在，且角色是班主任或电教管理员。");
+                                   + "请在发布机的「用户管理」里确认开机账号仍然存在，且角色是班主任 / 科任老师 / 电教管理员（或本机已确认允许管理员自动登录）。");
                 }
                 else
                 {

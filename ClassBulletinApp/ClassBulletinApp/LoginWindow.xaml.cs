@@ -12,8 +12,10 @@ namespace ClassBulletinApp;
 /// <para>角色：管理员可做一切；班主任只能改本班课表；电教管理员（学生）只能控制本机显示。
 /// 「游客体验」= 只能看和控制显示，不持久化任何改动。</para>
 ///
-/// <para>★ 自动登录只对<b>非管理员</b>生效：教室机开机自动进入受限身份，
-/// 否则"谁坐到电脑前谁就是管理员"，权限形同虚设。</para>
+/// <para>★ 自动登录默认只用于非管理员身份；管理员账号（含教师兼管理员）也可以开启，
+/// 但必须在登录窗看到强提醒并明确选「是」确认风险后才会生效
+/// （确认标记存在 <see cref="ScheduleCore.Models.AppSettings.AutoLoginAdminAck"/>，
+/// 旧配置 / 数据包不带这个标记，不会静默让管理员自动登录）。</para>
 /// </summary>
 public partial class LoginWindow : Window
 {
@@ -47,7 +49,7 @@ public partial class LoginWindow : Window
 
         TxtUser.Text = user ?? "";
 
-        // 预填密码：只在勾了「记住密码」且是记住的那个账号时（管理员密码从不写进 AutoLoginPassword）
+        // 预填密码：只在勾了「记住密码」且是记住的那个账号时（管理员也只在用户勾过记住密码后才有）
         if (s.RememberPassword && !string.IsNullOrEmpty(user)
             && string.Equals(user, s.AutoLoginUser, StringComparison.OrdinalIgnoreCase))
             TxtPwd.Password = s.AutoLoginPassword ?? "";
@@ -116,28 +118,35 @@ public partial class LoginWindow : Window
         bool rememberUser = ChkRememberUser.IsChecked == true;
         bool rememberPwd = ChkRememberPwd.IsChecked == true;
 
-        // ---- 自动登录：只允许受限角色 ----
+        // ---- 自动登录：默认身份都可开启；管理员须强提醒确认风险 ----
         var s = Store.LoadSettings();
         bool isAdmin = u.Role == UserRole.Admin;
 
         if (isAdmin && AutoLoginWanted)
         {
-            // 管理员：不写自动登录凭据。用户若勾了，明确告知为什么忽略。
-            MessageBox.Show(
-                "管理员账号不参与「开机自动登录」。\n\n"
-                + "这是为了防止教室机开机就变成管理员（谁坐到电脑前谁有权限）。\n"
-                + "本机仍会自动以"
-                + (string.IsNullOrWhiteSpace(s.AutoLoginUser) ? "受限账号" : $"「{s.AutoLoginUser}」")
-                + "进入，要改数据时再从这里切到管理员即可。",
-                "关于自动登录", MessageBoxButton.OK, MessageBoxImage.Information);
-            ChkAutoLogin.IsChecked = false;
-            AutoLoginWanted = false;
+            // 同一管理员账号本机已确认过且自动登录仍开着 → 不重复弹窗；
+            // 否则弹强提醒（默认按钮「否」），用户明确选「是」才开启管理员自动登录。
+            bool alreadyAck = s.AutoLogin && s.AutoLoginAdminAck
+                && string.Equals(s.AutoLoginUser, u.Username, StringComparison.OrdinalIgnoreCase);
+            bool confirmed = alreadyAck || MessageBox.Show(
+                this,
+                ScheduleCore.Services.AutoLoginPolicy.AdminWarningText(u.Username),
+                "⚠ 管理员账号开机自动登录风险确认",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!confirmed)
+            {
+                ChkAutoLogin.IsChecked = false;
+                AutoLoginWanted = false;
+            }
         }
 
         s.RememberUsername = rememberUser;
         s.RememberPassword = rememberPwd;
-        // 自动登录必须有密码，且管理员永不参与
-        s.AutoLogin = AutoLoginWanted && rememberPwd && !isAdmin;
+        // 自动登录必须有密码；管理员自动登录必须带本机确认标记（非管理员 / 未开启时清掉）
+        s.AutoLogin = AutoLoginWanted && rememberPwd;
+        s.AutoLoginAdminAck = s.AutoLogin && isAdmin;
 
         if (rememberPwd)
         {

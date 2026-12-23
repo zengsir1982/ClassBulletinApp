@@ -119,6 +119,9 @@ public static class GradeGrowth
         if (book == null || stu == null || exam == null) return null;
         subject = GradeConst.NormSubject(subject);
         if (subject.Length == 0) return null;
+        // v1.7：统计科目可为「总分 / 总分A / 总分B」，用虚拟成绩单复用同一套跨考次轨迹逻辑
+        if (GradeTotalView.IsTotalSubject(subject))
+            book = GradeTotalView.WithVirtualSheets(book, subject);
 
         // 同学的判定（v1.0 花名册）：优先用 StableId 跨班级 / 跨年级定位该考次自己的学生主键，
         // 升学后班级从七年级变成八年级也能对上；未关联花名册时回退「同考次前缀 + 姓名 + 考号」。

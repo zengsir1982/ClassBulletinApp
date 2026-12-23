@@ -322,6 +322,10 @@ public partial class WorkbenchView : UserControl
 
     public void Render(WorkbenchModel m)
     {
+        // v1.7：成绩中心模块关闭时隐藏工作台快捷按钮（成绩速览卡在主窗口取数入口同步阻断）
+        BtnGradesShortcut.Visibility = ScheduleCore.Models.BuiltInModules.IsEnabled(
+            Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades)
+            ? Visibility.Visible : Visibility.Collapsed;
         TxtLessonMeta.Text = m.LessonMeta;
         string scope = WorkspaceModuleKeys.NormalizeLessonScope(m.LessonScope);
         BtnLessonScope.Content = scope == WorkspaceModuleKeys.LessonScopeFocus ? "看整天" : "只看当前";

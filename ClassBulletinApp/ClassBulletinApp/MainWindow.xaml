@@ -882,7 +882,7 @@
                             <!-- 黑板（涂鸦板）：开关 + 启动行为（r106）。
                                  黑板是全屏挂在桌面底层的一块板，平时不用它的班可以直接关掉，
                                  并用下面两个勾选决定「下次开程序它自己出不出来」。 -->
-                            <Border Style="{StaticResource GroupCard}" Margin="0,12,0,0">
+                            <Border x:Name="BoardCard" Style="{StaticResource GroupCard}" Margin="0,12,0,0">
                                 <StackPanel>
                                     <TextBlock Text="黑板（涂鸦板）" Style="{StaticResource BlockTitle}"/>
                                     <TextBlock Text="贴在桌面底层的一块大板：便签、作业公示、课表、手写都能往上摆。教室大屏上课时挂着，不用时一键收起。"
@@ -1641,8 +1641,8 @@
                                             <CheckBox x:Name="ChkRememberUser" Content="记住账号（下次自动填入用户名）" FontSize="14" FontWeight="Normal" Foreground="{DynamicResource InkBrush}" Click="UserLoginPref_Changed"/>
                                             <CheckBox x:Name="ChkRememberPwd" Content="记住密码（下次自动填入，明文保存在本机）" FontSize="14" FontWeight="Normal" Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0" Click="UserLoginPref_Changed"/>
                                             <CheckBox x:Name="ChkAutoLogin" Content="开机自动登录（跳过登录界面）" FontSize="14" FontWeight="Normal" Foreground="{DynamicResource InkBrush}" Margin="0,8,0,0" Click="UserLoginPref_Changed"
-                                                      ToolTip="需要同时「记住密码」；管理员账号永不自动登录（防止教室机开机即管理员）。"/>
-                                            <TextBlock Text="⚠ 账号密码以明文保存在本机设置文件中，仅作教室机的简易保护。公用电脑建议关闭「记住密码」与「开机自动登录」。"
+                                                      ToolTip="需要同时「记住密码」；管理员账号也可开启，但会弹出风险强提醒确认（谁坐到电脑前谁就是管理员）。"/>
+                                            <TextBlock Text="⚠ 账号密码以明文保存在本机设置文件中，仅作教室机的简易保护。公用电脑建议关闭「记住密码」与「开机自动登录」；管理员开启自动登录后会单独弹出强提醒确认。"
                                                        FontSize="12" FontWeight="Normal" Foreground="#B26A00" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                         </StackPanel>
                                     </Expander>

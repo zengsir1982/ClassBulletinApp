@@ -148,13 +148,16 @@ public static class QuickActionCatalog
     {
         Homework or Missing or Note or Countdown or Duty => UserSession.CanEditBoard,
         Publish => UserSession.CanPublishInfo,
+        // v1.7：黑板已收进内置可选模块，模块关闭时胶囊一并隐藏（数据不删，重新启用即回来）
+        Board => BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Board),
         _ => true
     };
 
-    /// <summary>勾选框被禁用时给出的原因（没有权限的那几项）。</summary>
+    /// <summary>勾选框被禁用时给出的原因（没有权限 / 模块未启用的那几项）。</summary>
     public static string DenyReason(string key) => key switch
     {
         Publish => UserSession.DenyPublishInfo,
+        Board => "黑板模块未启用，可在「设置 → 模块管理」里打开。",
         Homework or Missing or Note or Countdown or Duty
             => "当前账号（" + UserSession.Caption + "）没有编辑作业 / 便签的权限，需要管理员在「用户管理 → 角色权限」里打开。",
         _ => ""

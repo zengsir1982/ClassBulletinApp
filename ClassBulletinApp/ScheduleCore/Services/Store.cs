@@ -1439,7 +1439,8 @@ public static class Store
     /// <item>另外建一个 <c>local</c>（电教管理员 / 学生）账号，密码 <c>000</c>，
     /// 并把自动登录切到它 —— 教室机开机只能是"能控显示、不能改数据"的身份。</item>
     /// </list>
-    /// <para>★ 自动登录永远不指向管理员：否则谁坐在电脑前谁就是管理员，权限等于零。</para>
+    /// <para>★ 自动登录默认不指向管理员：管理员要本机显式确认风险（<see cref="AppSettings.AutoLoginAdminAck"/>）
+    /// 后才能自动登录，否则谁坐在电脑前谁就是管理员，权限等于零。</para>
     /// </summary>
     public static UserBook LoadUsers()
     {

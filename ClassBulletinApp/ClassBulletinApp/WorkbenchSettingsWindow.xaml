@@ -96,6 +96,9 @@
             <Button x:Name="BtnCardStyle" Content="卡片文字格式…" Click="BtnCardStyle_Click" Padding="14,6" FontSize="13"
                     DockPanel.Dock="Left" Margin="8,0,0,0" Visibility="Collapsed"
                     ToolTip="卡片正文的大屏字号 / 加粗 / 颜色；卡片、按钮和内边距会一起按比例放大"/>
+            <Button x:Name="BtnModules" Content="模块管理…" Click="BtnModules_Click" Padding="14,6" FontSize="13"
+                    DockPanel.Dock="Left" Margin="8,0,0,0"
+                    ToolTip="管理内置可选模块（成绩中心）的安装与运行时启停；所有教师可改，不删本机数据"/>
             <Button x:Name="BtnRestore" Content="恢复默认" Click="BtnRestore_Click" Padding="14,6" FontSize="13"
                     DockPanel.Dock="Left" Margin="8,0,0,0"/>
             <Button Content="取消" Click="BtnCancel_Click" Padding="16,6" FontSize="13" DockPanel.Dock="Right" Margin="8,0,0,0"/>

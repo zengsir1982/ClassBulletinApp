@@ -163,6 +163,14 @@ public partial class WorkbenchSettingsWindow : Window
         new WorkbenchCardStyleWindow(_classroom) { Owner = this }.ShowDialog();
     }
 
+    private void BtnModules_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new ModuleManagerWindow { Owner = this };
+        var changed = win.ShowDialog() == true;
+        if (changed && !_classroom)
+            TxtFootNote.Text = "模块开关已保存；成绩中心与黑板入口会随启停显隐，本机成绩数据、黑板配置与笔迹始终保留。";
+    }
+
     private void BtnRestore_Click(object sender, RoutedEventArgs e)
     {
         // 列数也回默认：教师机 3 列、教室机 2 列（大屏）

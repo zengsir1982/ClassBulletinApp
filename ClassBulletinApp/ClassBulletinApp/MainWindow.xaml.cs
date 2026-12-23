@@ -308,6 +308,7 @@ public partial class MainWindow : Window
         AppEvents.QuickOpenInfoLedger += OnQuickOpenInfoLedger;
         AppEvents.QuickOpenNotice += OnQuickOpenNotice;
         AppEvents.QuickOpenBoard += OnQuickOpenBoard;
+        AppEvents.QuickActionsChanged += OnQuickActionsChanged;
         AppEvents.QuickToolsStateQuery += OnQuickToolsStateQuery;
         AppEvents.QuickCheckUpdate += OnQuickCheckUpdate;
         // r270：通知一改（发布 / 同步 / 删除），贴桌面顶栏那条公告要立刻跟着变
@@ -620,9 +621,49 @@ public partial class MainWindow : Window
         catch (Exception ex) { TxtStatus.Text = "切换通知公告便签失败：" + ex.Message; }
     }
 
+    /// <summary>黑板（涂鸦板）可选模块是否启用；关闭只隐藏入口 / 不启动恢复，绝不删除配置与笔迹。</summary>
+    private static bool BoardModuleOn()
+        => BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Board);
+
+    /// <summary>
+    /// v1.7：按内置可选模块开关显隐本窗口里的入口。
+    /// <para>★ 只改 Visibility，不删任何数据；「设置 → 模块管理」保存后经 <see cref="OnQuickActionsChanged"/> 立即生效。</para>
+    /// </summary>
+    private void ApplyModuleVisibility()
+    {
+        bool boardOn = BoardModuleOn();
+        if (BoardCard != null) BoardCard.Visibility = boardOn ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 模块开关 / 快捷入口显隐变更（模块管理保存、应用快捷方式保存）后同步主窗口：
+    /// 模块被关闭时把开着的黑板收起（配置与笔迹留着），重建托盘菜单（去掉「涂鸦板」入口）。
+    /// </summary>
+    private void OnQuickActionsChanged()
+    {
+        try
+        {
+            if (!BoardModuleOn() && DoodleBoardService.AnyOpen)
+            {
+                DoodleBoardService.HideAllOpen();
+                UpdateToggleLabels();
+            }
+            ApplyModuleVisibility();
+            RebuildTrayMenu();
+            PublishQuickToolsState();
+        }
+        catch { /* 界面刷新失败不影响已保存的开关 */ }
+    }
+
     /// <summary>悬浮课表「黑板」快捷入口：切换全部涂鸦板（与显示设置里的黑板开关同一条逻辑）。</summary>
     private void OnQuickOpenBoard()
     {
+        if (!BoardModuleOn())
+        {
+            TxtStatus.Text = "黑板模块未启用，可在「设置 → 模块管理」里打开。";
+            PublishQuickToolsState();
+            return;
+        }
         try
         {
             if (DoodleBoardService.AnyOpen)
@@ -3423,6 +3464,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { TxtStatus.Text += " [自动更新初始化失败：" + ex.Message + "]"; }
 
         UpdateToggleLabels();
+        ApplyModuleVisibility();
         ApplyPermissions();
         InitInfoTab();   // 班级下拉要在 ClassNames 填充完后才有内容
 
@@ -3482,7 +3524,8 @@ public partial class MainWindow : Window
             // 「显示设置 → 黑板」里的两个启动选项：不勾「启动时自动打开」就保持关闭；
             // 勾了「先收成板名条」则这次启动只露出板头那一条。
             var boardStart = Store.LoadSettings();
-            if (!Store.SuppressWrites && boardStart.DoodleRestoreOnStart)
+            if (!Store.SuppressWrites && boardStart.DoodleRestoreOnStart
+                && BuiltInModules.IsEnabled(boardStart, BuiltInModules.Board))
                 DoodleBoardService.RestoreAll(boardStart.DoodleStartCollapsed);
         }
         catch (Exception ex) { TxtStatus.Text += " [涂鸦板恢复失败：" + ex.Message + "]"; }
@@ -3497,7 +3540,8 @@ public partial class MainWindow : Window
         // 诊断 / 截图模式（SuppressWrites）不预热，避免干扰自动化。
         try
         {
-            if (!Store.SuppressWrites)
+            if (!Store.SuppressWrites
+                && ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades))
                 System.Threading.Tasks.Task.Run(() =>
                 {
                     try { ScheduleCore.Grades.GradeStore.Load(); } catch { /* 预热失败不影响任何功能 */ }
@@ -5043,6 +5087,11 @@ public partial class MainWindow : Window
     /// </summary>
     private void BtnToggleBoard_Click(object sender, RoutedEventArgs e)
     {
+        if (!BoardModuleOn())
+        {
+            TxtStatus.Text = "黑板模块未启用，可在「设置 → 模块管理」里打开。";
+            return;
+        }
         try
         {
             if (DoodleBoardService.AnyOpen)
@@ -5066,6 +5115,11 @@ public partial class MainWindow : Window
 
     private void BtnBoardManager_Click(object sender, RoutedEventArgs e)
     {
+        if (!BoardModuleOn())
+        {
+            TxtStatus.Text = "黑板模块未启用，可在「设置 → 模块管理」里打开。";
+            return;
+        }
         OpenDoodleManager();
         UpdateToggleLabels();
     }
@@ -6514,6 +6568,7 @@ public partial class MainWindow : Window
             // 出现在用户排到的那个位置，内容每次弹出时重建（板可能刚被关掉 / 新建）
             if (cmd == TrayCommands.DoodleRoot)
             {
+                if (!BoardModuleOn()) continue;      // v1.7：黑板模块关闭时不挂「涂鸦板」入口
                 if (_doodleMenu != null) continue;   // 重复加了两条，只认第一条
                 _doodleMenu = new System.Windows.Forms.ToolStripMenuItem(
                     string.IsNullOrWhiteSpace(it.Text) ? "涂鸦板" : it.Text.Trim())
@@ -6642,6 +6697,7 @@ public partial class MainWindow : Window
     /// <summary>托盘「新建涂鸦板」。失败必须说出来 —— 点了没反应比报错更难查。</summary>
     private void NewDoodleBoard()
     {
+        if (!BoardModuleOn()) { TxtStatus.Text = "黑板模块未启用，可在「设置 → 模块管理」里打开。"; return; }
         try
         {
             DoodleBoardService.CreateNew();
@@ -6698,6 +6754,7 @@ public partial class MainWindow : Window
     /// <summary>打开独立的黑板管理窗（打开 / 收起 / 改名 / 删除）。</summary>
     private void OpenDoodleManager()
     {
+        if (!BoardModuleOn()) { TxtStatus.Text = "黑板模块未启用，可在「设置 → 模块管理」里打开。"; return; }
         try
         {
             var w = new DoodleBoardManagerWindow { Owner = this };
@@ -6911,11 +6968,33 @@ public partial class MainWindow : Window
             bool rememberPwd = ChkRememberPwd?.IsChecked == true;
             bool wantAuto = ChkAutoLogin?.IsChecked == true;
 
+            // v1.7：管理员账号（含教师兼管理员）也能开启自动登录，但必须强提醒确认风险；
+            // 同一管理员账号已确认过且自动登录仍开着的不重复弹窗。
+            bool adminAlreadyAck = s.AutoLogin && s.AutoLoginAdminAck
+                && (string.Equals(s.AutoLoginUser, acc.Username, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(s.AutoLoginUser, oldName, StringComparison.OrdinalIgnoreCase));
+            if (acc.Role == UserRole.Admin && wantAuto && rememberPwd && !adminAlreadyAck)
+            {
+                var ans = MessageBox.Show(
+                    this,
+                    ScheduleCore.Services.AutoLoginPolicy.AdminWarningText(acc.Username),
+                    "⚠ 管理员账号开机自动登录风险确认",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (ans != MessageBoxResult.Yes)
+                {
+                    wantAuto = false;
+                    if (ChkAutoLogin != null) ChkAutoLogin.IsChecked = false;   // 回显为未勾选
+                }
+            }
+
             s.RememberUsername = rememberUser;
             s.RememberPassword = rememberPwd;
 
-            // 管理员永不参与自动登录；自动登录必须有密码
-            s.AutoLogin = wantAuto && rememberPwd && acc.Role != UserRole.Admin;
+            // 自动登录必须有密码；管理员自动登录必须带本机确认标记（非管理员 / 未开启时清掉）
+            s.AutoLogin = wantAuto && rememberPwd;
+            s.AutoLoginAdminAck = s.AutoLogin && acc.Role == UserRole.Admin;
 
             if (rememberPwd)
             {
@@ -6964,11 +7043,11 @@ public partial class MainWindow : Window
                        : changePwd ? "密码已更新（用户名未变）。"
                        : "已保存。";
 
-            string autoMsg = acc.Role == UserRole.Admin
-                ? "管理员账号不参与开机自动登录：本机仍自动以受限账号进入，要改数据时在这里切换即可。"
-                : (s.AutoLogin
-                    ? "下次开机将直接用这个账号自动登录，不再询问。"
-                    : "下次启动会回到登录界面（可以换账号或改用游客体验）。");
+            string autoMsg = s.AutoLogin
+                ? (acc.Role == UserRole.Admin
+                    ? "管理员账号开机自动登录已开启：任何能操作这台电脑的人都会直接拥有管理员权限。"
+                    : "下次开机将直接用这个账号自动登录，不再询问。")
+                : "下次启动会回到登录界面（可以换账号或改用游客体验）。";
 
             ShowUserMsg(what + autoMsg + tail, true);
         }
@@ -7669,6 +7748,7 @@ public partial class MainWindow : Window
         try
         {
             if (modules == null || !modules.TryGetValue(WorkspaceModuleKeys.Grades, out bool on) || !on) return null;
+            if (!ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades)) return null;
             string subj = UserSession.Subject;
             var cls = UserSession.SessionClassNames;
             string saved = "";
@@ -7907,13 +7987,34 @@ public partial class MainWindow : Window
                     TxtStatus.Text = "学生账号不开放成绩中心。";
                     return;
                 }
+                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades))
+                {
+                    TxtStatus.Text = "成绩中心模块未启用，可在「设置模块 → 模块管理」里打开。";
+                    return;
+                }
                 var gdlg = new GradesWindow { Owner = this };
                 gdlg.ShowDialog();
+                return;
+            }
+            // v1.7：设置 → 模块管理（所有教师可改，学生账号不开放）
+            if (action == "modules")
+            {
+                var mdlg = new ModuleManagerWindow { Owner = this };
+                if (mdlg.ShowDialog() == true)
+                {
+                    RefreshTodayPage();
+                    TxtStatus.Text = "模块开关已保存（本机数据不删除）。";
+                }
                 return;
             }
             // v1.2 成绩速览卡班级 chips：按账号记住上次看的班，只在任教班里切
             if (action.StartsWith("gradecardclass|", StringComparison.Ordinal))
             {
+                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades))
+                {
+                    TxtStatus.Text = "成绩中心模块未启用。";
+                    return;
+                }
                 string picked = action.Length > 15 ? action[15..] : "";
                 var allowed = UserSession.SessionClassNames;
                 // 账号里的班名可能是「八年级(22)班」，成绩册 ClassKey 是「八年级22班」：

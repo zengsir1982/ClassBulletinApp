@@ -17,8 +17,14 @@
       5. 只改下面「受管字段」这几项，其余一切原样保留。
       6. 先备份、后原子写（tmp → Move），写完回读校验，校验不过就报错退出。
       7. 本轮不写 DeskPin*：贴桌面仍按现有首次询问 / 本机设置处理。
+      8. -Modules 可指定安装时启用的内置可选模块（当前可选 grades / board）；不传就不动 EnabledModules，
+         沿用安装器复选框或教师在「设置模块 → 模块管理」里的运行时选择；关闭不删成绩 / 黑板数据。
 
-.PARAMETER Class
+.PARAMETER Modules
+    安装时启用的内置可选模块清单（逗号分隔，当前可选 grades=成绩中心 / board=黑板（涂鸦板））。
+    例如 -Modules "grades,board" 两个都启用；-Modules "grades" 只启用成绩中心（黑板关闭）；
+    -Modules "" 或 "-none" 全部关闭（不删除 grades.json、涂鸦板配置与笔迹）。
+    不传本参数时完全不碰 EnabledModules。
     本班名称，必须与课表里的班级名**完全一致**（含括号、年级前缀），
     例如 "八年级(22)班"。写错就会出现「显示这个班、课表却是空的」。
     不给本参数时，按 -ClassList 交互选择班级码 / 序号。
@@ -86,6 +92,8 @@ param(
 
     # 内容同步轮询间隔（秒）。90 台先按 120 秒跑一周，看回执有没有超时再决定降不降
     [int]$PollSeconds = 120,
+
+    [string]$Modules,
 
     [switch]$DryRun
 )
@@ -303,7 +311,7 @@ $wanted = @{
     # 开机自启 / 自动登录：显式写受限账号，不靠首次启动迁移兜底
     AutoStart = $true
     AutoLogin = $true
-    AutoLoginUser     = 'local'            # 电教管理员（受限角色），管理员永不参与自动登录
+    AutoLoginUser     = 'local'            # 电教管理员（受限角色），教室机默认自动登录身份；管理员需本机强提醒确认
     AutoLoginPassword = '000'              # 与程序内置 local 账号密码一致
 
     # r284 教室机默认值拍板：开机只留控制面板 + 悬浮课表
@@ -311,6 +319,19 @@ $wanted = @{
     AutoShowNotice       = $false        # 事项列表便签默认关
     ClassroomLessonScope = 'focus'       # 课程卡只看「正在上 + 接下来两节」
     WeekStartDay         = 1             # 一周从周一开始（数据层仍按周一编号）
+}
+
+# 安装时可选模块：不传 -Modules 就完全不碰 EnabledModules（保留安装器复选框 / 教师运行时设置）
+if ($PSBoundParameters.ContainsKey('Modules')) {
+    $knownModules = @('grades', 'board')
+    $enabledSet = @($Modules -split '[,;|]' | ForEach-Object { $_.Trim().ToLowerInvariant() } |
+                    Where-Object { $_ -and $_ -ne '-none' })
+    $em = [pscustomobject]@{}
+    foreach ($m in $knownModules) {
+        $em | Add-Member -NotePropertyName $m -NotePropertyValue ($enabledSet -contains $m) -Force
+    }
+    $wanted['EnabledModules'] = $em
+    Write-Step "内置模块  ：$(($knownModules | ForEach-Object { "$_=$($em.$_)" }) -join ', ')"
 }
 
 $before = @{}
@@ -372,6 +393,10 @@ foreach ($k in ($wanted.Keys | Sort-Object)) {
     $old = "$($before[$k])"
     $new = "$($wanted[$k])"
     if ($k -eq 'UpdateFtpPassword') { $new = '******'; if ($old) { $old = '******' } }
+    if ($k -eq 'EnabledModules') {
+        $new = $wanted[$k] | ConvertTo-Json -Compress
+        $old = if ($before[$k]) { $before[$k] | ConvertTo-Json -Compress } else { '(空)' }
+    }
     if ($new.Length -eq 0) { $new = '(空)' }        # 空值别在表格里留一格空白
     if ($old.Length -eq 0) { $old = '(空)' }
     $mark = if ($old -eq $new) { '  ' } else { '→ ' }

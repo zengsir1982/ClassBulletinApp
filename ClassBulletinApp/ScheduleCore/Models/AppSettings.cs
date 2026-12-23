@@ -73,21 +73,31 @@ public class AppSettings
 
     /// <summary>
     /// 开机时自动登录（跳过登录界面，默认开）。
-    /// <para>需要同时「记住密码」才有凭据；管理员账号永不参与自动登录。</para>
+    /// <para>需要同时「记住密码」才有凭据；普通身份直接生效，管理员账号还须本机确认过风险
+    /// （<see cref="AutoLoginAdminAck"/> = true）才真正自动登录。</para>
     /// <para>关闭后下次启动会回到登录界面，可换账号或改用「游客体验」。</para>
     /// </summary>
     public bool AutoLogin { get; set; } = true;
 
     /// <summary>
-    /// 自动登录用的账号名。<b>只能是班主任或电教管理员（学生）</b>，管理员永不参与自动登录。
-    /// <para>理由：教室机开机自动进入，如果这个账号是管理员，等于"谁坐到电脑前谁是管理员"。</para>
+    /// 管理员账号开机自动登录的本机确认标记（v1.7）。
+    /// <para>★ 只有用户在登录窗或用户中心看到强提醒并明确选择「是」后才置 true；
+    /// 旧配置 / 数据包都不带这个字段（默认 false），因此升级不会让管理员悄悄变成自动登录。</para>
+    /// </summary>
+    public bool AutoLoginAdminAck { get; set; }
+
+    /// <summary>
+    /// 自动登录用的账号名。可以是班主任 / 科任老师 / 电教管理员（学生），
+    /// 也可以是管理员（须先在本机确认风险，见 <see cref="AutoLoginAdminAck"/>）。
+    /// <para>管理员默认仍不自动登录：教室机如果自动进入管理员，等于"谁坐到电脑前谁是管理员"；
+    /// 教师兼管理员本人独占的电脑可由用户自行确认开启。</para>
     /// </summary>
     public string AutoLoginUser { get; set; } = "";
 
     /// <summary>
     /// 自动登录账号的密码（明文）。
     /// <para>为什么这里存明文：自动登录必须在<b>无人输入</b>的情况下完成，哈希没法反推。
-    /// 代价可控：只有受限角色（学生 / 班主任）会被记在这里，管理员密码从不落到这个字段。</para>
+    /// 只有用户勾选「记住密码」的账号会存在这里；管理员账号自动登录同样需要本机风险确认。</para>
     /// </summary>
     public string AutoLoginPassword { get; set; } = "";
 
@@ -1067,6 +1077,14 @@ public class AppSettings
     /// <para>★ 本字段不进 SchedulePackage 设置白名单：工作台是教师机的呈现方式，不下发到教室机。</para>
     /// </summary>
     public System.Collections.Generic.Dictionary<string, bool> WorkspaceModules { get; set; } = new();
+
+    /// <summary>
+    /// v1.7：内置可选模块（"插件化"）开关，键见 <see cref="BuiltInModules"/>。
+    /// <para>空字典 = 全部按 <see cref="BuiltInModules"/> 清单默认值启用（老配置 / 绿色版零改动）。
+    /// 安装器复选框与部署脚本会写显式值；运行时在「设置 → 模块管理」里启停也写这里。</para>
+    /// <para>★ 关闭只隐藏入口 / 跳过预热，不删成绩等数据；学生账号不可改。</para>
+    /// </summary>
+    public System.Collections.Generic.Dictionary<string, bool> EnabledModules { get; set; } = new();
 
     /// <summary>
     /// 教室机班级工作台的模块开关。和教师机分开存：一台机器切换身份后，

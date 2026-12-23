@@ -3,7 +3,7 @@
 ; 前置：先执行 publish，生成 ..\dist\portable 目录
 
 #define MyAppName      "班级公布栏"
-#define MyAppVersion   "1.0.54"
+#define MyAppVersion   "1.0.55"
 #define MyAppPublisher "逆流的鱼"
 #define MyAppURL       ""
 #define MyAppExeName   "ClassBulletinApp.exe"
@@ -50,6 +50,9 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加图标:"; Flags: unchecked
 Name: "startonlogin"; Description: "开机自动启动"; GroupDescription: "启动选项:"; Flags: unchecked
+; v1.7：内置可选模块（默认勾选；取消勾选只是不启用入口，不删除成绩 / 黑板数据，装完也能在「设置模块 → 模块管理」里打开）
+Name: "modgrade"; Description: "成绩中心（成绩录入 / 导入 / 统计 / 成长轨迹）"; GroupDescription: "可选模块:"
+Name: "modboard"; Description: "黑板（涂鸦板：便签 / 作业 / 手写 / 多板管理）"; GroupDescription: "可选模块:"
 
 [Files]
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -64,6 +67,16 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "ClassBulletinApp"; ValueData: """{app}\{#MyAppExeName}"""; \
     Flags: uninsdeletevalue; Tasks: startonlogin
+; 安装时模块选择种子（逗号分隔的启用模块 ID）。程序首次启动写入 settings.json 的 EnabledModules；
+; 之后以「设置模块 → 模块管理」里的运行时启停为准，重装 / 升级不会覆盖教师已改的开关。
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: "grades,board"; Flags: uninsdeletevalue; Tasks: modgrade modboard
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: "grades"; Flags: uninsdeletevalue; Tasks: modgrade and not modboard
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: "board"; Flags: uninsdeletevalue; Tasks: not modgrade and modboard
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: ""; Flags: uninsdeletevalue; Tasks: not modgrade and not modboard
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
@@ -292,6 +305,7 @@ begin
       if UninstallDataDir <> '' then
         DelTree(UninstallDataDir, True, True, True);
       RegDeleteValue(HKCU, 'Software\ClassBulletinApp', 'DataDir');
+      RegDeleteValue(HKCU, 'Software\ClassBulletinApp', 'InstalledModules');
     end;
   end;
 end;

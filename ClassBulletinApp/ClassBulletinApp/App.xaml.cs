@@ -173,6 +173,27 @@ public partial class App : System.Windows.Application
         catch { return null; }
     }
 
+    /// <summary>
+    /// v1.7：安装时模块选择种子（HKCU\Software\ClassBulletinApp\InstalledModules = 逗号分隔的启用模块 ID）。
+    /// 只在非诊断模式且本机 settings.json 尚无 EnabledModules 时写一次；不覆盖运行时模块管理的结果。
+    /// </summary>
+    internal static void ApplyInstalledModulesSeed()
+    {
+        if (IsDiagnostic || !string.IsNullOrWhiteSpace(DiagDataDir)) return;
+        try
+        {
+            string? raw;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\ClassBulletinApp"))
+                raw = key?.GetValue("InstalledModules") as string;
+            if (raw == null) return;
+            var st = Store.LoadSettings();
+            if (st.EnabledModules != null && st.EnabledModules.Count > 0) return;
+            st.EnabledModules = ScheduleCore.Models.BuiltInModules.ParseSeed(raw);
+            Store.SaveSettings(st);
+        }
+        catch { }
+    }
+
     /// <summary>诊断用：某个窗口句柄当前是否处于"可用"状态（被 ShowDialog 禁用就是 false）。</summary>
     [DllImport("user32.dll")]
     private static extern bool IsWindowEnabled(IntPtr hWnd);
@@ -201,6 +222,10 @@ public partial class App : System.Windows.Application
             }
         }
         catch { }
+
+        // v1.7：安装器复选框 / 部署脚本把「安装时选了哪些内置模块」写在注册表 InstalledModules；
+        // 首次启动（EnabledModules 还是空的）落到 settings.json，之后一律以用户运行时的启停为准。
+        ApplyInstalledModulesSeed();
 
         // 由托盘“退出”显式关闭，关闭所有窗口不再自动退出（便于隐藏到托盘常驻）。
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -1778,6 +1803,31 @@ public partial class App : System.Windows.Application
                         release.Set();
                         ClassBoardProbe.Clear();
                     }
+                }
+
+                // v1.7：管理员（含教师兼管理员）开机自动登录须本机显式确认风险；
+                // 旧配置 AutoLoginAdminAck 默认 false，不会静默让管理员自动登录。
+                {
+                    var alAdmin = new ScheduleCore.Models.AppUser
+                    {
+                        Username = "qa-admin", Role = ScheduleCore.Models.UserRole.Admin, Enabled = true
+                    };
+                    var alTea = new ScheduleCore.Models.AppUser
+                    {
+                        Username = "qa-tea", Role = ScheduleCore.Models.UserRole.Teacher, Enabled = true
+                    };
+                    var alSet = new ScheduleCore.Models.AppSettings { AutoLogin = true, AutoLoginAdminAck = false };
+                    Check("v1.7 管理员默认不自动登录（旧配置无确认标记）",
+                          alSet.AutoLogin && !alSet.AutoLoginAdminAck
+                          && !ScheduleCore.Services.AutoLoginPolicy.IsAllowed(alSet, alAdmin));
+                    alSet.AutoLoginAdminAck = true;
+                    Check("v1.7 管理员经强提醒确认后允许自动登录（教师兼管理员可开机直进）",
+                          ScheduleCore.Services.AutoLoginPolicy.IsAllowed(alSet, alAdmin));
+                    alSet.AutoLoginAdminAck = false;
+                    Check("v1.7 班主任 / 科任老师 / 电教管理员不受管理员确认限制",
+                          ScheduleCore.Services.AutoLoginPolicy.IsAllowed(alSet, alTea)
+                          && ScheduleCore.Services.AutoLoginPolicy.IsAllowed(alSet, new ScheduleCore.Models.AppUser
+                          { Username = "qa-local", Role = ScheduleCore.Models.UserRole.Student, Enabled = true }));
                 }
 
                 sb.AppendLine($"RESULT {(fail == 0 ? "PASS" : "FAIL")}  {pass}/{pass + fail}");
@@ -14315,6 +14365,7 @@ public partial class App : System.Windows.Application
                 var au = ShouldAutoLogin(st, bk);
                 File.WriteAllText(log,
                     $"AutoLogin={st.AutoLogin} AutoLoginUser={st.AutoLoginUser ?? ""} " +
+                    $"AdminAck={st.AutoLoginAdminAck} " +
                     $"HasPassword={!string.IsNullOrEmpty(st.AutoLoginPassword)} " +
                     $"Role={(au == null ? "-" : au.Role)} " +
                     $"→ 本次自动登录={(au != null ? "True" : "False")}");
@@ -16007,7 +16058,7 @@ public partial class App : System.Windows.Application
         try { ThemeManager.Apply(Store.LoadSettings().Theme); PaletteOverrides.Apply(Store.LoadSettings()); }
         catch { }
 
-        // 登录：优先用「自动登录账号」（只能是班主任 / 电教管理员）直接进入；
+        // 登录：优先用已保存的自动登录账号直接进入（默认受限身份；管理员须本机确认过风险）；
         // 否则弹登录窗。未登录（关闭登录窗）直接退出；游客模式不持久化任何数据。
         try
         {
@@ -16017,7 +16068,7 @@ public partial class App : System.Windows.Application
 
             if (autoUser != null)
             {
-                // 直接以保存的受限账号进入（管理员永不参与自动登录，见 ShouldAutoLogin）
+                // 直接以保存的账号进入（默认受限身份；管理员须本机确认过风险，见 ShouldAutoLogin）
                 UserSession.SignIn(autoUser);
                 Store.EnablePersistence = true;
                 StartupLoginWasManual = false;   // 大屏自动登录：绝不切教师个人课表
@@ -16182,9 +16233,9 @@ public partial class App : System.Windows.Application
     /// <summary>
     /// 是否直接以已保存的账号自动登录（跳过登录窗）。返回 null = 不自动登录。
     /// <para>必须同时满足：开了自动登录、自动登录账号存在且启用、
-    /// <b>不是管理员</b>、保存的密码校验通过。</para>
-    /// <para>★ 「不是管理员」是硬规则：教室机开机自动进入，如果自动登录的是管理员，
-    /// 谁坐到电脑前谁就有管理员权限，整套角色就白做了。</para>
+    /// 角色允许（管理员须本机确认过风险 <c>AutoLoginAdminAck</c>）、保存的密码校验通过。</para>
+    /// <para>★ 管理员默认不自动登录（旧配置 AutoLoginAdminAck = false）；只有用户在登录窗或用户中心
+    /// 明确看过强提醒并选「是」后，才会开启管理员自动登录 —— 把选择权给用户，但不静默放开。</para>
     /// </summary>
     private static ScheduleCore.Models.AppUser? ShouldAutoLogin(
         ScheduleCore.Models.AppSettings s, ScheduleCore.Models.UserBook book)
@@ -16193,8 +16244,8 @@ public partial class App : System.Windows.Application
         if (string.IsNullOrWhiteSpace(s.AutoLoginUser)) return null;
 
         var u = book.Find(s.AutoLoginUser);
-        if (u == null || !u.Enabled) return null;
-        if (u.Role == ScheduleCore.Models.UserRole.Admin) return null;
+        if (u == null) return null;
+        if (!ScheduleCore.Services.AutoLoginPolicy.IsAllowed(s, u)) return null;
 
         return ScheduleCore.Services.PasswordHasher.Verify(s.AutoLoginPassword, u.PasswordHash, u.Salt)
             ? u : null;

@@ -68,8 +68,20 @@ public partial class GradesWindow : Window
     bool IsSubjectTeacher => UserSession.IsSubjectTeacher;
     string MySubject => UserSession.Subject ?? "";
     bool SeeAllSubjects => _book?.Settings.SubjectSeeAllSubjects ?? true;
-    bool CanSeeSubject(string subj) => !IsSubjectTeacher || SeeAllSubjects || MySubject.Length == 0
+    bool CanSeeSubject(string subj) => GradeTotalView.IsTotalSubject(subj)
+                                       || !IsSubjectTeacher || SeeAllSubjects || MySubject.Length == 0
                                        || GradeConst.NormSubject(subj) == GradeConst.NormSubject(MySubject);
+
+    /// <summary>总览 / 明细 / 趋势共用的成绩单取数：总分科目走虚拟成绩单，单科走真实成绩单。</summary>
+    List<ExamSheet> SheetsOf(string examId, string subject, IEnumerable<string> allowedClasses)
+    {
+        var exam = _book.Exams.FirstOrDefault(e => e.Id == examId);
+        if (exam != null && GradeTotalView.IsTotalSubject(subject))
+            return GradeTotalView.VirtualSheets(_book, exam, subject, allowedClasses);
+        var allow = allowedClasses.ToHashSet(StringComparer.Ordinal);
+        return _book.Sheets.Where(s => s.ExamId == examId && s.Kind == GradeConst.KindSubject
+            && s.Subject == subject && allow.Contains(s.ClassKey)).ToList();
+    }
 
     static bool ClassNameMatches(string userCls, string clsKey)
     {
@@ -204,7 +216,7 @@ public partial class GradesWindow : Window
         }
     }
 
-    /// <summary>统计科目下拉（总览 / 明细共用）：本场可见科目；默认 科任本科 → 数学 → 第一科。</summary>
+    /// <summary>统计科目下拉（总览 / 明细共用）：本场可见科目 + 有数据的总分 / 总分A / 总分B；默认 科任本科 → 数学 → 第一科。</summary>
     void RefreshMainSubjCombo()
     {
         _loading = true;
@@ -213,6 +225,9 @@ public partial class GradesWindow : Window
             ? new List<string>()
             : OrderedSubjects(_book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject).Select(s => s.Subject))
                 .Where(CanSeeSubject).ToList();
+        if (_exam != null)
+            foreach (var tl in GradeTotalView.AvailableLabels(_book, _exam, VisibleClasses(_exam)))
+                if (!subs.Contains(tl)) subs.Add(tl);
         MainSubjCombo.ItemsSource = subs;
         string mine = IsSubjectTeacher ? GradeConst.NormSubject(MySubject) : "";
         if (prev.Length > 0 && subs.Contains(prev)) MainSubjCombo.SelectedItem = prev;
@@ -232,7 +247,9 @@ public partial class GradesWindow : Window
         RefreshDetail();
         RefreshItemDiag();
         ApplyDiagView();
-        if (SelectedMainSubject.Length > 0 && _itemSubject.Length == 0 && _exam != null)
+        if (GradeTotalView.IsTotalSubject(SelectedMainSubject))
+            Status($"统计科目「{SelectedMainSubject}」：总览 / 明细 / 成长轨迹 / 辅导 / 导出成绩单按总分口径统计；逐题诊断不适用总分（全科对比仍按各科展示）。");
+        else if (SelectedMainSubject.Length > 0 && _itemSubject.Length == 0 && _exam != null)
             Status($"「{SelectedMainSubject}」本场没有逐题数据 → 总览 / 明细正常统计，逐题诊断不可用（导入带小题列的「单科逐题表」后可用）。");
     }
 
@@ -364,8 +381,7 @@ public partial class GradesWindow : Window
             return;
         }
         var scopeClasses = cls.Length > 0 ? new HashSet<string> { cls } : allowed;
-        var sheets = _book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject
-            && s.Subject == subj && scopeClasses.Contains(s.ClassKey) && allowed.Contains(s.ClassKey)).ToList();
+        var sheets = SheetsOf(_exam.Id, subj, scopeClasses).Where(s => allowed.Contains(s.ClassKey)).ToList();
         if (sheets.Count == 0)
         {
             ShowOverviewEmpty($"本场没有「{subj}」的成绩单（或该科不在当前账号可见范围）。");
@@ -467,7 +483,7 @@ public partial class GradesWindow : Window
             var eid = order[oi];
             // 本场及更早：允许升学前同班号（同一届）；本场之后的考试只看当前班
             var allow = oi <= curExamPos ? scopeHistory : scopeClasses;
-            var ss = _book.Sheets.Where(s => s.ExamId == eid && s.Kind == GradeConst.KindSubject && s.Subject == subj && allow.Contains(s.ClassKey)).ToList();
+            var ss = SheetsOf(eid, subj, allow);
             if (ss.Count == 0) continue;
             var vals = new List<decimal>();
             foreach (var sh in ss)
@@ -696,22 +712,24 @@ public partial class GradesWindow : Window
             DetailGrid.ItemsSource = null; TxtDetailFooter.Text = "这个班不在当前账号可见范围。"; Status("这个班不在当前账号可见范围。"); return;
         }
         var scopeClasses = cls.Length > 0 ? new HashSet<string> { cls } : allowed;
-        var sheets = _book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && s.Subject == subj
-                                             && scopeClasses.Contains(s.ClassKey) && allowed.Contains(s.ClassKey))
+        var sheets = SheetsOf(_exam.Id, subj, scopeClasses)
+            .Where(s => allowed.Contains(s.ClassKey))
             .OrderBy(s => ClassSort(s.ClassKey)).ToList();
         string scopeLabel = cls.Length > 0 ? cls : (IsSubjectTeacher ? "全部任教班" : "全年级(汇总)");
         bool zeroAs = _book.Settings.CountZeroAsAttended;
         bool canEdit = CanManage;
         var stuMap = _book.Students.ToDictionary(s => s.Id, s => s);
+        // v1.7：总分科目用虚拟成绩单提供跨考次「较上次 / 名次进步」与全级校排兜底
+        var detailBook = GradeTotalView.IsTotalSubject(subj) ? GradeTotalView.WithVirtualSheets(_book, subj) : _book;
         // v1.4：校排优先用导入表「校」列；没有就按本场该科全年级现算（同分并列）
-        var gradeScores = _book.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && s.Subject == subj)
+        var gradeScores = detailBook.Sheets.Where(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && s.Subject == subj)
             .SelectMany(s => s.Rows)
             .Where(r => r.Status == GradeConst.StatusOk && r.Score != null && (r.Score > 0 || (r.Score == 0 && zeroAs)))
             .Select(r => r.Score!.Value).ToList();
         // v1.4：上次成绩 + 上次班排。匹配顺序 StableId → 姓名+考号 → 同班唯一姓名，
         // 八年级考号改流水号时也能对上（原来只按姓名+考号，所以「较上次」全是空的）。
         // v1.6：升级（七→八）后本班在升学前没有同班号成绩单 → 再按同一个学生跨班 / 跨年级找（PrevLookup）。
-        var prevLookup = new PrevLookup(_book, _exam, subj, zeroAs);
+        var prevLookup = new PrevLookup(detailBook, _exam, subj, zeroAs);
 
         var rows = new List<DetailRowVm>();
         var critAll = new List<(GradeStudent Stu, decimal Score, string Band, CriticalStudent C)>();
@@ -1057,7 +1075,9 @@ public partial class GradesWindow : Window
     void BtnOpenCoach_Click(object sender, RoutedEventArgs e)
     {
         if (_book == null || _exam == null) { MessageBox.Show(this, "先导入成绩表或新建考试。", "辅导清单", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var win = new CoachingWindow(_book, _exam, SelectedMainSubject, SelectedClass, IsSubjectTeacher, MySubject, SaveBook) { Owner = this };
+        var coachBook = GradeTotalView.IsTotalSubject(SelectedMainSubject)
+            ? GradeTotalView.WithVirtualSheets(_book, SelectedMainSubject) : _book;
+        var win = new CoachingWindow(coachBook, _exam, SelectedMainSubject, SelectedClass, IsSubjectTeacher, MySubject, SaveBook) { Owner = this };
         win.ShowDialog();
         if (win.Changed) { RefreshAll(); Status("辅导清单已更新（仅本机）"); }
     }
@@ -1091,6 +1111,11 @@ public partial class GradesWindow : Window
         }
         string subj = SelectedMainSubject;
         if (subj.Length == 0) { MessageBox.Show(this, "先在顶部「统计科目」里选一个科目。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (GradeTotalView.IsTotalSubject(subj))
+        {
+            MessageBox.Show(this, $"「{subj}」由单科成绩合成（或随成绩表导入），不能直接改总分分数。\n请切回具体科目修改各科分数，总分会自动重算。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         string cls = SelectedClass;
         if (cls.Length == 0) { MessageBox.Show(this, "先在顶部「班级」里选一个班（编辑分数按班 × 科保存，全年级汇总不逐项改）。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         var sh = _book.Sheets.FirstOrDefault(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && s.ClassKey == cls && s.Subject == subj);
@@ -1308,7 +1333,9 @@ public partial class GradesWindow : Window
         if (_exam == null || SelectedItemSubject.Length == 0)
         {
             DiagHint.Text = _exam == null ? "先新建考试并导入成绩表。"
-                : (SelectedMainSubject.Length > 0
+                : GradeTotalView.IsTotalSubject(SelectedMainSubject)
+                    ? $"「{SelectedMainSubject}」是总分口径，不适用逐题诊断（逐题统计按具体小题计算）。\n请把「统计科目」切回某一学科查看逐题诊断；总览 / 明细 / 成长轨迹 / 辅导 / 导出均支持总分口径。"
+                    : (SelectedMainSubject.Length > 0
                     ? $"「{SelectedMainSubject}」本场没有逐题数据。\n在「＋ 新建考试」导入带小题列的「单科逐题表」（如数学 29 列）后，这里会出现逐题诊断；其他科目同样处理。"
                     : "本场还没有逐题表。\n导入带小题列的「单科逐题表」（如数学 29 列）后，这里会出现逐题诊断；其他科目同样处理。");
             ApplyDiagView();
@@ -1878,9 +1905,10 @@ public partial class GradesWindow : Window
         if (basis != "等级得分" && basis != "平均分") basis = "等级得分";
         bool byMean = basis == "平均分";
         ColCompareRank.Header = byMean ? "本班在年级排位（平均分）" : "本班在年级排位（等级得分）";
-        TxtCompareRankNote.Text = byMean
+        TxtCompareRankNote.Text = (byMean
             ? "按本班均分在各班中降序排（同分并列）"
-            : "按等级得分（A+/B+/B/均分四项加权，与「每科得分明细」同口径；同分并列）";
+            : "按等级得分（A+/B+/B/均分四项加权，与「每科得分明细」同口径；同分并列）")
+            + (GradeTotalView.IsTotalSubject(SelectedMainSubject) ? $" · 全科对比始终按各科展示（当前统计科目：{SelectedMainSubject}）" : "");
         if (_exam == null) { CompareGrid.ItemsSource = _compareRows; return; }
         var cls = SelectedClass;
         var allowed = VisibleClasses(_exam).ToHashSet();
@@ -2490,12 +2518,14 @@ public partial class GradesWindow : Window
         bool? slip = AskScoreSlipFormat("导出成绩单");
         bool wantSlip = slip is true or null;
         bool wantTable = slip is false or null;
+        string totalSubj = GradeTotalView.IsTotalSubject(SelectedMainSubject) ? SelectedMainSubject : "";
+        string suffix = totalSubj.Length > 0 ? "_" + totalSubj : "";
         var dlg = new Microsoft.Win32.SaveFileDialog { Title = "导出成绩单（默认脱敏）", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx",
-            FileName = SafeFileName(_exam.Title) + (wantSlip && !wantTable ? "_成绩单_成绩条.xlsx" : "_成绩单.xlsx"), DefaultExt = ".xlsx", AddExtension = true };
+            FileName = SafeFileName(_exam.Title) + suffix + (wantSlip && !wantTable ? "_成绩单_成绩条.xlsx" : "_成绩单.xlsx"), DefaultExt = ".xlsx", AddExtension = true };
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            var opt = new ExportOptions();
+            var opt = new ExportOptions { TotalSubject = totalSubj.Length > 0 ? totalSubj : null };
             if (SelectedClass.Length > 0) opt.ClassKey = SelectedClass;
             int n = 0;
             if (wantTable)
@@ -2514,8 +2544,9 @@ public partial class GradesWindow : Window
                 dlg.FileName = wantTable ? dlg.FileName : slipPath;
             }
             string modeText = slip == true ? "（个人成绩条格式）" : slip == false ? "（全班总表）" : "（总表 + 成绩条两份）";
-            Status($"已导出成绩单 {n} 行{modeText} → {dlg.FileName}");
-            MessageBox.Show(this, $"已导出 {n} 行成绩单{modeText}。\n口径：默认脱敏（可在「成绩口径…」里关闭）。\n文件：{(wantSlip && wantTable ? "同目录 _成绩单.xlsx 与 _成绩单_成绩条.xlsx 两份" : dlg.FileName)}",
+            string scopeText = totalSubj.Length > 0 ? $" · {totalSubj} 口径" : "";
+            Status($"已导出成绩单 {n} 行{scopeText}{modeText} → {dlg.FileName}");
+            MessageBox.Show(this, $"已导出 {n} 行成绩单{modeText}{scopeText}。\n口径：默认脱敏（可在「成绩口径…」里关闭）。\n文件：{(wantSlip && wantTable ? "同目录 _成绩单.xlsx 与 _成绩单_成绩条.xlsx 两份" : dlg.FileName)}",
                 "导出成绩单", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex) { Status("导出失败：" + ex.Message); MessageBox.Show(this, "导出失败：" + ex.Message, "导出成绩单", MessageBoxButton.OK, MessageBoxImage.Error); }
