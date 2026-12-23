@@ -1096,9 +1096,15 @@ public partial class GradesWindow : Window
     void BtnExchange_Click(object sender, RoutedEventArgs e)
     {
         if (_book == null) return;
-        var win = new GradeExchangeWindow(_book, UserSession.Current?.Username ?? "") { Owner = this };
+        bool wrote = false;
+        var win = new GradeExchangeWindow(_book, UserSession.Current?.Username ?? "", CanManage, id =>
+        {
+            wrote = true;
+            SaveBook();
+            ReloadAll(string.IsNullOrEmpty(id) ? _exam?.Id : id);
+        }) { Owner = this };
         win.ShowDialog();
-        Status("离线交换结束：本机成绩未改动");
+        Status(wrote ? "已从离线交换包写入本机成绩册" : "离线交换结束：本机成绩未改动");
     }
 
     void BtnEditScores_Click(object sender, RoutedEventArgs e)

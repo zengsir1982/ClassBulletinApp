@@ -12,17 +12,22 @@ using System.Text.Json.Serialization;
 namespace ScheduleCore.Grades;
 
 // =====================================================================
-//  阶段 C · 多机离线交换（用户拍板：只读快照 + 口令，不回写、不联网）
+//  阶段 C · 多机离线交换（快照 + 口令，不回写同步通道、不联网；v1.8 起导入可勾选考试写入本机）
 //  包格式 .cbgrade = zip { manifest.json, snapshot.json[.enc] }
 //  · 与公共课表包 SchedulePackage(.cbpack) 完全独立，不污染同步通道。
 //  · 导出默认脱敏（姓名 / 考号按 GradeConst.MaskName/MaskExamNo）。
 //  · 口令可选：给了口令用 AES-256 加密快照，manifest 只存校验哈希（不存明文口令）。
-//  · 导入只读：Inspect 解包 → 校验 SHA + 口令 → 返回只读快照，绝不写 grades.json。
+//  · 导入默认只读：Inspect 解包 → 校验 SHA + 口令 → 返回只读快照，绝不写 grades.json。
+//  · v1.8 可选写入本机：GradeSnapshotImporter.Import 只写「未脱敏」快照里勾选的考次；
+//    同名考试按合并补缺（保留本机已有分数，补缺失），本机没有的考次整场新建。
+//  · 快照数据版本 v2（manifest 仍 V=1，老程序可忽略新增字段继续只读查看）。
 // =====================================================================
 
 /// <summary>快照里的一名学生（已按口径脱敏）。</summary>
 public class SnapStudent
 {
+    /// <summary>快照内键（v2 起显式写入；老包可从数组序号推出 S0001…）。</summary>
+    public string Key { get; set; } = "";
     public string Name { get; set; } = "";
     public string ExamNo { get; set; } = "";
     public string ClassKey { get; set; } = "";
@@ -37,6 +42,10 @@ public class SnapRow
     public string Status { get; set; } = GradeConst.StatusOk;
     public string Band { get; set; } = "";
     public int? Rank { get; set; }
+    /// <summary>v2：校排 / 联排 / 等级分（写入本机时一并保留）。</summary>
+    public int? SchoolRank { get; set; }
+    public int? LeagueRank { get; set; }
+    public decimal? GradePoint { get; set; }
 }
 
 /// <summary>快照里的一份成绩单（班 × 科）。</summary>
@@ -48,6 +57,33 @@ public class SnapSheet
     public string BandSource { get; set; } = "";
     public List<Band> Bands { get; set; } = new();
     public List<SnapRow> Rows { get; set; } = new();
+    /// <summary>v2：等级版本 / 目标来源 / 临界幅度 / 零分计实考（写入本机时保留）。</summary>
+    public string BandVersion { get; set; } = "";
+    public string TargetSource { get; set; } = "";
+    public decimal CriticalMargin { get; set; }
+    public bool ZeroCounts { get; set; } = true;
+}
+
+/// <summary>快照里的一个学生总分（v2：总分 A / B / 原始 + 班排校排联排）。</summary>
+public class SnapTotal
+{
+    public string StudentKey { get; set; } = "";
+    public string ClassKey { get; set; } = "";
+    public decimal? TotalA { get; set; }
+    public decimal? TotalB { get; set; }
+    public decimal? TotalRaw { get; set; }
+    public decimal? GradePointTotal { get; set; }
+    public int? ClassRankA { get; set; }
+    public int? ClassRankB { get; set; }
+    public int? ClassRankRaw { get; set; }
+    public int? SchoolRankA { get; set; }
+    public int? SchoolRankB { get; set; }
+    public int? SchoolRankRaw { get; set; }
+    public int? LeagueRankA { get; set; }
+    public int? LeagueRankB { get; set; }
+    public int? LeagueRankRaw { get; set; }
+    public bool Partial { get; set; }
+    public List<string> Missing { get; set; } = new();
 }
 
 /// <summary>快照里的一场考试。</summary>
@@ -58,12 +94,18 @@ public class SnapExam
     public string Scope { get; set; } = "";
     public string Date { get; set; } = "";
     public List<SnapSheet> Sheets { get; set; } = new();
+    /// <summary>v2：考试属性 / 总分等级线 / 总分数据（新包才有，老包为空按缺省处理）。</summary>
+    public string CompositeMode { get; set; } = "";
+    public bool IsJoint { get; set; }
+    public string Term { get; set; } = "";
+    public List<ExamTotalBands> TotalBands { get; set; } = new();
+    public List<SnapTotal> Totals { get; set; } = new();
 }
 
 /// <summary>只读快照内容（导出 / 导入共用契约）。</summary>
 public class GradeSnapshot
 {
-    public int V { get; set; } = 1;
+    public int V { get; set; } = 2;
     public string BuiltAt { get; set; } = "";
     public string BuiltBy { get; set; } = "";
     /// <summary>导出时是否脱敏（true = 姓名 / 考号已打码）。</summary>
@@ -135,12 +177,15 @@ public class GradePackageInspectResult
 }
 
 /// <summary>
-/// 成绩离线交换包（阶段 C）：只读快照导出 / 检查。
-/// <para>本类<b>从不写本机成绩册</b>——Inspect 只解包进内存，UI 只读展示。</para>
+/// 成绩离线交换包（阶段 C）：只读快照导出 / 检查；写入本机走 <see cref="GradeSnapshotImporter.Import"/>。
+/// <para>本类<b>从不写本机成绩册</b>——Inspect 与 Export 只操作内存与包文件，UI 预览只读。</para>
 /// </summary>
 public static class GradePackage
 {
+    /// <summary>清单版本（保持 1：老程序仍能打开新包，忽略未知字段只读查看）。</summary>
     public const int SchemaVersion = 1;
+    /// <summary>快照数据版本：v2 起带校排 / 联排 / 等级分 / 总分 / 总分等级线。</summary>
+    public const int SnapshotDataVersion = 2;
     public const string FileManifest = "manifest.json";
     public const string FileSnapshot = "snapshot.json";
     public const string FileSnapshotEnc = "snapshot.enc";
@@ -175,6 +220,7 @@ public static class GradePackage
 
             var snap = new GradeSnapshot
             {
+                V = SnapshotDataVersion,
                 BuiltAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
                 BuiltBy = opt.BuiltBy ?? "",
                 Masked = opt.Mask
@@ -202,14 +248,19 @@ public static class GradePackage
                 k = $"S{stuList.Count + 1:0000}";
                 keyOf[studentId] = k;
                 stableToKey[dedup] = k;
-                stuList.Add(new SnapStudent { Name = nm, ExamNo = no, ClassKey = stu?.ClassKey ?? "", StableId = sid });
+                stuList.Add(new SnapStudent { Key = k, Name = nm, ExamNo = no, ClassKey = stu?.ClassKey ?? "", StableId = sid });
                 return k;
             }
 
             int rowCount = 0, sheetCount = 0;
             foreach (var e in exams)
             {
-                var se = new SnapExam { Title = e.Title, Kind = e.Kind, Scope = e.Scope, Date = e.Date };
+                var se = new SnapExam
+                {
+                    Title = e.Title, Kind = e.Kind, Scope = e.Scope, Date = e.Date,
+                    CompositeMode = e.CompositeMode ?? "", IsJoint = e.IsJoint, Term = e.Term ?? "",
+                    TotalBands = (e.TotalBands ?? new()).Select(CloneTotalBands).ToList()
+                };
                 var sheets = book.Sheets.Where(s => s.ExamId == e.Id && s.Kind == GradeConst.KindSubject
                     && (string.IsNullOrWhiteSpace(opt.ClassKey) || s.ClassKey == opt.ClassKey)).ToList();
                 foreach (var sh in sheets)
@@ -217,12 +268,9 @@ public static class GradePackage
                     var ss = new SnapSheet
                     {
                         ClassKey = sh.ClassKey, Subject = sh.Subject, FullScore = sh.FullScore,
-                        BandSource = sh.BandSource,
-                        Bands = sh.Bands.Select(b => new Band
-                        {
-                            Name = b.Name, MinScore = b.MinScore, BandText = b.BandText,
-                            Direction = b.Direction, TargetCount = b.TargetCount
-                        }).ToList()
+                        BandSource = sh.BandSource, BandVersion = sh.BandVersion ?? "",
+                        Bands = CloneBands(sh.Bands), TargetSource = sh.TargetSource ?? "",
+                        CriticalMargin = sh.CriticalMargin, ZeroCounts = sh.ZeroCounts
                     };
                     var stuMap = book.Students.ToDictionary(s => s.Id, s => s);
                     foreach (var r in sh.Rows)
@@ -231,11 +279,28 @@ public static class GradePackage
                         var band = string.IsNullOrWhiteSpace(r.BandFromSource) ? GradeCalculator.RowBand(sh, r) : r.BandFromSource!;
                         ss.Rows.Add(new SnapRow
                         {
-                            StudentKey = k, Score = r.Score, Status = r.Status, Band = band, Rank = r.ClassRank
+                            StudentKey = k, Score = r.Score, Status = r.Status, Band = band, Rank = r.ClassRank,
+                            SchoolRank = r.SchoolRank, LeagueRank = r.LeagueRank, GradePoint = r.GradePoint
                         });
                         rowCount++;
                     }
                     se.Sheets.Add(ss); sheetCount++;
+                }
+                // v2：学生总分（跨科合成 / 表内总分）与总分等级线一并入包，导入写入后总分统计口径一致
+                var totals = book.Totals.Where(t => t.ExamId == e.Id
+                    && (string.IsNullOrWhiteSpace(opt.ClassKey) || t.ClassKey == opt.ClassKey)).ToList();
+                foreach (var t in totals)
+                {
+                    var k = AddStudent(t.StudentId);
+                    se.Totals.Add(new SnapTotal
+                    {
+                        StudentKey = k, ClassKey = t.ClassKey,
+                        TotalA = t.TotalA, TotalB = t.TotalB, TotalRaw = t.TotalRaw, GradePointTotal = t.GradePointTotal,
+                        ClassRankA = t.ClassRankA, ClassRankB = t.ClassRankB, ClassRankRaw = t.ClassRankRaw,
+                        SchoolRankA = t.SchoolRankA, SchoolRankB = t.SchoolRankB, SchoolRankRaw = t.SchoolRankRaw,
+                        LeagueRankA = t.LeagueRankA, LeagueRankB = t.LeagueRankB, LeagueRankRaw = t.LeagueRankRaw,
+                        Partial = t.Partial, Missing = (t.Missing ?? new()).ToList()
+                    });
                 }
                 snap.Exams.Add(se);
             }
@@ -303,7 +368,20 @@ public static class GradePackage
         }
     }
 
-    // ── 检查 / 导入（只读，不写盘）────────────────────────────────
+    static List<Band> CloneBands(IEnumerable<Band>? bands)
+        => (bands ?? Enumerable.Empty<Band>()).Select(b => new Band
+        {
+            Name = b.Name, MinScore = b.MinScore, BandText = b.BandText,
+            Direction = b.Direction, TargetCount = b.TargetCount
+        }).ToList();
+
+    static ExamTotalBands CloneTotalBands(ExamTotalBands tb) => new()
+    {
+        Key = tb.Key, Name = tb.Name, Source = tb.Source,
+        Bands = CloneBands(tb.Bands), UpdatedAt = tb.UpdatedAt
+    };
+
+    // ── 检查 / 只读载入（不写盘）────────────────────────────────
     public static GradePackageInspectResult Inspect(string path, string? password)
     {
         var res = new GradePackageInspectResult { Path = path };

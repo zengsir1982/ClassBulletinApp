@@ -91,6 +91,7 @@ public static class GradeTests
             TestV15AchieveRanking();
             TestV16SubScoreKnowledgeProgress();
             TestV17TotalSubjectAndModules(outDir);
+            TestV18SnapshotImport(outDir);
             TestAutoLoginPolicy();
             TestV09CreateEditNotesGrowth(outDir);
             TestV10RosterExchangeReadTable(outDir);
@@ -2248,6 +2249,204 @@ public static class GradeTests
                 "总分口径成绩条模式：每生之前重复总分表头");
     }
 
+    // ── 6zy. v1.8 离线快照写入本机（未脱敏可选考试 / 同名合并补缺 / 脱敏拒绝）──
+    static void TestV18SnapshotImport(string outDir)
+    {
+        Console.WriteLine("\n-- 6zy. v1.8 离线快照可选考试写入本机 --");
+        var dir = FreshDir("v18snap");
+
+        var src = GradeStore.NewBook();
+        var e1 = new GradeExam
+        {
+            Id = "src-e1", Title = "七年级下期中", NormalizedTitle = "七年级下期中", Kind = "期中",
+            Scope = "市级统考", Date = "2026-04-15", Term = "第二学期", CompositeMode = "表内列"
+        };
+        var e2 = new GradeExam
+        {
+            Id = "src-e2", Title = "八年级上月考", NormalizedTitle = "八年级上月考", Kind = "月考",
+            Scope = "市级统考", Date = "2026-10-15", Term = "第一学期"
+        };
+        src.Exams.Add(e1); src.Exams.Add(e2);
+        List<Band> Bands() => new()
+        {
+            new() { Name = "A+", MinScore = 110m, BandText = "A+", Direction = "ge", TargetCount = 1 },
+            new() { Name = "A", MinScore = 100m, BandText = "A", Direction = "ge", TargetCount = 2 },
+            new() { Name = "B+", MinScore = 85m, BandText = "B+", Direction = "ge", TargetCount = 3 },
+            new() { Name = "B", MinScore = 60m, BandText = "B", Direction = "ge", TargetCount = 4 },
+            new() { Name = "C", MinScore = 0m, BandText = "C", Direction = "le", TargetCount = 2 }
+        };
+        string sm1 = AddStu(src, e1.Id, "七年级22班", "56252201", "甲一");
+        string sm2 = AddStu(src, e1.Id, "七年级22班", "56252202", "乙二");
+        string sm3 = AddStu(src, e1.Id, "七年级22班", "56252203", "丙三");
+        src.Sheets.Add(new ExamSheet
+        {
+            Id = "ss-m", ExamId = e1.Id, ClassKey = "七年级22班", Subject = "数学", FullScore = 120m,
+            BandSource = GradeConst.BandSourceDefault, Bands = Bands(), BandVersion = "G",
+            TargetSource = GradeConst.TargetSourceStart, CriticalMargin = 5m, ZeroCounts = false,
+            Rows = new List<ScoreRow>
+            {
+                new() { StudentId = sm1, Score = 115m, Status = GradeConst.StatusOk, ClassRank = 1, SchoolRank = 2, LeagueRank = 5, BandFromSource = "A+", GradePoint = 6m },
+                new() { StudentId = sm2, Score = 90m, Status = GradeConst.StatusOk, ClassRank = 2, SchoolRank = 8, LeagueRank = 12, BandFromSource = "B+", GradePoint = 4m },
+                new() { StudentId = sm3, Score = 75m, Status = GradeConst.StatusOk, ClassRank = 3, SchoolRank = 15, LeagueRank = 21, BandFromSource = "B", GradePoint = 3m }
+            }
+        });
+        src.Sheets.Add(new ExamSheet
+        {
+            Id = "ss-y", ExamId = e1.Id, ClassKey = "七年级22班", Subject = "语文", FullScore = 120m,
+            BandSource = GradeConst.BandSourceDefault, Bands = Bands(),
+            Rows = new List<ScoreRow>
+            {
+                new() { StudentId = sm1, Score = 100m, Status = GradeConst.StatusOk, ClassRank = 1 },
+                new() { StudentId = sm2, Score = 92m, Status = GradeConst.StatusOk, ClassRank = 2 },
+                new() { StudentId = sm3, Score = 80m, Status = GradeConst.StatusOk, ClassRank = 3 }
+            }
+        });
+        e1.TotalBands.Add(new ExamTotalBands
+        {
+            Key = GradeConst.CompA, Name = "总分A", Source = "导入表", Bands = Bands()
+        });
+        e1.TotalBands.Add(new ExamTotalBands
+        {
+            Key = GradeConst.CompRaw, Name = "总分", Source = "导入表", Bands = Bands()
+        });
+        src.Totals.AddRange(new[]
+        {
+            new ExamTotal { ExamId = e1.Id, ClassKey = "七年级22班", StudentId = sm1, TotalA = 215m, TotalB = 200m, TotalRaw = 215m, GradePointTotal = 9m, ClassRankA = 1, ClassRankRaw = 1, SchoolRankA = 3, SchoolRankRaw = 3, LeagueRankA = 10, LeagueRankRaw = 10 },
+            new ExamTotal { ExamId = e1.Id, ClassKey = "七年级22班", StudentId = sm2, TotalA = 182m, TotalB = 170m, TotalRaw = 182m, GradePointTotal = 7m, ClassRankA = 2, ClassRankRaw = 2 },
+            new ExamTotal { ExamId = e1.Id, ClassKey = "七年级22班", StudentId = sm3, TotalA = 155m, TotalB = 145m, TotalRaw = 155m, GradePointTotal = 6m, ClassRankA = 3, ClassRankRaw = 3 }
+        });
+        string sn1 = AddStu(src, e2.Id, "八年级22班", "8001", "丁四");
+        string sn2 = AddStu(src, e2.Id, "八年级22班", "8002", "戊五");
+        src.Sheets.Add(new ExamSheet
+        {
+            Id = "ss-e2", ExamId = e2.Id, ClassKey = "八年级22班", Subject = "数学", FullScore = 120m,
+            BandSource = GradeConst.BandSourceDefault, Bands = Bands(),
+            Rows = new List<ScoreRow>
+            {
+                new() { StudentId = sn1, Score = 105m, Status = GradeConst.StatusOk, ClassRank = 1, SchoolRank = 3, LeagueRank = 7, GradePoint = 5m },
+                new() { StudentId = sn2, Score = 88m, Status = GradeConst.StatusOk, ClassRank = 2, SchoolRank = 9, LeagueRank = 18, GradePoint = 4m }
+            }
+        });
+        e2.TotalBands.Add(new ExamTotalBands { Key = GradeConst.CompRaw, Name = "总分", Source = "导入表", Bands = Bands() });
+        src.Totals.AddRange(new[]
+        {
+            new ExamTotal { ExamId = e2.Id, ClassKey = "八年级22班", StudentId = sn1, TotalRaw = 105m, ClassRankRaw = 1, SchoolRankRaw = 3, LeagueRankRaw = 7 },
+            new ExamTotal { ExamId = e2.Id, ClassKey = "八年级22班", StudentId = sn2, TotalRaw = 88m, ClassRankRaw = 2, SchoolRankRaw = 9, LeagueRankRaw = 18 }
+        });
+
+        // 未脱敏包
+        var pPlain = Path.Combine(dir, "写入_未脱敏.cbgrade");
+        var ex = GradePackage.Export(pPlain, src, new GradePackageExportOptions
+        {
+            ExamIds = new List<string> { e1.Id, e2.Id }, Mask = false, BuiltBy = "测试"
+        });
+        Assert(ex.Ok && !ex.Masked && ex.ExamCount == 2, $"未脱敏包导出成功：{ex.ExamCount} 场 / {ex.RowCount} 行（{ex.Error}）");
+        var ins = GradePackage.Inspect(pPlain, "");
+        Assert(ins.Ok && ins.Snapshot != null, "未脱敏包校验通过：" + ins.Error);
+        var snap = ins.Snapshot!;
+        Assert(snap.V == GradePackage.SnapshotDataVersion && snap.V == 2 && !snap.Masked
+               && snap.Students.First(x => x.Key == "S0001").Name == "甲一",
+            $"快照 v2 且未脱敏保留真实姓名（V={snap.V}）");
+        Assert(snap.Exams[0].Totals.Count == 3 && snap.Exams[0].TotalBands.Count == 2
+               && snap.Exams[0].Sheets.First(x => x.Subject == "数学").Rows[0].SchoolRank == 2
+               && snap.Exams[0].Sheets.First(x => x.Subject == "数学").Rows[0].LeagueRank == 5,
+            "快照 v2 带总分 / 总分等级线 / 校排联排");
+
+        // A. 脱敏包拒绝写入
+        var pMask = Path.Combine(dir, "写入_脱敏.cbgrade");
+        var exM = GradePackage.Export(pMask, src, new GradePackageExportOptions
+        {
+            ExamIds = new List<string> { e1.Id }, Mask = true
+        });
+        var insM = GradePackage.Inspect(pMask, "");
+        var tMask = GradeStore.NewBook();
+        var rm = GradeSnapshotImporter.Import(tMask, insM.Snapshot!, new[] { 0 });
+        Assert(exM.Ok && insM.Ok && insM.Snapshot!.Masked && !rm.Ok && rm.Error.Contains("脱敏")
+               && tMask.Exams.Count == 0 && tMask.Sheets.Count == 0,
+            "脱敏包只读：导入写入被拒并提示重新导出未脱敏包（本机零改动）");
+
+        // B. 空库只选第 2 场（八年级上月考）写入
+        var t1 = GradeStore.NewBook();
+        var r1 = GradeSnapshotImporter.Import(t1, snap, new[] { 1 });
+        bool r1Ok = r1.Ok && r1.ExamsCreated == 1 && r1.ExamsMerged == 0
+            && t1.Exams.Count == 1 && t1.Exams[0].Title == "八年级上月考" && t1.Exams[0].Date == "2026-10-15"
+            && t1.Sheets.Count == 1 && t1.Sheets[0].Rows.Count == 2
+            && t1.Students.Count == 2 && t1.Totals.Count == 2 && t1.Exams[0].TotalBands.Count == 1
+            && t1.Sheets[0].Rows.First(x => x.StudentId == t1.Students.First(s => s.Name == "丁四").Id).SchoolRank == 3
+            && t1.Sheets[0].Rows.First(x => x.StudentId == t1.Students.First(s => s.Name == "丁四").Id).LeagueRank == 7
+            && t1.Sheets[0].Rows.First(x => x.StudentId == t1.Students.First(s => s.Name == "丁四").Id).GradePoint == 5m
+            && t1.Totals.Any(t => t.StudentId == t1.Students.First(s => s.Name == "丁四").Id && t.TotalRaw == 105m && t.LeagueRankRaw == 7);
+        Assert(r1Ok, "只写选中的 1 场：新建考试 / 成绩单 / 学生 / 总分 / 总分等级线 / 校排联排等级分均保留（" + r1.Summary + " / " + r1.Error + "）");
+        Assert(t1.Roster.Count == 2 && t1.Students.All(s => s.StableId.Length > 0),
+            $"写入后自动重建花名册（{t1.Roster.Count} 人）");
+        var rEmpty = GradeSnapshotImporter.Import(GradeStore.NewBook(), snap, Array.Empty<int>());
+        Assert(!rEmpty.Ok && rEmpty.Error.Contains("选中"), "未勾选任何考试 → 拒绝写入并提示");
+
+        // C. 同名考试合并补缺：本机已有分数保留、空分补齐、缺的科目新建、重复导入幂等
+        var t2 = GradeStore.NewBook();
+        var le1 = new GradeExam
+        {
+            Id = "local-e1", Title = "七年级下期中", NormalizedTitle = "七年级下期中",
+            Kind = "期中", Scope = "市级统考", Date = "2026-04-15"
+        };
+        t2.Exams.Add(le1);
+        string lm1 = AddStu(t2, le1.Id, "七年级22班", "56252201", "甲一");
+        string lm2 = AddStu(t2, le1.Id, "七年级22班", "56252202", "乙二");
+        t2.Sheets.Add(new ExamSheet
+        {
+            Id = "local-sh-m", ExamId = le1.Id, ClassKey = "七年级22班", Subject = "数学", FullScore = 120m,
+            BandSource = GradeConst.BandSourceDefault,
+            Rows = new List<ScoreRow>
+            {
+                new() { StudentId = lm1, Score = 100m, Status = GradeConst.StatusOk },
+                new() { StudentId = lm2, Score = null, Status = GradeConst.StatusEmpty }
+            }
+        });
+        t2.Totals.Add(new ExamTotal { ExamId = le1.Id, ClassKey = "七年级22班", StudentId = lm1, TotalA = 999m, TotalRaw = 999m });
+        var r2 = GradeSnapshotImporter.Import(t2, snap, new[] { 0 });
+        var math2 = t2.Sheets.First(s => s.ExamId == le1.Id && s.Subject == "数学");
+        var chin2 = t2.Sheets.FirstOrDefault(s => s.ExamId == le1.Id && s.Subject == "语文");
+        bool r2Ok = r2.Ok && r2.ExamsMerged == 1 && r2.ExamsCreated == 0 && t2.Exams.Count == 1
+            && r2.SheetsCreated == 1 && r2.SheetsMerged == 1 && t2.Sheets.Count == 2 && chin2 != null
+            && r2.RowsKept == 1 && r2.RowsFilled == 1 && r2.RowsAdded == 4
+            && math2.Rows.First(r => r.StudentId == lm1).Score == 100m
+            && math2.Rows.First(r => r.StudentId == lm2).Score == 90m
+            && math2.Rows.Count == 3 && math2.Bands.Count == 5
+            && r2.Warnings.Any(w => w.Contains("保留本机值"))
+            && t2.Totals.Count == 3 && r2.TotalsImported == 2
+            && t2.Totals.First(t => t.StudentId == lm1).TotalA == 999m;
+        Assert(r2Ok, "同名考试合并补缺：本机 100 分 / 总分 999 保留 / 未录补 90 / 缺的语文新建 / 缺的学生与总分补上（"
+                     + r2.Summary + $" / kept={r2.RowsKept} filled={r2.RowsFilled} added={r2.RowsAdded} / {r2.Error}）");
+        int stuAfter = t2.Students.Count, sheetAfter = t2.Sheets.Count, totAfter = t2.Totals.Count;
+        var r3 = GradeSnapshotImporter.Import(t2, snap, new[] { 0 });
+        Assert(r3.Ok && r3.ExamsCreated == 0 && r3.ExamsMerged == 1 && r3.RowsAdded == 0 && r3.RowsFilled == 0
+               && r3.RowsKept == 6 && t2.Students.Count == stuAfter && t2.Sheets.Count == sheetAfter && t2.Totals.Count == totAfter,
+            $"重复导入幂等：不再加学生 / 成绩单 / 总分，6 条已有行全部保留（kept={r3.RowsKept}）");
+
+        // D. 老包（v1 无总分 / 无校排）仍可写入：总分按本机规则现算
+        var v1 = new GradeSnapshot { V = 1, Masked = false };
+        v1.Students.Add(new SnapStudent { Name = "丙三", ExamNo = "56252203", ClassKey = "七年级22班" });
+        v1.Exams.Add(new SnapExam
+        {
+            Title = "七年级下期中", Date = "2026-04-15",
+            Sheets = new List<SnapSheet>
+            {
+                new()
+                {
+                    ClassKey = "七年级22班", Subject = "数学", FullScore = 120m,
+                    BandSource = GradeConst.BandSourceDefault, Bands = new List<Band>(),
+                    Rows = new List<SnapRow> { new() { StudentKey = "S0001", Score = 88m, Status = GradeConst.StatusOk } }
+                }
+            }
+        });
+        var t4 = GradeStore.NewBook();
+        var r4 = GradeSnapshotImporter.Import(t4, v1, new[] { 0 });
+        Assert(r4.Ok && t4.Exams.Count == 1 && t4.Sheets.Count == 1 && t4.Students.Count == 1
+               && t4.Totals.Count == 1 && t4.Totals[0].TotalRaw == 88m,
+            "老 v1 快照（无总分字段）可写：学生成绩写入、总分按本机规则现算（"
+            + t4.Totals.FirstOrDefault()?.TotalRaw + "）");
+    }
+
     // ── 6zz. v1.7 管理员（含教师兼管理员）开机自动登录策略 ─────────────
     static void TestAutoLoginPolicy()
     {
@@ -2301,7 +2500,7 @@ public static class GradeTests
             if (n.Contains("数学成绩") || n.Contains("考生成绩表") || n.Contains("等级分数线")) continue;
             var tp = GradeImporter.DetectTemplate(f);
             var expect = (n.Contains("教师达标统计表") || n.Contains("起点")) ? "T8"
-                : (n.Contains("入学测试成绩") || n.Contains("期中学生成绩表")) ? "T9"
+                : (n.Contains("入学测试成绩") || n.Contains("期中学生成绩表") || n.Contains("期末成绩")) ? "T9"
                 : "未知";
             Console.WriteLine($"  info {n} → {tp}");
             Assert(tp == expect, $"「{n}」模板识别 = {expect}（实际 {tp}）");
