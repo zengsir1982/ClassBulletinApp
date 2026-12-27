@@ -9775,19 +9775,34 @@ public partial class MainWindow : Window
     // 软件自身更新（与「数据管理 → 课表自动更新」完全无关）
     // ---------------------------------------------------------------------
 
-    /// <summary>下载校验通过后，生成接棒脚本、正常退出本进程，让脚本完成静默安装与重启。</summary>
+    /// <summary>
+    /// 下载校验通过后：先在「准备升级」窗里确认并可选模块（默认跟随当前启停；取消不保存），
+    /// 再写回设置、生成接棒脚本、正常退出本进程，让脚本完成静默安装与重启。
+    /// </summary>
     private async Task TryInstallUpdateAsync(string setupPath, string tag)
     {
-        var confirm = MessageBox.Show(
-            "安装包已下载并校验通过。\n\n"
-            + "将自动安装新版本，期间程序会退出，安装完成后自动重新打开。\n"
-            + "请勿关机；如安全软件弹出提示，请选择允许。\n\n确认现在安装吗？",
-            "准备升级", MessageBoxButton.OKCancel, MessageBoxImage.Question);
-        if (confirm != MessageBoxResult.OK)
+        // 免安装版不能自动替换自身：不弹模块选项，直接交给 BeginInstall 返回原来的提示。
+        if (!UpdateInstaller.IsInstalledEdition(AppDomain.CurrentDomain.BaseDirectory))
+        {
+            UpdateInstaller.BeginInstall(setupPath, tag, out string portableMsg);
+            TxtStatus.Text = portableMsg;
+            return;
+        }
+
+        // r349：用「准备升级」窗替代原来的 MessageBox —— 既是安装确认，也让教师顺手选升级后启用的模块。
+        var st = Store.LoadSettings();
+        var dlg = new UpdateOptionsWindow(tag, st) { Owner = this };
+        dlg.ShowDialog();
+        if (!dlg.Confirmed)
         {
             TxtStatus.Text = "已取消升级，安装包已保留在下载目录。";
             return;
         }
+
+        // 只把勾选写进本机 settings.json 的 EnabledModules（只隐藏入口，不删数据）；不依赖安装器任务。
+        dlg.ApplyTo(st);
+        Store.SaveSettings(st);
+        AppEvents.RaiseQuickActionsChanged();
 
         bool started = UpdateInstaller.BeginInstall(setupPath, tag, out string message);
         TxtStatus.Text = message;

@@ -787,6 +787,8 @@ public partial class App : System.Windows.Application
                     "mainuser" => new MainWindow { InitialTabIndex = 7 },
                     "mainabout" => new MainWindow { InitialTabIndex = 8 },
                     "appupdate" => DiagUpdatePrompt(),
+                    // r349：升级前「准备升级」窗（同时可选模块；样张里成绩中心未勾，便于看出两种状态）
+                    "appupdateoptions" => DiagUpdateOptionsShot(),
                     "login" => new LoginWindow(),
                     "layout0" => new LayoutWindow { InitialTabIndex = 0 },
                     "layout1" => new LayoutWindow { InitialTabIndex = 1 },
@@ -12715,6 +12717,56 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r349：升级前模块选项窗 —— 默认跟随当前启停；取消不保存；确认只写可选模块；核心不可关。
+            Check("r349 升级前模块选项窗：默认跟随 / 取消不保存 / 确认只写可选模块", () =>
+            {
+                var st0 = new ScheduleCore.Models.AppSettings();
+                var w0 = new UpdateOptionsWindow("v1.0.58", st0);
+                if (w0.IsModuleToggleable("core")) throw new Exception("核心模块不该可切换");
+                if (!w0.IsModuleChecked("core")) throw new Exception("核心模块应恒为启用");
+                if (w0.IsModuleToggleable("no-such-module")) throw new Exception("未知模块不该可切换");
+                foreach (var m in ScheduleCore.Models.BuiltInModules.Optional)
+                    if (!w0.IsModuleChecked(m.Id)) throw new Exception("默认空设置应全勾：" + m.Id);
+                w0.Close();
+
+                // 默认跟随当前启停：grades 已关，选项窗里就不该勾
+                var st1 = new ScheduleCore.Models.AppSettings();
+                ScheduleCore.Models.BuiltInModules.SetEnabled(st1, "grades", false);
+                var w1 = new UpdateOptionsWindow("v1.0.58", st1);
+                if (w1.IsModuleChecked("grades")) throw new Exception("默认没跟随当前启停（grades 应未勾）");
+                if (!w1.IsModuleChecked("board") || !w1.IsModuleChecked("seat"))
+                    throw new Exception("默认没跟随当前启停（board/seat 应勾选）");
+                w1.SetModuleChecked("core", false);
+                if (!w1.IsModuleChecked("core")) throw new Exception("核心模块被改成了未勾");
+                w1.SetModuleChecked("grades", true);
+                w1.SetModuleChecked("board", false);
+                w1.Confirm();
+                if (!w1.Confirmed || w1.Chosen == null) throw new Exception("点确认后应已确认");
+                if (w1.Chosen.Count != ScheduleCore.Models.BuiltInModules.Optional.Count())
+                    throw new Exception("选择结果应恰好包含全部可选模块：" + w1.Chosen.Count);
+                if (w1.Chosen.ContainsKey("core")) throw new Exception("选择结果不该写入核心模块");
+                if (!w1.Chosen.TryGetValue("grades", out bool g) || !g) throw new Exception("grades 应勾选");
+                if (!w1.Chosen.TryGetValue("board", out bool b) || b) throw new Exception("board 应取消勾选");
+                if (!w1.Chosen.TryGetValue("seat", out bool s) || !s) throw new Exception("seat 应勾选");
+                w1.ApplyTo(st1);
+                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(st1, "grades")) throw new Exception("确认后 grades 应启用");
+                if (ScheduleCore.Models.BuiltInModules.IsEnabled(st1, "board")) throw new Exception("确认后 board 应关闭");
+                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(st1, "seat")) throw new Exception("确认后 seat 应启用");
+
+                // 取消 / 关窗：不保存任何选择
+                var st2 = new ScheduleCore.Models.AppSettings();
+                ScheduleCore.Models.BuiltInModules.SetEnabled(st2, "grades", true);
+                var w2 = new UpdateOptionsWindow("v1.0.58", st2);
+                w2.SetModuleChecked("grades", false);
+                w2.Cancel();
+                if (w2.Confirmed) throw new Exception("取消后 Confirmed 应为 false");
+                if (w2.Chosen != null) throw new Exception("取消后不该带选择结果");
+                w2.ApplyTo(st2);
+                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(st2, "grades"))
+                    throw new Exception("取消不该保存模块选择");
+                return null;
+            });
+
             // r180：下载收尾契约 —— WritePartAsync 返回时文件流必须已释放，
             // 否则调用方 File.Move(.part -> 目标) 会因文件被独占而失败（进度走完却报下载失败）。
             Check("r180 下载写入流返回前释放，.part 可安全 Move（离线）", () =>
@@ -19016,6 +19068,14 @@ public partial class App : System.Windows.Application
     /// --shot teacheraccountgroup：在「按科目」下拉里选中第一组后截图。
     /// 要核对的是三件事：下拉里能看出各科人数、列表真的只剩这一组、整批都选中了。
     /// </summary>
+    /// <summary>r349：截图用——升级前模块选项窗（成绩中心关闭、其余开启，便于同时看到勾选与未勾选）。</summary>
+    private static Window DiagUpdateOptionsShot()
+    {
+        var st = new ScheduleCore.Models.AppSettings();
+        ScheduleCore.Models.BuiltInModules.SetEnabled(st, "grades", false);
+        return new UpdateOptionsWindow("v1.0.58", st);
+    }
+
     /// <summary>截图用：一张内容适中、不会把窗口撑太高的更新提示窗。</summary>
     private static Window DiagUpdatePrompt()
     {
