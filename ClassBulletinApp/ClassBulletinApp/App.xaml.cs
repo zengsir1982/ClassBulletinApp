@@ -6,7 +6,9 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
+using ScheduleCore.Grades;
 using ScheduleCore.Models;
+using ScheduleCore.Seat;
 using ScheduleCore.Services;
 
 namespace ClassBulletinApp;
@@ -291,6 +293,9 @@ public partial class App : System.Windows.Application
 
         base.OnStartup(e);
 
+        // 备份空间治理：启动清理超过 24h 的 .tmp 残留（只扫数据目录与备份目录，不碰正在写的文件）
+        try { BackupPruner.CleanStaleTmp(new[] { Store.AppDir, Store.BackupRoot }); } catch { }
+
         // r73d 全局玻璃：先装「分层窗」方案（Initialized 改窗口样式、Loaded 包内容），
         // 再装 DWM backdrop 作为补充（它只对没被改造的窗口起作用）。
         try { GlassChrome.Install(); } catch { }
@@ -566,6 +571,8 @@ public partial class App : System.Windows.Application
             string shotLog = Path.Combine(Path.GetTempPath(), "ClassBulletinApp.editorshot.log");
             try
             {
+                // r335：截图诊断里不弹课堂浮层把手（免得 400ms 轮询的置顶窄条混进画面 / 抢焦点）
+                ClassroomOverlayHandle.DiagnosticOff = true;
                 // 诊断模式若指向数据副本（CB_DATA_DIR 非空），允许写盘，便于验收
                 // "迁移 / 设置改动确实落盘"。未设 CB_DATA_DIR 时保持不写盘，绝不污染真实设置。
                 if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR")))
@@ -604,6 +611,51 @@ public partial class App : System.Windows.Application
                     "missingwin" => new MissingWindow(),
                     "main" => new MainWindow(),
                     "maintoday" => new MainWindow { InitialTabIndex = 9 },
+                    // 方案 A（v0.4）：座位表 / 成绩中心作为侧栏一级页面（Tab 15 / 16）
+                    "mainseat" => new MainWindow { InitialTabIndex = 15 },
+                    "chartimport" => DiagChartImportShot(),
+                    "chartimportflip" => DiagChartImportFlipShot(),
+                    // r330：多人随机抽中后的统一评价卡 + 勾选行；记录人弹窗（方案 A 常显输入）
+                    "reviewbatch" => new MainWindow { InitialTabIndex = 15 },
+                    // r331：侧栏展开态整窗样张（顶栏图标展开成 152px 完整导航）
+                    "navopen" => new MainWindow { InitialTabIndex = 15, Width = 1366, Height = 768 },
+                    // r332：分组方案编辑窗（方案条：下拉 / 重命名 / 删除方案 / 从位置小组转存）
+                    "membergroups" => DiagMemberGroupsShot(),
+                    // r334：自定义组名实景（第 1 组 = 火箭组、第 2 组 = 猎鹰队），验序号徽标 + 名称胶囊排版
+                    "membergroupsnamed" => DiagMemberGroupsShot(named: true),
+                    "recorder" => DiagRecorderShot(),
+                    // r335 课堂浮层四种状态 + 右下把手（CB_SHOT_SIZE=1366x768 出样张）
+                    "overlayseat" => DiagOverlayShot("seat"),
+                    "overlayatt" => DiagOverlayShot("attendance"),
+                    "overlayreview" => DiagOverlayShot("review"),
+                    "overlaygrades" => DiagOverlayShot("grades"),
+                    "overlayhandle" => DiagOverlayHandleShot(),
+                    "overlaypersonal" => DiagOverlayShot("review"),
+                    "personalboard" => new MainWindow { InitialTabIndex = 15 },
+                    // r344：展示模式悬浮窗样张（小组得分 / 个人榜；内存里造几条今日点评，分数有正有负）
+                    "displayfloat" => DiagDisplayFloatShot("scores"),
+                    "displayfloatstu" => DiagDisplayFloatShot("students"),
+                    // r345：拖边放大 / 缩窄后的样张（字号与底坞按钮等比缩放）
+                    "displayfloatbig" => DiagDisplayFloatShot("students", 360, 560),
+                    "displayfloatsmall" => DiagDisplayFloatShot("scores", 210, 320),
+                    "handlesettings" => new MainWindow { InitialTabIndex = 2 },
+                    // r341：备份空间治理实景（容量总览 / 分类卡 + 设置页备份策略区）
+                    "backupwin" => DiagBackupWindowShot(),
+                    "backupsettings" => DiagBackupSettingsShot(),
+                    "maingrades" => new MainWindow { InitialTabIndex = 16 },
+                    // 多尺寸验收：最小窗口 1024×640 / 1180×700 / 1366×768（页面级自适应与点评抽屉）
+                    "mainseat1024" => new MainWindow { InitialTabIndex = 15, Width = 1024, Height = 640 },
+                    "mainseat1180" => new MainWindow { InitialTabIndex = 15, Width = 1180, Height = 700 },
+                    "mainseat1366" => new MainWindow { InitialTabIndex = 15, Width = 1366, Height = 768 },
+                    // r338：四角加权角标 + 底部操作坞（座位查看 / 考勤 / 编辑批量 / 点评抽人 / 个人榜页签 / 专注 / 1024 紧凑）
+                    "r338seat" => new MainWindow { InitialTabIndex = 15 },
+                    "r338att" => new MainWindow { InitialTabIndex = 15 },
+                    "r338edit" => new MainWindow { InitialTabIndex = 15 },
+                    "r338review" => new MainWindow { InitialTabIndex = 15 },
+                    "r338student" => new MainWindow { InitialTabIndex = 15 },
+                    "r338focus" => new MainWindow { InitialTabIndex = 15 },
+                    "r338compact" => new MainWindow { InitialTabIndex = 15, Width = 1024, Height = 640 },
+                    "maingrades1024" => new MainWindow { InitialTabIndex = 16, Width = 1024, Height = 640 },
                     // r157：教师视图实景（今日页 / 提醒设置页）—— 截图前先把设置切到「我的课表」
                     "maintodayteacher" => DiagTeacherView(9),
                     "mainremindteacher" => DiagTeacherView(3),
@@ -807,7 +859,6 @@ public partial class App : System.Windows.Application
                     // r144：悬浮课表双击弹出的换班窗（核对班级按 1,2,…,10 的自然序）
                     "scheduletarget" => new ScheduleTargetWindow(),
                     "dutyedit" => new DutyEditWindow(),
-                    "backupwin" => new BackupWindow(),
                     "updatesettings" => new UpdateSettingsWindow(),
                     "settingspush" => new SettingsPushWindow(),
                     "settingspushcleanup" => new SettingsPushWindow(),
@@ -845,7 +896,8 @@ public partial class App : System.Windows.Application
                 // r231：真实桌面截图（_diag/realshot.ps1）要窗口小于屏幕，右下角的圆角与自绘投影
                 // 才落在屏幕里。格式 "1040x700"。RenderTargetBitmap 那条路径不认这个 —— 它自己算尺寸。
                 string shotSize = Environment.GetEnvironmentVariable("CB_SHOT_SIZE") ?? "";
-                if (shotSize.Length > 2)
+                // r335：右下把手是固定的 32×124 窄条，不能被 CB_SHOT_SIZE 拉成整窗（要放大用 scale= 参数）
+                if (shotSize.Length > 2 && w0 is not ClassroomOverlayHandleWindow)
                 {
                     var parts = shotSize.Split('x', 'X');
                     if (parts.Length == 2
@@ -868,6 +920,136 @@ public partial class App : System.Windows.Application
                 }
                 w0.UpdateLayout();
 
+                // r335：课堂浮层点评样张 —— 造 3 名「随机抽中」的点评批次，页面才有右侧点评卡可看
+                if (w0 is ClassroomOverlayWindow cowOverlay
+                    && string.Equals(e.Args[1], "overlayreview", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { cowOverlay.DiagPrepareReviewShot(); w0.UpdateLayout(); }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "OVERLAYREVIEWFAIL " + ex.Message); } catch { } }
+                }
+                // r337：个人榜样张（浮层 / 主窗）与「显示设置 · 课堂浮层」三态把手控件
+                if (w0 is ClassroomOverlayWindow cowPersonal
+                    && string.Equals(e.Args[1], "overlaypersonal", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { cowPersonal.DiagSelectStudentBoard(); w0.UpdateLayout(); }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "OVERLAYPERSONALFAIL " + ex.Message); } catch { } }
+                }
+                if (w0 is MainWindow shotBoardWin
+                    && string.Equals(e.Args[1], "personalboard", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { shotBoardWin.DiagOpenSeatReviewTab("students"); w0.UpdateLayout(); }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "PERSONALBOARD_FAIL " + ex.Message); } catch { } }
+                }
+                if (w0 is MainWindow shotHandleSetWin
+                    && string.Equals(e.Args[1], "handlesettings", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { shotHandleSetWin.DiagScrollToOverlaySettings(); w0.UpdateLayout(); }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "HANDLESETTINGS_FAIL " + ex.Message); } catch { } }
+                }
+                // r331：侧栏展开态（点一下顶栏图标，验 152px 完整导航 + 文字 + 纸页右移）
+                if (w0 is MainWindow shotNavWin
+                    && string.Equals(e.Args[1], "navopen", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        shotNavWin.DiagNavToggleClick();
+                        w0.UpdateLayout();
+                    }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "NAVOPENFAIL " + ex.Message); } catch { } }
+                }
+                // r338：底部操作坞 / 四角角标 / 专注悬浮坞 / 1024 紧凑样张
+                if (w0 is MainWindow shotR338Win
+                    && e.Args[1].ToLowerInvariant() is string r338scene
+                    && r338scene.StartsWith("r338", StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        var f338 = new DispatcherFrame();
+                        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,
+                            new Action(() => f338.Continue = false));
+                        Dispatcher.PushFrame(f338);
+                        shotR338Win.DiagEnterSeat();
+                        var f338b = new DispatcherFrame();
+                        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,
+                            new Action(() => f338b.Continue = false));
+                        Dispatcher.PushFrame(f338b);
+                        if (shotR338Win.SeatPageHost.Content is SeatPage sp338)
+                        {
+                            List<string> BatchIds() => sp338.DiagFirstOccupiedSeats.Take(3)
+                                .Select(sp338.DiagStudentIdOf).Where(x => x.Length > 0).ToList();
+                            void PlayBatch()
+                            {
+                                var ids = BatchIds();
+                                if (ids.Count >= 3)
+                                {
+                                    sp338.DiagStartDrawAnimation(ids[0], ids[1], ids[2]);
+                                    sp338.DiagFinishDrawAnimation();
+                                }
+                            }
+                            switch (r338scene)
+                            {
+                                case "r338att":
+                                case "r338compact":
+                                    sp338.DiagSetMode("attendance");
+                                    break;
+                                case "r338edit":
+                                    sp338.DiagSetMode("seat");
+                                    sp338.DiagSetEditMode(true);
+                                    var oc = sp338.DiagFirstOccupiedSeats;
+                                    if (oc.Count > 0) sp338.DiagPickCell(oc[0]);
+                                    break;
+                                case "r338review":
+                                    sp338.DiagEnterReview("cards");
+                                    w0.UpdateLayout();
+                                    PlayBatch();
+                                    sp338.DiagSetReviewTab("cards");
+                                    break;
+                                case "r338student":
+                                    sp338.DiagEnterReview("cards");
+                                    w0.UpdateLayout();
+                                    PlayBatch();
+                                    sp338.DiagSetReviewTab("students");
+                                    break;
+                                case "r338focus":
+                                    shotR338Win.DiagSetFocusMode(true);
+                                    w0.UpdateLayout();
+                                    sp338.DiagEnterReview("cards");
+                                    w0.UpdateLayout();
+                                    PlayBatch();
+                                    break;
+                            }
+                        }
+                        w0.UpdateLayout();
+                    }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "R338FAIL " + ex.Message); } catch { } }
+                }
+                // r330：多人随机抽中 → 点评页统一评价卡实景（默认全选、取消第 3 人勾选便于看两种态）
+                if (w0 is MainWindow shotReviewWin
+                    && string.Equals(e.Args[1], "reviewbatch", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var pframe = new DispatcherFrame();
+                        Dispatcher.CurrentDispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                            new Action(() => pframe.Continue = false));
+                        Dispatcher.PushFrame(pframe);
+                        shotReviewWin.DiagEnterSeat();
+                        if (shotReviewWin.SeatPageHost.Content is SeatPage spage)
+                        {
+                            var rsids = spage.DiagFirstOccupiedSeats.Take(3).Select(spage.DiagStudentIdOf)
+                                .Where(x => x.Length > 0).ToList();
+                            if (rsids.Count >= 3)
+                            {
+                                spage.DiagStartDrawAnimation(rsids[0], rsids[1], rsids[2]);
+                                spage.DiagFinishDrawAnimation();
+                                spage.DiagSetMode("review");
+                                spage.DiagSetBatchCheckedAt(2, false);
+                            }
+                        }
+                        w0.UpdateLayout();
+                    }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "REVIEWFAIL " + ex.Message); } catch { } }
+                }
                 // 可选等待：CB_SHOT_WAIT_MS=8000 让窗口先跑一会儿再截图。
                 // 有些状态是异步才出现的（比如启动后探测共享目录、网络超时后的红字提示），
                 // 不等就截只能拍到初始画面，会误判成"功能没生效"。
@@ -1482,16 +1664,18 @@ public partial class App : System.Windows.Application
                 try
                 {
                     // r116：板书 / 通知 / 黑板三个显示类入口对所有角色默认显示（含游客），排在各自默认末尾
+                    // r335 课堂浮层：学生默认只加「座位」；老师 / 科任 / 管理员「座位 + 成绩」；
+                    // 位置都在「信息」之后、「板书 / 通知 / 黑板」之前。
                     var roles = new[]
                     {
-                        (UserRole.Student, "board,countdown,duty,hand,hw,info,missing,note,notice",
-                         new[] { "hw", "missing", "note", "countdown", "duty", "info", "hand", "notice", "board" }),
-                        (UserRole.Teacher, "board,countdown,hand,info,note,notice,publish,settings,week",
-                         new[] { "publish", "note", "week", "countdown", "settings", "info", "hand", "notice", "board" }),
-                        (UserRole.SubjectTeacher, "board,countdown,hand,info,note,notice,publish,settings,week",
-                         new[] { "publish", "note", "week", "countdown", "settings", "info", "hand", "notice", "board" }),
-                        (UserRole.Admin, "board,countdown,hand,info,note,notice,publish,settings,week",
-                         new[] { "publish", "note", "week", "countdown", "settings", "info", "hand", "notice", "board" })
+                        (UserRole.Student, "board,countdown,duty,hand,hw,info,missing,note,notice,seatpage",
+                         new[] { "hw", "missing", "note", "countdown", "duty", "info", "seatpage", "hand", "notice", "board" }),
+                        (UserRole.Teacher, "board,countdown,gradespage,hand,info,note,notice,publish,seatpage,settings,week",
+                         new[] { "publish", "note", "week", "countdown", "settings", "info", "seatpage", "gradespage", "hand", "notice", "board" }),
+                        (UserRole.SubjectTeacher, "board,countdown,gradespage,hand,info,note,notice,publish,seatpage,settings,week",
+                         new[] { "publish", "note", "week", "countdown", "settings", "info", "seatpage", "gradespage", "hand", "notice", "board" }),
+                        (UserRole.Admin, "board,countdown,gradespage,hand,info,note,notice,publish,seatpage,settings,week",
+                         new[] { "publish", "note", "week", "countdown", "settings", "info", "seatpage", "gradespage", "hand", "notice", "board" })
                     };
 
                     foreach (var (role, expectSorted, expectOrder) in roles)
@@ -1530,10 +1714,10 @@ public partial class App : System.Windows.Application
                     Check("按角色保存的显隐已落盘",
                           !Store.LoadSettings().QaVisibleByRole[UserRole.Teacher][QuickActionCatalog.Note]);
 
-                    // 游客：不用编辑权限的入口全在 —— 原来的 周课 / 设置 / 信息 + 板书 / 通知 / 黑板
+                    // 游客：不用编辑权限的入口全在 —— 原来的 周课 / 设置 / 信息 + 板书 / 通知 / 黑板 + r335 座位（成绩对游客隐藏）
                     UserSession.SignOut();
-                    Check("游客显示 周课 / 设置 / 信息 / 板书 / 通知 / 黑板",
-                          Keys(QuickActionCatalog.VisibleNow()) == "board,hand,info,notice,settings,week",
+                    Check("游客显示 周课 / 设置 / 信息 / 板书 / 通知 / 黑板 / 座位（无成绩）",
+                          Keys(QuickActionCatalog.VisibleNow()) == "board,hand,info,notice,seatpage,settings,week",
                           Keys(QuickActionCatalog.VisibleNow()));
 
                     // ===== r150：从课表生成教师账号（纯逻辑，不落盘本机数据）=====
@@ -2570,6 +2754,8 @@ public partial class App : System.Windows.Application
         // 结果写入临时目录 ClassBulletinApp.uicheck.log，便于自动化回归检查。
         if (e.Args.Length >= 1 && string.Equals(e.Args[0], "--ui-check", StringComparison.OrdinalIgnoreCase))
         {
+            // r335：无人值守跑整窗检查：课堂浮层把手不轮询、浮层窗口摆到屏幕外、不弹待确认座位包对话框
+            ClassroomOverlayHandle.DiagnosticOff = true;
             var sb = new System.Text.StringBuilder();
             string tracePath = Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.trace.log");
             try { File.WriteAllText(tracePath, ""); } catch { }
@@ -2684,12 +2870,12 @@ public partial class App : System.Windows.Application
             {
                 var w = new MainWindow();
                 var wa = SystemParameters.WorkArea;
-                double wantW = Math.Min(1180, Math.Max(880, wa.Width - 24));
-                double wantH = Math.Min(700, Math.Max(520, wa.Height - 24));
+                double wantW = Math.Min(1024, Math.Max(880, wa.Width - 24));
+                double wantH = Math.Min(640, Math.Max(520, wa.Height - 24));
                 if (Math.Abs(w.MinWidth - wantW) > 0.6 || Math.Abs(w.MinHeight - wantH) > 0.6)
                     throw new Exception($"控制面板下限不是按工作区算的：{w.MinWidth}×{w.MinHeight}，应为 {wantW}×{wantH}");
-                if (w.MinWidth > 1180.5 || w.MinHeight > 700.5)
-                    throw new Exception("下限不该超过设计值：" + w.MinWidth + "×" + w.MinHeight);
+                if (w.MinWidth > 1024.5 || w.MinHeight > 640.5)
+                    throw new Exception("下限不该超过设计值（1024×640）：" + w.MinWidth + "×" + w.MinHeight);
                 if (w.Width > wa.Width + 0.5 || w.Height > wa.Height + 0.5)
                     throw new Exception($"控制面板装不进工作区：{w.Width}×{w.Height} vs {wa.Width}×{wa.Height}");
 
@@ -2717,7 +2903,7 @@ public partial class App : System.Windows.Application
                     throw new Exception("信息管理页同步设置区控件缺失（语音 / 台账保留天数 / 自动增加）");
                 return w;
             });
-            Check("MainWindow 新导航（侧栏 6 组）", () =>
+            Check("MainWindow 新导航（侧栏 8 组 + 座位表 / 成绩中心一级页面）", () =>
             {
                 var w = new MainWindow();
                 if (w.FindName("NavBtnToday") == null || w.FindName("NavBtnWeek") == null
@@ -2728,11 +2914,17 @@ public partial class App : System.Windows.Application
                 // r254：外观组成了一级导航（侧栏 5 组 → 6 组），五页追加在末尾 10~14
                 if (w.FindName("NavBtnAppearance") == null || w.FindName("SubNavAppearance") == null)
                     throw new Exception("外观导航控件缺失");
-                // 铁律：原有 0~8 索引一个都不许动，「今日」只能追加在末尾
+                // 方案 A（v0.4）：座位表 / 成绩中心从弹窗改为侧栏一级页面（组 2 / 3，Tab 15 / 16，首次选中才创建页面）
+                if (w.FindName("NavBtnSeat") == null || w.FindName("NavBtnGrades") == null
+                    || w.FindName("TabSeat") == null || w.FindName("TabGrades") == null
+                    || w.FindName("SeatPageHost") == null || w.FindName("GradesPageHost") == null)
+                    throw new Exception("座位表 / 成绩中心一级页面控件缺失");
+                // 铁律：原有 0~8 索引一个都不许动，「今日」只能追加在末尾；新页面只追加在 15 / 16
                 string[] expect = { "周课程表", "数据管理", "展示与交互", "提醒设置", "通知公告",
                                     "便签管理", "信息管理", "用户中心", "关于", "工作台",
-                                    "界面主题", "课表悬浮窗", "通知悬浮窗", "桌面背景", "贴桌面" };
-                if (w.MainTabs.Items.Count != 15)
+                                    "界面主题", "课表悬浮窗", "通知悬浮窗", "桌面背景", "贴桌面",
+                                    "座位表", "成绩中心" };
+                if (w.MainTabs.Items.Count != 17)
                     throw new Exception("TabControl 项数被改动：" + w.MainTabs.Items.Count + " 项");
                 for (int i = 0; i < expect.Length; i++)
                     if (w.MainTabs.Items[i] is not System.Windows.Controls.TabItem ti
@@ -2753,8 +2945,8 @@ public partial class App : System.Windows.Application
             Check("r255 侧栏组序（外观在上、设置最下）", () =>
             {
                 var w = new MainWindow();
-                // 0 课程表 / 1~3 内容与设置旧页 / 4,5 内容 / 6 消息 / 7,8 设置 / 9 工作台 / 10~14 外观
-                int[] expect = { 1, 5, 5, 5, 2, 2, 3, 5, 5, 0, 4, 4, 4, 4, 4 };
+                // 0 课程表 / 1~3 设置旧页 / 4,5 内容 / 6 消息 / 7,8 设置 / 9 工作台 / 10~14 外观 / 15 座位表 / 16 成绩中心
+                int[] expect = { 1, 7, 7, 7, 4, 4, 5, 7, 7, 0, 6, 6, 6, 6, 6, 2, 3 };
                 for (int i = 0; i < expect.Length; i++)
                     if (ClassBulletinApp.MainWindow.DiagNavGroupOf(i) != expect[i])
                         throw new Exception("页 " + i + " 的组号不对："
@@ -2773,7 +2965,7 @@ public partial class App : System.Windows.Application
                 (int tab, string title)[] cases =
                 {
                     (9, "工作台"), (0, "课程表"), (4, "内容"), (6, "消息"),
-                    (10, "外观"), (2, "设置")
+                    (10, "外观"), (2, "设置"), (15, "座位表"), (16, "成绩中心")
                 };
                 foreach (var (tab, title) in cases)
                 {
@@ -2784,17 +2976,1752 @@ public partial class App : System.Windows.Application
                 }
                 return null;
             });
-            Check("r255 侧栏收窄时「外观」只剩图标", () =>
+            Check("r3xx（C）侧栏默认 56px 图标窄栏 + 展开显示完整导航（常驻不悬浮）", () =>
+            {
+                // Popup 需真实 PresentationSource 才能展开（同 HelpBubble 断言：
+                // 未 Show 的窗口 IsOpen 会被 WPF 立刻弹回 false），这里小窗离屏 Show 再推空队列。
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1000, Height = 680
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    var navRail = w.FindName("NavRail") as System.Windows.FrameworkElement;
+                    if (navRail == null) throw new Exception("NavRail 缺失");
+                    if (Math.Abs(navRail.MinWidth - 56) > 0.1)
+                        throw new Exception("侧栏默认最小宽度应为 56：" + navRail.MinWidth);
+                    if (Math.Abs(navRail.Width - 56) > 0.1)
+                        throw new Exception("侧栏默认应收成 56px 图标窄栏：" + navRail.Width);
+                    // 默认只显示图标：文字标签全部折叠（展开后才显示）
+                    foreach (var name in new[] { "NavBtnToday", "NavBtnWeek", "NavBtnSeat", "NavBtnGrades", "NavBtnContent", "NavBtnMessage", "NavBtnAppearance", "NavBtnSetting" })
+                        if (w.DiagNavLabelVisible(name))
+                            throw new Exception("默认窄栏下 " + name + " 不该显示文字标签");
+                    if (w.DiagNavOverlayItemCount != 8)
+                        throw new Exception("侧栏导航项数量不对：" + w.DiagNavOverlayItemCount);
+                    if (w.DiagNavOverlayOpen)
+                        throw new Exception("侧栏默认应是收起态（只剩图标）");
+                    w.DiagShowNavOverlay();
+                    Pump();
+                    if (!w.DiagNavOverlayOpen)
+                        throw new Exception("侧栏没展开");
+                    if (Math.Abs(navRail.Width - 152) > 0.1)
+                        throw new Exception("展开侧栏宽度应为 152：" + navRail.Width);
+                    if (w.DiagNavOverlayLabelsAllVisible == false)
+                        throw new Exception("展开侧栏后导航项缺文字标签");
+                    if (!w.DiagNavOverlayActiveGroupOk)
+                        throw new Exception("展开侧栏后当前组没高亮");
+                }
+                finally
+                {
+                    try { w.Close(); } catch { }
+                }
+                return null;
+            });
+            Check("r3xx（B）顶栏 42px + 「⋯」更多菜单收纳低频项", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1000, Height = 680
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    var titleBar = w.FindName("TitleBar") as System.Windows.Controls.Border;
+                    if (titleBar == null || Math.Abs(titleBar.MinHeight - 42) > 0.1)
+                        throw new Exception("顶栏默认高度应为 42：" + (titleBar?.MinHeight ?? -1));
+                    var cbTeacher = w.FindName("CbTeacher") as System.Windows.FrameworkElement;
+                    var cbClass = w.FindName("CbClass") as System.Windows.FrameworkElement;
+                    if (cbTeacher == null || cbClass == null) throw new Exception("顶栏教师 / 班级下拉缺失");
+                    if (cbTeacher.Height > 30 || cbClass.Height > 30)
+                        throw new Exception("顶栏上下文控件高度没收到 28：" + cbTeacher.Height + "/" + cbClass.Height);
+                    if (!w.DiagMoreMenuContains("BtnMySchedule") || !w.DiagMoreMenuContains("DpSemester")
+                        || !w.DiagMoreMenuContains("ChkAutoStartTitle") || !w.DiagMoreMenuContains("TxtCurrentMode"))
+                        throw new Exception("低频项没收进「⋯」更多菜单");
+                    if (w.DiagMoreMenuOpen) throw new Exception("更多菜单默认应关闭");
+                    w.BtnMore.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Pump();
+                    if (!w.DiagMoreMenuOpen) throw new Exception("点「⋯」没打开更多菜单");
+                }
+                finally
+                {
+                    if (w.FindName("MoreMenuPopup") is System.Windows.Controls.Primitives.Popup mp && mp.IsOpen)
+                        mp.IsOpen = false;
+                    try { w.Close(); } catch { }
+                }
+                return null;
+            });
+            Check("r3xx（D）座位页专注 / 展示模式：收顶栏侧栏底栏，Esc / 退出还原", () =>
             {
                 var w = new MainWindow();
-                // 侧栏图标化的名单里漏掉一个按钮，那个按钮的文字就会在只剩图标时格外显眼
-                foreach (var name in new[] { "NavBtnToday", "NavBtnWeek", "NavBtnContent", "NavBtnMessage", "NavBtnAppearance", "NavBtnSetting" })
-                {
-                    if (!w.DiagNavLabelVisible(name)) throw new Exception("展开态下 " + name + " 没有文字标签");
-                    if (ClassBulletinApp.MainWindow.DiagNavLabelVisibleAfterCompact(w, name))
-                        throw new Exception("收窄后 " + name + " 的文字还在（名单里漏了这一项）");
-                }
+                w.DiagEnterSeat();
+                if (w.MainTabs.SelectedIndex != 15) throw new Exception("没进入座位表页");
+                w.DiagSetFocusMode(true);
+                if (!w.DiagFocusMode) throw new Exception("专注模式没打开");
+                if (!w.DiagFocusChromeHidden) throw new Exception("专注模式没收起顶栏 / 侧栏 / 底栏");
+                var page = w.SeatPageHost.Content as SeatPage;
+                if (page == null) throw new Exception("座位页未创建");
+                if (!page.DiagFocusChrome) throw new Exception("座位页没切到专注浮条");
+                w.DiagSetFocusMode(false);
+                if (w.DiagFocusMode || !w.DiagFocusChromeRestored)
+                    throw new Exception("退出专注后外壳没还原");
+                if (page.DiagFocusChrome) throw new Exception("退出专注后页头没还原");
                 return w;
+            });
+            Check("r3xx 修复：网格与加座设置 / 分组方案弹窗不再重复挂同一控件崩溃", () =>
+            {
+                var seating = global::ScheduleCore.Seat.SeatService.EnsureLayoutV4(global::ScheduleCore.Seat.SeatStore.LoadSeating());
+                var roster = global::ScheduleCore.Seat.SeatStore.LoadRoster();
+                var groups = global::ScheduleCore.Seat.SeatService.EnsureDefaultScheme(global::ScheduleCore.Seat.SeatStore.LoadMemberGroups());
+                var dlg1 = new SeatLayoutDialog(seating);
+                dlg1.Close();
+                var dlg2 = new SeatMemberGroupDialog(groups, seating, roster);
+                dlg2.Close();
+                return null;
+            });
+            Check("r332 分组方案：重命名 / 删除方案（至少留一个；取消还原、完成并应用写回）", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var groups = new global::ScheduleCore.Seat.MemberGroupsFile
+                {
+                    ActiveSchemeId = "coop",
+                    Schemes = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroupScheme>
+                    {
+                        new()
+                        {
+                            Id = "coop", Name = "合作小组", CreatedFrom = "默认分组方案",
+                            Groups = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroup>
+                            {
+                                new() { Id = "g1", Name = "1组", ColorKey = "pri",
+                                        StudentIds = new System.Collections.Generic.List<string> { "stu1", "stu2" } }
+                            }
+                        },
+                        new()
+                        {
+                            Id = "alt", Name = "备选方案", CreatedFrom = "手动新建",
+                            Groups = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroup>
+                            {
+                                new() { Id = "g2", Name = "1组", ColorKey = "teal",
+                                        StudentIds = new System.Collections.Generic.List<string> { "stu3" } }
+                            }
+                        }
+                    }
+                };
+                SeatMemberGroupDialog Open()
+                {
+                    var d = new SeatMemberGroupDialog(groups,
+                        new global::ScheduleCore.Seat.SeatingLayout(), new global::ScheduleCore.Seat.SeatRoster())
+                    {
+                        ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                        Left = -3000, Top = -3000
+                    };
+                    d.Show();
+                    Pump();
+                    return d;
+                }
+                var dlg = Open();
+                try
+                {
+                    if (dlg.DiagSchemeCount != 2 || dlg.DiagActiveSchemeName != "合作小组")
+                        throw new Exception("弹窗初始方案不对：" + dlg.DiagSchemeCount + "/" + dlg.DiagActiveSchemeName);
+                    if (!dlg.DiagRenameButtonEnabled || !dlg.DiagDeleteButtonEnabled)
+                        throw new Exception("重命名 / 删除按钮初始应可用");
+                    // 重命名：去空白；空名 / 同名拒绝
+                    if (!dlg.DiagRenameScheme("  合作小组A  ")) throw new Exception("重命名方案失败");
+                    if (dlg.DiagActiveSchemeName != "合作小组A")
+                        throw new Exception("重命名后当前方案名没变：" + dlg.DiagActiveSchemeName);
+                    if (dlg.DiagRenameScheme("备选方案")) throw new Exception("重命名为已有同名方案应被拒绝");
+                    if (dlg.DiagRenameScheme("   ")) throw new Exception("空方案名应被拒绝");
+                    if (dlg.DiagActiveSchemeName != "合作小组A") throw new Exception("被拒绝的改名污染了当前方案名");
+                    // 删除当前方案：数量 -1 且自动切到相邻方案；只剩一个时禁用并拒绝
+                    if (!dlg.DiagDeleteActiveScheme()) throw new Exception("删除当前方案失败");
+                    if (dlg.DiagSchemeCount != 1 || dlg.DiagActiveSchemeName != "备选方案")
+                        throw new Exception("删除后没切到剩余方案：" + dlg.DiagSchemeCount + "/" + dlg.DiagActiveSchemeName);
+                    if (dlg.DiagDeleteButtonEnabled) throw new Exception("只剩一个方案时删除按钮应禁用");
+                    if (dlg.DiagDeleteActiveScheme()) throw new Exception("最后一个方案不应允许删除");
+                    // 未点「完成并应用」直接关闭 → 还原原始方案
+                    dlg.Close();
+                    Pump();
+                    if (groups.Schemes.Count != 2 || groups.ActiveSchemeId != "coop"
+                        || groups.Schemes[0].Name != "合作小组" || groups.Schemes[1].Name != "备选方案")
+                        throw new Exception("取消关闭后没还原原始方案");
+                    // 再开：改名 + 完成并应用 → 写回目标
+                    dlg = Open();
+                    if (!dlg.DiagRenameScheme("改后方案")) throw new Exception("二次重命名失败");
+                    dlg.DiagCommitToTarget();
+                    if (groups.ActiveSchemeId != "coop" || groups.Schemes[0].Name != "改后方案")
+                        throw new Exception("完成并应用后目标方案没写回：" + groups.Schemes[0].Name);
+                    dlg.Close();
+                }
+                finally { try { dlg.Close(); } catch { } }
+                return null;
+            });
+            Check("r333 分组方案：组 Id 唯一去重 + 拖拽 / 右键移组正确 + 转存方案不撞 Id + 弹窗不裁按钮", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                // ① NewId 同毫秒批量生成不重复（旧实现截断时间戳 → 位置组转存 8 个组 Id 完全相同）
+                var ids = Enumerable.Range(0, 64).Select(_ => global::ScheduleCore.Seat.SeatService.NewId("g")).ToList();
+                if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Count)
+                    throw new Exception("NewId 批量生成仍有重复 ID");
+
+                // ② 旧数据里重复 / 空的组 Id 由 Normalize 去重补齐
+                var dupFile = new global::ScheduleCore.Seat.MemberGroupsFile
+                {
+                    ActiveSchemeId = "mgdup",
+                    Schemes = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroupScheme>
+                    {
+                        new()
+                        {
+                            Id = "mgdup", Name = "重复",
+                            Groups = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroup>
+                            {
+                                new() { Id = "gdup", Name = "1组", StudentIds = new System.Collections.Generic.List<string> { "stu1" } },
+                                new() { Id = "gdup", Name = "2组", StudentIds = new System.Collections.Generic.List<string> { "stu2" } },
+                                new() { Id = "", Name = "3组", StudentIds = new System.Collections.Generic.List<string> { "stu3" } }
+                            }
+                        }
+                    }
+                };
+                global::ScheduleCore.Seat.SeatStore.Normalize(dupFile);
+                var normIds = dupFile.Schemes[0].Groups.Select(g => g.Id).ToList();
+                if (normIds.Any(string.IsNullOrWhiteSpace) || normIds.Distinct(StringComparer.Ordinal).Count() != 3)
+                    throw new Exception("重复组 Id 没去重：" + string.Join(",", normIds));
+
+                // ③ 从位置小组转存方案的小组 Id 互不相同
+                var baseLay = new global::ScheduleCore.Seat.SeatingLayout { Schema = 4, Cols = 8, Rows = 6 };
+                var lay = new global::ScheduleCore.Seat.SeatingLayout
+                {
+                    Schema = 4, Cols = 8, Rows = 6,
+                    Grouping = global::ScheduleCore.Seat.SeatService.GeneratePositionGroups(baseLay, "grid2x3", 2, 3)
+                };
+                var sch = global::ScheduleCore.Seat.SeatService.SchemeFromPositionGroups(lay, "转存测试");
+                if (sch.Groups.Count < 2) throw new Exception("转存位置小组数量不足：" + sch.Groups.Count);
+                if (sch.Groups.Select(g => g.Id).Distinct(StringComparer.Ordinal).Count() != sch.Groups.Count)
+                    throw new Exception("从位置小组转存的方案小组 Id 重复");
+
+                // ④ 拖到其他小组 / 拖出未分组 / 右键「移到其他小组」目标 / 拖动反馈自检
+                var file = new global::ScheduleCore.Seat.MemberGroupsFile
+                {
+                    ActiveSchemeId = "s1",
+                    Schemes = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroupScheme>
+                    {
+                        new()
+                        {
+                            Id = "s1", Name = "移组测试",
+                            Groups = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroup>
+                            {
+                                new() { Id = "gA", Name = "1组", ColorKey = "pri", StudentIds = new System.Collections.Generic.List<string> { "stu1", "stu2" } },
+                                new() { Id = "gB", Name = "2组", ColorKey = "teal", StudentIds = new System.Collections.Generic.List<string> { "stu3" } },
+                                new() { Id = "gC", Name = "3组", ColorKey = "amber", StudentIds = new System.Collections.Generic.List<string> { "stu4" } }
+                            }
+                        }
+                    }
+                };
+                var dlg = new SeatMemberGroupDialog(file, lay, new global::ScheduleCore.Seat.SeatRoster())
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000
+                };
+                dlg.Show();
+                Pump();
+                try
+                {
+                    if (dlg.DiagGroupIds.Distinct(StringComparer.Ordinal).Count() != 3)
+                        throw new Exception("弹窗内小组 Id 不唯一：" + string.Join(",", dlg.DiagGroupIds));
+                    dlg.DiagMoveMember("stu1", "gB", 0);
+                    var gb = dlg.DiagGroupMemberIds("gB");
+                    if (gb.Length != 2 || gb[0] != "stu1")
+                        throw new Exception("拖到其他小组没落到目标组：" + string.Join(",", gb));
+                    if (dlg.DiagGroupMemberIds("gA").Contains("stu1"))
+                        throw new Exception("拖走后原组还留着该生");
+                    var menuGroups = dlg.DiagRowMenuGroups("gA");
+                    if (menuGroups.Length != 2 || !menuGroups.Contains("gB") || !menuGroups.Contains("gC"))
+                        throw new Exception("右键「移到其他小组」子菜单目标缺失：" + string.Join(",", menuGroups));
+                    dlg.DiagMoveMember("stu2", null, -1);
+                    if (new[] { "gA", "gB", "gC" }.Any(g => dlg.DiagGroupMemberIds(g).Contains("stu2")))
+                        throw new Exception("拖出到未分组后仍留在小组里");
+                    if (!dlg.DiagDragFeedbackSmoke("stu3", "gB"))
+                        throw new Exception("拖动反馈（跟手浮签 / 落点高亮 / 恢复）自检失败");
+                    dlg.Close();
+                }
+                finally { try { dlg.Close(); } catch { } }
+
+                // ⑤ 提示输入弹窗（从位置小组转存 / 重命名方案共用）：确定 / 取消按钮不能被窗口裁掉
+                foreach (var twoField in new[] { true, false })
+                {
+                    var pd = twoField
+                        ? new PromptDialog("新建分组方案", "方案名称", "备注（可留空）")
+                        : new PromptDialog("重命名分组方案", "方案名称");
+                    pd.ShowInTaskbar = false;
+                    pd.WindowStartupLocation = WindowStartupLocation.Manual;
+                    pd.Left = -3000; pd.Top = -3000;
+                    pd.Show();
+                    Pump();
+                    pd.UpdateLayout();
+                    try
+                    {
+                        var btns = new System.Collections.Generic.List<System.Windows.Controls.Button>();
+                        void Walk(System.Windows.DependencyObject o)
+                        {
+                            if (o is System.Windows.Controls.Button b) btns.Add(b);
+                            int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(o);
+                            for (int i = 0; i < n; i++) Walk(System.Windows.Media.VisualTreeHelper.GetChild(o, i));
+                        }
+                        Walk(pd);
+                        var okBtn = btns.FirstOrDefault(b => (b.Content as string) == "确定");
+                        var cancelBtn = btns.FirstOrDefault(b => (b.Content as string) == "取消");
+                        if (okBtn == null || cancelBtn == null) throw new Exception("PromptDialog 缺确定 / 取消按钮");
+                        var root = (System.Windows.FrameworkElement)pd.Content;
+                        foreach (var b in new[] { okBtn, cancelBtn })
+                        {
+                            var bottom = b.TransformToAncestor(root)
+                                .Transform(new System.Windows.Point(0, b.ActualHeight)).Y;
+                            if (bottom > root.ActualHeight + 0.5)
+                                throw new Exception($"PromptDialog「{b.Content}」被窗口裁掉：底 {bottom:F0} > 内容高 {root.ActualHeight:F0}");
+                        }
+                    }
+                    finally { try { pd.Close(); } catch { } }
+                }
+                return null;
+            });
+            Check("r334 分组方案：改小组序号 / 命名（重排 + 默认名随序号 + 重名校验 + 标题显示组名）", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var file = new global::ScheduleCore.Seat.MemberGroupsFile
+                {
+                    ActiveSchemeId = "s1",
+                    Schemes = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroupScheme>
+                    {
+                        new()
+                        {
+                            Id = "s1", Name = "改组测试",
+                            Groups = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroup>
+                            {
+                                new() { Id = "g1", Name = "1组", ColorKey = "pri", StudentIds = new System.Collections.Generic.List<string> { "stu1", "stu2" } },
+                                new() { Id = "g2", Name = "2组", ColorKey = "teal", StudentIds = new System.Collections.Generic.List<string> { "stu3" } },
+                                new() { Id = "g3", Name = "3组", ColorKey = "amber", StudentIds = new System.Collections.Generic.List<string> { "stu4" } }
+                            }
+                        }
+                    }
+                };
+                var lay = new global::ScheduleCore.Seat.SeatingLayout { Schema = 4, Cols = 8, Rows = 6 };
+                var dlg = new SeatMemberGroupDialog(file, lay, new global::ScheduleCore.Seat.SeatRoster())
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -3000, Top = -3000
+                };
+                dlg.Show();
+                Pump();
+                try
+                {
+                    // 默认名小组：标题只有「1组 2 人」一个胶囊（无序号徽标）
+                    if (dlg.DiagGroupHeaderText("g1") != "1组 2 人")
+                        throw new Exception("默认小组标题不符：" + dlg.DiagGroupHeaderText("g1"));
+                    // ① 命名 + 改序号：g2(2组) → 第 1 组 / 火箭组；g1 默认名随序号顺延成 2组
+                    if (!dlg.DiagEditGroup("g2", "1", "火箭组"))
+                        throw new Exception("改序号 + 命名失败：" + dlg.DiagGroupEditError("g2", "1", "火箭组"));
+                    if (string.Join(",", dlg.DiagGroupIds) != "g2,g1,g3")
+                        throw new Exception("改序号后小组顺序没重排：" + string.Join(",", dlg.DiagGroupIds));
+                    if (dlg.DiagGroupNameOf("g2") != "火箭组" || dlg.DiagGroupNameOf("g1") != "2组" || dlg.DiagGroupNameOf("g3") != "3组")
+                        throw new Exception("改序号 / 命名后组名不符：" + string.Join(",", dlg.DiagGroupNames));
+                    if (dlg.DiagGroupHeaderText("g2") != "1组|火箭组 1 人")
+                        throw new Exception("自定义组名标题应 = 序号徽标 + 名称胶囊，实际：" + dlg.DiagGroupHeaderText("g2"));
+                    // ② 只改序号不改名：g3(3组) 移到第 2 → 自动更名 2组；g1 顺延回 3组；火箭组不受影响
+                    if (!dlg.DiagEditGroup("g3", "2", "3组"))
+                        throw new Exception("只改序号失败：" + dlg.DiagGroupEditError("g3", "2", "3组"));
+                    if (string.Join(",", dlg.DiagGroupIds) != "g2,g3,g1"
+                        || dlg.DiagGroupNameOf("g3") != "2组" || dlg.DiagGroupNameOf("g1") != "3组" || dlg.DiagGroupNameOf("g2") != "火箭组")
+                        throw new Exception("只改序号后默认名没随序号改写：" + string.Join(",", dlg.DiagGroupIds) + " / " + string.Join(",", dlg.DiagGroupNames));
+                    // ③ 只改名：g1 序号仍 3，名称改 猎鹰队
+                    if (!dlg.DiagEditGroup("g1", "3", "猎鹰队"))
+                        throw new Exception("只改名失败：" + dlg.DiagGroupEditError("g1", "3", "猎鹰队"));
+                    if (dlg.DiagGroupNameOf("g1") != "猎鹰队" || string.Join(",", dlg.DiagGroupIds) != "g2,g3,g1")
+                        throw new Exception("只改名后状态不符：" + string.Join(",", dlg.DiagGroupNames));
+                    // ④ 校验：序号越界 / 非数字、空名、超 5 字、重名
+                    foreach (var (no, nm, tag) in new[]
+                    {
+                        ("0", "雄鹰队", "序号 0"), ("4", "雄鹰队", "序号越界"), ("x", "雄鹰队", "非数字序号"),
+                        ("3", "", "空名"), ("3", "   ", "空白名"), ("3", "超级无敌火箭队", "超过 5 字"),
+                        ("3", "火箭组", "与 g2 重名"), ("3", "2组", "与 g3 重名")
+                    })
+                    {
+                        if (dlg.DiagGroupEditError("g1", no, nm) == null)
+                            throw new Exception($"应拒绝（{tag}）：no={no} name={nm}");
+                    }
+                    if (!dlg.DiagEditGroup("g1", "3", "猎鹰队"))
+                        throw new Exception("合法值被误拒");
+                    // ⑤ 写回目标：完成并应用后座位卡取到的成员组名 = 自定义组名（火箭组），不再显示 1组
+                    dlg.DiagCommitToTarget();
+                    var g2 = file.Schemes[0].Groups.First(x => x.Id == "g2");
+                    if (g2.Name != "火箭组" || global::ScheduleCore.Seat.SeatService.MemberGroupOf(file, "stu3")?.Name != "火箭组")
+                        throw new Exception("写回后成员组名不是火箭组：" + g2.Name);
+                    dlg.Close();
+                }
+                finally { try { dlg.Close(); } catch { } }
+                // ⑥ Normalize：空组名回退为「N组」，首尾空白清除
+                var blank = new global::ScheduleCore.Seat.MemberGroupsFile
+                {
+                    ActiveSchemeId = "b1",
+                    Schemes = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroupScheme>
+                    {
+                        new()
+                        {
+                            Id = "b1", Name = "空名",
+                            Groups = new System.Collections.Generic.List<global::ScheduleCore.Seat.MemberGroup>
+                            {
+                                new() { Id = "b1g1", Name = "  " },
+                                new() { Id = "b1g2", Name = " 火箭组 " }
+                            }
+                        }
+                    }
+                };
+                global::ScheduleCore.Seat.SeatStore.Normalize(blank);
+                if (blank.Schemes[0].Groups[0].Name != "1组" || blank.Schemes[0].Groups[1].Name != "火箭组")
+                    throw new Exception("Normalize 组名处理不符：" + string.Join(",", blank.Schemes[0].Groups.Select(g => "[" + g.Name + "]")));
+                return null;
+            });
+            // r335 课堂浮层：胶囊目录 / 权限 / 旧配置兼容 / 热键校验 / 布局 / 把手判定 / 浮层开合与嵌入
+            Check("r335 课堂浮层：座位·成绩胶囊 + 权限 + 旧配置 + 热键 + 布局 + 把手 + 浮层开合", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+
+                var prevUser = UserSession.Current;
+                var st = Store.LoadSettings();
+                bool diagCopy = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR"));
+                bool prevPersist = Store.EnablePersistence;
+                if (diagCopy) Store.EnablePersistence = true;
+
+                var prevModules = st.EnabledModules == null
+                    ? null
+                    : new System.Collections.Generic.Dictionary<string, bool>(st.EnabledModules, StringComparer.OrdinalIgnoreCase);
+                var prevQaMap = st.QaVisibleByRole;
+                bool prevHandle = st.ShowClassroomHandle;
+                string prevHandleMode = st.ClassroomHandleMode;
+                bool prevHotkeyOn = st.ClassroomOverlayHotkeyEnabled;
+                string prevHotkey = st.ClassroomOverlayHotkey;
+                string prevLastTab = st.ClassroomOverlayLastTab;
+
+                void Persist()
+                {
+                    try { if (diagCopy) Store.SaveSettings(st); } catch { }
+                }
+
+                try
+                {
+                    // ① 目录：两个新胶囊（座位青绿 / 成绩玫红——不与便签浅紫撞色）
+                    var eSeat = QuickActionCatalog.Find(QuickActionCatalog.SeatPage);
+                    var eGrades = QuickActionCatalog.Find(QuickActionCatalog.GradesPage);
+                    if (eSeat == null || eGrades == null) throw new Exception("目录缺少 seatpage / gradespage");
+                    if (eSeat!.Text != "💺 座位" || eGrades!.Text != "📊 成绩")
+                        throw new Exception("胶囊文案不符：" + eSeat.Text + " / " + eGrades.Text);
+                    if (eSeat.Bg != "#E6F4F3" || eSeat.Border != "#9FD5CB")
+                        throw new Exception("座位胶囊配色不符：" + eSeat.Bg + "/" + eSeat.Border);
+                    if (eGrades.Bg != "#FDEBF3" || eGrades.Border != "#E9AFCB")
+                        throw new Exception("成绩胶囊应改玫红（不与便签撞紫）：" + eGrades.Bg + "/" + eGrades.Border);
+                    if (QuickActionCatalog.All.Length != 14)
+                        throw new Exception("内置快捷目录应为 14 项：" + QuickActionCatalog.All.Length);
+                    if (QuickActionCatalog.SeatPage == global::ScheduleCore.Models.BuiltInModules.Seat
+                        || QuickActionCatalog.GradesPage == global::ScheduleCore.Models.BuiltInModules.Grades)
+                        throw new Exception("胶囊键不能与 BuiltInModules 模块 ID 重名");
+
+                    // ② 出厂默认与顺序：学生只加座位；老师 / 科任 / 管理员两者都加；都放「信息」之后
+                    UserSession.SignIn(new global::ScheduleCore.Models.AppUser { Username = "r335-t", Role = global::ScheduleCore.Models.UserRole.Teacher });
+                    var tMap = QuickActionCatalog.VisibleMap();
+                    if (!tMap[QuickActionCatalog.SeatPage] || !tMap[QuickActionCatalog.GradesPage])
+                        throw new Exception("老师出厂默认应含 座位 + 成绩");
+                    string tOrder = string.Join(",", QuickActionCatalog.OrderFor(global::ScheduleCore.Models.UserRole.Teacher).Take(11));
+                    if (tOrder != "publish,note,week,countdown,settings,info,seatpage,gradespage,hand,notice,board")
+                        throw new Exception("老师胶囊顺序不符：" + tOrder);
+
+                    UserSession.SignIn(new global::ScheduleCore.Models.AppUser { Username = "r335-s", Role = global::ScheduleCore.Models.UserRole.Student });
+                    var sMap = QuickActionCatalog.VisibleMap();
+                    if (!sMap[QuickActionCatalog.SeatPage]) throw new Exception("电教管理员应默认有 座位");
+                    if (sMap[QuickActionCatalog.GradesPage]) throw new Exception("电教管理员不该默认有 成绩");
+                    string sOrder = string.Join(",", QuickActionCatalog.OrderFor(global::ScheduleCore.Models.UserRole.Student).Take(10));
+                    if (sOrder != "hw,missing,note,countdown,duty,info,seatpage,hand,notice,board")
+                        throw new Exception("电教管理员胶囊顺序不符：" + sOrder);
+
+                    // ③ 能力硬过滤：模块开关 / 学生 / 游客
+                    if (!QuickActionCatalog.IsAllowed(QuickActionCatalog.SeatPage)) throw new Exception("座位胶囊应允许电教管理员");
+                    if (QuickActionCatalog.IsAllowed(QuickActionCatalog.GradesPage))
+                        throw new Exception("学生账号 IsAllowed(成绩) 应为 false");
+                    if (QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage).IndexOf("学生账号不开放成绩中心", StringComparison.Ordinal) < 0)
+                        throw new Exception("学生成绩的拒绝原因不符：" + QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage));
+
+                    UserSession.SignOut();
+                    if (QuickActionCatalog.IsAllowed(QuickActionCatalog.GradesPage))
+                        throw new Exception("游客 IsAllowed(成绩) 应为 false");
+                    if (QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage).IndexOf("游客", StringComparison.Ordinal) < 0)
+                        throw new Exception("游客成绩的拒绝原因不符：" + QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage));
+                    if (!QuickActionCatalog.IsAllowed(QuickActionCatalog.SeatPage)) throw new Exception("游客应可用座位胶囊");
+
+                    UserSession.SignIn(new global::ScheduleCore.Models.AppUser { Username = "r335-t", Role = global::ScheduleCore.Models.UserRole.Teacher });
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Seat, false);
+                    Persist();
+                    if (QuickActionCatalog.IsAllowed(QuickActionCatalog.SeatPage))
+                        throw new Exception("座位表模块关闭后 IsAllowed(座位) 应为 false");
+                    if (QuickActionCatalog.DenyReason(QuickActionCatalog.SeatPage).IndexOf("座位表模块未启用", StringComparison.Ordinal) < 0)
+                        throw new Exception("座位模块关闭的拒绝原因不符：" + QuickActionCatalog.DenyReason(QuickActionCatalog.SeatPage));
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Seat, true);
+
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Grades, false);
+                    Persist();
+                    if (QuickActionCatalog.IsAllowed(QuickActionCatalog.GradesPage))
+                        throw new Exception("成绩中心模块关闭后 IsAllowed(成绩) 应为 false");
+                    if (QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage).IndexOf("成绩中心模块未启用", StringComparison.Ordinal) < 0)
+                        throw new Exception("成绩模块关闭的拒绝原因不符：" + QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage));
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Grades, true);
+                    Persist();
+
+                    // ④ 老配置（没写过新键）→ 按出厂默认显示：老师看到 座位 + 成绩
+                    st.QaVisibleByRole = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, bool>>
+                    {
+                        ["teacher"] = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal)
+                        {
+                            ["publish"] = true, ["note"] = true, ["week"] = true, ["countdown"] = true,
+                            ["settings"] = true, ["info"] = true, ["hand"] = true, ["notice"] = true, ["board"] = true
+                        }
+                    };
+                    Persist();
+                    var oldMap = QuickActionCatalog.VisibleMap();
+                    if (!oldMap[QuickActionCatalog.SeatPage] || !oldMap[QuickActionCatalog.GradesPage])
+                        throw new Exception("老配置没写过新键时应按出厂默认显示 座位 + 成绩");
+                    st.QaVisibleByRole = prevQaMap;
+                    Persist();
+
+                    // ⑤ 应用快捷方式窗口：内置项数 = 目录项数，且两个新项都在
+                    var ql = new QuickLaunchWindow();
+                    try
+                    {
+                        var wrap = ql.BuiltinToggleWrap;
+                        if (wrap == null || wrap.Children.Count != QuickActionCatalog.All.Length)
+                            throw new Exception("应用快捷方式内置项数不符：" + (wrap == null ? -1 : wrap.Children.Count));
+                        bool hasSeat = false, hasGrades = false;
+                        foreach (var ch in wrap.Children)
+                            if (ch is System.Windows.Controls.CheckBox cb && cb.Tag is string tag)
+                            {
+                                if (tag == QuickActionCatalog.SeatPage) hasSeat = true;
+                                if (tag == QuickActionCatalog.GradesPage) hasGrades = true;
+                            }
+                        if (!hasSeat || !hasGrades) throw new Exception("应用快捷方式列表缺 座位 / 成绩 勾选项");
+                    }
+                    finally { try { ql.Close(); } catch { } }
+
+                    // ⑥ 热键解析 / 规范化 / 冲突校验 / 按键捕获
+                    if (ClassroomOverlayHotkey.Normalize("ctrl+alt+s") != "Ctrl+Alt+S") throw new Exception("热键规范化失败（小写）");
+                    if (ClassroomOverlayHotkey.Normalize("Alt + Ctrl + S") != "Ctrl+Alt+S") throw new Exception("热键规范化失败（乱序 / 空格）");
+                    if (ClassroomOverlayHotkey.Normalize("Shift+Ctrl+F9") != "Ctrl+Shift+F9") throw new Exception("热键规范化失败（F9）");
+                    if (ClassroomOverlayHotkey.Normalize("S") != "" || ClassroomOverlayHotkey.Normalize("Shift+A") != "")
+                        throw new Exception("缺 Ctrl/Alt 的组合应被拒绝");
+                    if (ClassroomOverlayHotkey.ValidateSpec("Ctrl+Alt+Win+S").IndexOf("Win", StringComparison.Ordinal) < 0)
+                        throw new Exception("Win 组合应被拒绝");
+                    foreach (var bad in new[] { "", "   ", "Ctrl+Alt", "Ctrl+Alt+ABC", "Ctrl+Alt+F25", "Ctrl+Alt+F0" })
+                    {
+                        if (ClassroomOverlayHotkey.ValidateSpec(bad).Length == 0)
+                            throw new Exception("非法热键应被拒绝：" + bad);
+                    }
+                    if (ClassroomOverlayHotkey.ValidateSpec("Ctrl+Alt+S") != "") throw new Exception("Ctrl+Alt+S 应通过校验");
+                    if (ClassroomOverlayHotkey.ValidateSpec("Ctrl+M").IndexOf("播报打断", StringComparison.Ordinal) < 0)
+                        throw new Exception("Ctrl+M 应与播报打断冲突");
+                    if (ClassroomOverlayHotkey.ValidateSpec("Ctrl+Shift+M").IndexOf("播报静音", StringComparison.Ordinal) < 0)
+                        throw new Exception("Ctrl+Shift+M 应与播报静音冲突");
+                    if (ClassroomOverlayHotkey.ValidateSpec("Ctrl+Alt+E").IndexOf("贴桌面编辑", StringComparison.Ordinal) < 0
+                        || ClassroomOverlayHotkey.ValidateSpec("Ctrl+Alt+D").IndexOf("贴桌面退出", StringComparison.Ordinal) < 0)
+                        throw new Exception("Ctrl+Alt+E / D 应与贴桌面热键冲突");
+                    if (ClassroomOverlayHotkey.SpecFromKey(System.Windows.Input.Key.S,
+                            System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Alt) != "Ctrl+Alt+S")
+                        throw new Exception("SpecFromKey 捕获不符");
+
+                    // ⑦ 浮层尺寸：90% 居中、小屏保底 1024×640、不超出工作区
+                    var r1366 = ClassroomOverlayLayout.ComputeBounds(new Rect(0, 0, 1366, 728));
+                    if (r1366.Width != 1229 || r1366.Height != 655)
+                        throw new Exception($"1366×728 工作区 → 浮层应 1229×655，实际 {r1366.Width}×{r1366.Height}");
+                    if (Math.Abs(r1366.X - 68.5) > 1 || Math.Abs(r1366.Y - 36.5) > 1)
+                        throw new Exception($"浮层未居中：{r1366.X},{r1366.Y}");
+                    var r1024 = ClassroomOverlayLayout.ComputeBounds(new Rect(0, 0, 1024, 640));
+                    if (r1024.Width != 1024 || r1024.Height != 640 || r1024.X != 0 || r1024.Y != 0)
+                        throw new Exception($"1024×640 工作区应铺满：{r1024.Width}×{r1024.Height} @ {r1024.X},{r1024.Y}");
+                    var r1080 = ClassroomOverlayLayout.ComputeBounds(new Rect(0, 0, 1920, 1040));
+                    if (r1080.Width != 1728 || r1080.Height != 936 || r1080.X != 96 || r1080.Y != 52)
+                        throw new Exception($"1920×1040 → 应 1728×936 @ 96,52，实际 {r1080.Width}×{r1080.Height} @ {r1080.X},{r1080.Y}");
+                    // r346：拖边缩放纯函数（1 左 / 2 右 / 4 上 / 8 下；最小 1024×640、最大不超出工作区）
+                    {
+                        var wf = new Rect(0, 0, 1920, 1040);
+                        var rb = new Rect(96, 52, 1728, 936);
+                        var rr2 = ClassroomOverlayLayout.ResizeBounds(rb, 2, -200, 0, wf);
+                        if (rr2.X != 96 || rr2.Y != 52 || rr2.Width != 1528 || rr2.Height != 936)
+                            throw new Exception($"r346 拖右边 -200 应为 96,52 1528×936，实际 {rr2}");
+                        var rr2min = ClassroomOverlayLayout.ResizeBounds(rb, 2, -5000, 0, wf);
+                        if (rr2min.Width != 1024 || rr2min.X != 96)
+                            throw new Exception($"r346 拖右边最小应夹到 1024 宽，实际 {rr2min}");
+                        var rr2max = ClassroomOverlayLayout.ResizeBounds(rb, 2, 500, 0, wf);
+                        if (rr2max.Right != 1920 || rr2max.Width != 1824)
+                            throw new Exception($"r346 拖右边最大应贴工作区右缘 1920，实际 {rr2max}");
+                        var rr1 = ClassroomOverlayLayout.ResizeBounds(rb, 1, 200, 0, wf);
+                        if (rr1.X != 296 || rr1.Right != 1824 || rr1.Width != 1528)
+                            throw new Exception($"r346 拖左边 +200 应为 x296 宽 1528（右边不动），实际 {rr1}");
+                        var rr8 = ClassroomOverlayLayout.ResizeBounds(rb, 8, 0, -100, wf);
+                        if (rr8.Top != 52 || rr8.Height != 836)
+                            throw new Exception($"r346 拖下边 -100 应高 836（上边不动），实际 {rr8}");
+                        var rr4 = ClassroomOverlayLayout.ResizeBounds(rb, 4, 0, 100, wf);
+                        if (rr4.Top != 152 || rr4.Bottom != 988 || rr4.Height != 836)
+                            throw new Exception($"r346 拖上边 +100 应为 top152 高 836（下边不动），实际 {rr4}");
+                        var rrCorner = ClassroomOverlayLayout.ResizeBounds(rb, 10, -100, 60, wf);
+                        if (rrCorner.Right != 1724 || rrCorner.Bottom != 1040 || rrCorner.Width != 1628 || rrCorner.Height != 988)
+                            throw new Exception($"r346 拖右下角 (-100,+60) 不符：{rrCorner}");
+                        var cl = ClassroomOverlayLayout.ClampToWorkArea(new Rect(-300, 2000, 5000, 5000), wf);
+                        if (cl.X != 0 || cl.Y != 0 || cl.Width != 1920 || cl.Height != 1040)
+                            throw new Exception($"r346 ClampToWorkArea 不符：{cl}");
+                        var scr = ClassroomOverlayLayout.ScreenBoundsDipOf(IntPtr.Zero);
+                        if (scr.Width < 800 || scr.Height < 600) throw new Exception($"r346 整屏矩形异常：{scr}");
+                    }
+
+                    // ⑧ 把手显隐判定（r337 三态纯函数）与位置 / 吸边
+                    foreach (var k in new[] { OverlayForegroundKind.External, OverlayForegroundKind.Self, OverlayForegroundKind.Desktop, OverlayForegroundKind.Taskbar, OverlayForegroundKind.Minimized, OverlayForegroundKind.None })
+                    {
+                        if (!ClassroomOverlayHandle.ShouldShowHandle(ClassroomOverlayHandle.ModeAlways, false, k))
+                            throw new Exception("常驻模式应始终显示把手：" + k);
+                        if (ClassroomOverlayHandle.ShouldShowHandle(ClassroomOverlayHandle.ModeExternal, false, k) != (k == OverlayForegroundKind.External))
+                            throw new Exception("仅窗口模式判定不符：" + k);
+                        if (ClassroomOverlayHandle.ShouldShowHandle(ClassroomOverlayHandle.ModeOff, false, k))
+                            throw new Exception("关闭模式不应显示把手：" + k);
+                        foreach (var m in new[] { ClassroomOverlayHandle.ModeAlways, ClassroomOverlayHandle.ModeExternal, ClassroomOverlayHandle.ModeOff })
+                            if (ClassroomOverlayHandle.ShouldShowHandle(m, true, k))
+                                throw new Exception("浮层已开时把手应让位：" + m + "/" + k);
+                    }
+                    var wa1080 = new Rect(0, 0, 1920, 1040);
+                    var defPos = ClassroomOverlayHandle.ComputeDefaultPosition(wa1080);
+                    if (defPos.X != 1876 || defPos.Y != 780 || defPos.Width != 44 || defPos.Height != 156)
+                        throw new Exception($"默认位置应 (1876,780) 44×156，实际 ({defPos.X},{defPos.Y}) {defPos.Width}×{defPos.Height}");
+                    var snapL = ClassroomOverlayHandle.SnapToSide(150, 500, wa1080);
+                    if (snapL.X != 0 || snapL.Y != 500) throw new Exception($"左侧拖动应贴左：{snapL.X},{snapL.Y}");
+                    var snapR = ClassroomOverlayHandle.SnapToSide(1500, 500, wa1080);
+                    if (snapR.X != 1876 || snapR.Y != 500) throw new Exception($"右侧拖动应贴右：{snapR.X},{snapR.Y}");
+                    if (ClassroomOverlayHandle.SnapToSide(1500, -80, wa1080).Y != 8) throw new Exception("上方越界应夹到工作区 +8");
+                    if (ClassroomOverlayHandle.SnapToSide(1500, 2000, wa1080).Y != 876) throw new Exception("下方越界应夹到 876");
+                    var clamped = ClassroomOverlayHandle.ClampPosition(-300, 5000, wa1080);
+                    if (clamped.X != 0 || clamped.Y != 884) throw new Exception($"夹回工作区不符：{clamped.X},{clamped.Y}");
+                    if (!ClassroomOverlayHandle.DockedRight(1888, wa1080) || ClassroomOverlayHandle.DockedRight(0, wa1080))
+                        throw new Exception("DockedRight 判定不符");
+
+                    // ⑨ 页签解析与拒绝原因（r340 座位家族默认点评；成绩需 非学生 + 非游客 + 模块开）
+                    UserSession.SignIn(new global::ScheduleCore.Models.AppUser { Username = "r335-t", Role = global::ScheduleCore.Models.UserRole.Teacher });
+                    st.ClassroomOverlayLastTab = "attendance";
+                    Persist();
+                    if (ClassroomOverlayService.Resolve("seat", out string rs) != "" || rs != "attendance")
+                        throw new Exception("上次停在考勤时座位胶囊应回考勤，实际：" + rs);
+                    st.ClassroomOverlayLastTab = "review";
+                    Persist();
+                    ClassroomOverlayService.Resolve("seat", out rs);
+                    if (rs != "review") throw new Exception("上次停在点评时座位胶囊应回点评，实际：" + rs);
+                    st.ClassroomOverlayLastTab = "grades";
+                    Persist();
+                    ClassroomOverlayService.Resolve("seat", out rs);
+                    if (rs != "review") throw new Exception("上次停在成绩时座位胶囊应回点评，实际：" + rs);
+                    if (ClassroomOverlayService.Resolve("", out rs) != "" || rs != "grades")
+                        throw new Exception("热键应回上次的段，实际：" + rs);
+                    if (ClassroomOverlayService.Resolve("nope", out rs) == "") throw new Exception("未知页签应被拒绝");
+                    if (ClassroomOverlayService.Resolve("grades", out rs) != "" || rs != "grades")
+                        throw new Exception("老师应能开成绩段：" + rs);
+
+                    UserSession.SignIn(new global::ScheduleCore.Models.AppUser { Username = "r335-s", Role = global::ScheduleCore.Models.UserRole.Student });
+                    if (ClassroomOverlayService.Resolve("grades", out _).IndexOf("学生", StringComparison.Ordinal) < 0)
+                        throw new Exception("学生开成绩段应被拒（原因含「学生」）");
+                    if (ClassroomOverlayService.Resolve("attendance", out _) != "") throw new Exception("学生应能开考勤段");
+                    UserSession.SignOut();
+                    if (ClassroomOverlayService.Resolve("grades", out _).IndexOf("游客", StringComparison.Ordinal) < 0)
+                        throw new Exception("游客开成绩段应被拒（原因含「游客」）");
+                    if (ClassroomOverlayService.Resolve("attendance", out _) != "") throw new Exception("游客应能开考勤段");
+
+                    UserSession.SignIn(new global::ScheduleCore.Models.AppUser { Username = "r335-t", Role = global::ScheduleCore.Models.UserRole.Teacher });
+                    st.ClassroomOverlayLastTab = "attendance";
+                    Persist();
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Grades, false);
+                    Persist();
+                    if (ClassroomOverlayService.Resolve("grades", out _).IndexOf("成绩中心模块未启用", StringComparison.Ordinal) < 0)
+                        throw new Exception("成绩模块关闭后成绩段应被拒");
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Grades, true);
+                    Persist();
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Seat, false);
+                    Persist();
+                    if (ClassroomOverlayService.Resolve("attendance", out _).IndexOf("座位表模块未启用", StringComparison.Ordinal) < 0)
+                        throw new Exception("座位模块关闭后座位段应被拒");
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Seat, true);
+                    Persist();
+
+                    // ⑩ 浮层开合（诊断模式摆到屏幕外）：嵌入态 / 切段不重建 / 收起触发 Hidden
+                    bool hiddenFired = false;
+                    Action onHidden = () => hiddenFired = true;
+                    ClassroomOverlayService.Hidden += onHidden;
+                    try
+                    {
+                        string why = ClassroomOverlayService.Show("attendance");
+                        if (why.Length != 0) throw new Exception("Show(attendance) 失败：" + why);
+                        if (!ClassroomOverlayService.IsOpen) throw new Exception("Show 后 IsOpen 应为 true");
+                        Pump();
+                        var ow = ClassroomOverlayService.DiagWindow;
+                        if (ow == null) throw new Exception("Show 后窗口未创建");
+                        if (ow!.CurrentTab != "attendance") throw new Exception("打开后应停在考勤：" + ow.CurrentTab);
+                        if (!ow.DiagSeatHosted) throw new Exception("座位页应为嵌入态");
+                        if (ow.DiagSeatPage == null || !ow.DiagSeatPage.OverlayHosted) throw new Exception("SeatPage.OverlayHosted 应为 true");
+                        if (ow.DiagSeatPage!.DiagPageHeadChildCount != 0)
+                            throw new Exception("嵌入态下 SeatPage 不应自己再出页头：" + ow.DiagSeatPage.DiagPageHeadChildCount);
+                        if (ow.DiagSeatPage.DiagFocusToggleText.Length != 0)
+                            throw new Exception("嵌入态下不该有「专注」按钮文字：" + ow.DiagSeatPage.DiagFocusToggleText);
+                        // r340：考勤顶栏右侧排日期节次 / 导出，底坞中间给当前页操作
+                        if (!ow.DiagTopRightText.Contains("出勤") || !ow.DiagTopRightButtons.Any(x => x.Contains("导出 ▾"))
+                            || !ow.DiagBottomActions.Any(x => x.Contains("全部到齐")))
+                            throw new Exception("r340 考勤顶栏右侧应有统计/日期/导出、底坞中间应有全部到齐：" + ow.DiagTopRightText + " / " + string.Join("|", ow.DiagBottomActions));
+
+                        if (ClassroomOverlayService.Show("review").Length != 0
+                            || ow.CurrentTab != "review" || ow.DiagSeatPage.OverlayMode != "review")
+                            throw new Exception("切点评失败：" + ow.CurrentTab + "/" + ow.DiagSeatPage.OverlayMode);
+                        if (ClassroomOverlayService.Show("grades").Length != 0) throw new Exception("切成绩段失败");
+                        Pump();
+                        if (ow.CurrentTab != "grades" || !ow.DiagGradesHosted || ow.DiagGradesPage == null)
+                            throw new Exception("切成绩段后宿主应为 GradesPage");
+
+                        // r340：浮层两键在左下，顶栏右侧排统计+当前页操作，右下记录人/返回课件
+                        if (ow.DiagSegmentVisible("seat") || ow.DiagSegmentVisible("grades")
+                            || !ow.DiagSegmentVisible("attendance") || !ow.DiagSegmentVisible("review"))
+                            throw new Exception("r340 浮层应只显示考勤 / 点评两键");
+                        if (!ow.DiagChromeLayoutOk) throw new Exception("r340 浮层两键应在左下、记录人与返回课件在右下");
+                        if (ClassroomOverlayService.Show("review").Length != 0) throw new Exception("切点评失败");
+                        if (!ow.DiagTopRightText.Contains("表扬") || !ow.DiagTopRightButtons.Any(x => x.Contains("点评设置"))
+                            || !ow.DiagTopRightButtons.Any(x => x.Contains("展示模式")))
+                            throw new Exception("r340 点评顶栏右侧应有统计 / 点评设置 / 展示模式：" + ow.DiagTopRightText);
+
+                        // 切回座位段：仍复用同一个 SeatPage 实例（不重建），并回到座位家族上次的子模式（点评）
+                        var seatRef = ow.DiagSeatPage;
+                        if (ClassroomOverlayService.Show("seat").Length != 0) throw new Exception("切回座位段失败");
+                        if (!ReferenceEquals(seatRef, ow.DiagSeatPage))
+                            throw new Exception("切回座位段应复用同一 SeatPage 实例");
+                        if (ow.CurrentTab != "review")
+                            throw new Exception("切回座位段应回点评（上次停在成绩不属座位家族）：" + ow.CurrentTab);
+
+                        ClassroomOverlayService.Hide();
+                        if (ClassroomOverlayService.IsOpen) throw new Exception("Hide 后 IsOpen 应为 false");
+                        if (!hiddenFired) throw new Exception("收起后应触发 Hidden 事件");
+                        Pump();
+                    }
+                    finally
+                    {
+                        ClassroomOverlayService.Hidden -= onHidden;
+                        try { ClassroomOverlayService.DiagForceClose(); } catch { }
+                    }
+                    return null;
+                }
+                finally
+                {
+                    // 还原设置与身份（只动副本）
+                    try
+                    {
+                        st.EnabledModules = prevModules;
+                        st.QaVisibleByRole = prevQaMap;
+                        st.ShowClassroomHandle = prevHandle;
+                        st.ClassroomHandleMode = prevHandleMode;
+                        st.ClassroomOverlayHotkeyEnabled = prevHotkeyOn;
+                        st.ClassroomOverlayHotkey = prevHotkey;
+                        st.ClassroomOverlayLastTab = prevLastTab;
+                        if (diagCopy) Store.SaveSettings(st);
+                        if (prevUser != null) UserSession.SignIn(prevUser); else UserSession.SignOut();
+                        if (diagCopy) Store.EnablePersistence = prevPersist;
+                    }
+                    catch { }
+                }
+            });
+            // r336 成绩权限：学生（含电教管理员）/ 游客在主窗、工作台、浮层顶栏都看不到成绩
+            Check("r336 成绩权限：学生（电教管理员）/ 游客在浮层、主窗、工作台都看不到成绩", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+
+                var prevUser = UserSession.Current;
+                var st = Store.LoadSettings();
+                bool diagCopy = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR"));
+                bool prevPersist = Store.EnablePersistence;
+                if (diagCopy) Store.EnablePersistence = true;
+                var prevModules = st.EnabledModules == null
+                    ? null
+                    : new System.Collections.Generic.Dictionary<string, bool>(st.EnabledModules, StringComparer.OrdinalIgnoreCase);
+
+                void Persist()
+                {
+                    try { if (diagCopy) Store.SaveSettings(st); } catch { }
+                }
+
+                static AppUser User(string name, string display, string role, string cls) => new()
+                {
+                    Username = name, DisplayName = display, Role = role,
+                    ClassNames = new System.Collections.Generic.List<string> { cls }
+                };
+
+                try
+                {
+                    // 诊断副本上确保两个模块都开（只影响本断言，finally 还原）
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Grades, true);
+                    global::ScheduleCore.Models.BuiltInModules.SetEnabled(st, global::ScheduleCore.Models.BuiltInModules.Seat, true);
+                    Persist();
+
+                    string cls = string.IsNullOrWhiteSpace(st.SelectedClass) ? "七年级(1)班" : st.SelectedClass;
+                    var mods = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [global::ScheduleCore.Models.WorkspaceModuleKeys.Grades] = true
+                    };
+
+                    // ① 学生账号（电教管理员 = Role.Student）
+                    UserSession.SignIn(User("r336-s", "电教管理员", global::ScheduleCore.Models.UserRole.Student, cls));
+                    if (QuickActionCatalog.IsAllowed(QuickActionCatalog.GradesPage))
+                        throw new Exception("学生账号不应允许成绩（IsAllowed=true）");
+
+                    var owS = new ClassroomOverlayWindow();
+                    try
+                    {
+                        owS.DiagOpen("seat");
+                        if (owS.DiagSegmentVisible("grades"))
+                            throw new Exception("学生打开浮层时不应显示「成绩」段（成绩只留悬浮课表胶囊且学生不可见）");
+                        owS.SelectTab("grades");
+                        Pump();
+                        if (owS.CurrentTab == "grades" || owS.DiagGradesHosted || owS.DiagGradesPage != null)
+                            throw new Exception("学生账号强制切成绩段应被拒（当前=" + owS.CurrentTab + "）");
+                        if (ClassroomOverlayService.Resolve("grades", out _).IndexOf("学生", StringComparison.Ordinal) < 0)
+                            throw new Exception("学生解析成绩页签应给拒绝原因");
+                    }
+                    finally { try { owS.ForceClose(); } catch { } }
+
+                    var wS = new MainWindow { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -3000, Top = -3000, Width = 1000, Height = 680 };
+                    try
+                    {
+                        wS.ApplyModuleVisibility();
+                        if (wS.FindName("NavBtnGrades") is System.Windows.Controls.Button gbS && gbS.Visibility != System.Windows.Visibility.Collapsed)
+                            throw new Exception("学生账号主窗侧栏不应显示「成绩中心」");
+                        wS.DiagClickNav("NavBtnGrades");
+                        Pump();
+                        if (wS.MainTabs.SelectedIndex == 16)
+                            throw new Exception("学生账号点成绩导航不应进入成绩中心页");
+                        wS.MainTabs.SelectedIndex = 16;
+                        Pump();
+                        if (wS.MainTabs.SelectedIndex == 16)
+                            throw new Exception("学生账号直接把 Tab 设成 16 也应被退回工作台");
+                        if (ClassBulletinApp.MainWindow.DiagLoadGradeCardForWorkbench(mods) != null)
+                            throw new Exception("学生账号工作台不应加载「成绩速览」卡");
+                    }
+                    finally { try { wS.Close(); } catch { } }
+
+                    // ② 游客（未登录）
+                    UserSession.SignOut();
+                    var owG = new ClassroomOverlayWindow();
+                    try
+                    {
+                        owG.DiagOpen("seat");
+                        if (owG.DiagSegmentVisible("grades"))
+                            throw new Exception("游客打开浮层时顶栏不应显示「成绩」段");
+                        owG.SelectTab("grades");
+                        Pump();
+                        if (owG.CurrentTab == "grades" || owG.DiagGradesHosted || owG.DiagGradesPage != null)
+                            throw new Exception("游客强制切成绩段应被拒（当前=" + owG.CurrentTab + "）");
+                        if (ClassroomOverlayService.Resolve("grades", out _).IndexOf("游客", StringComparison.Ordinal) < 0)
+                            throw new Exception("游客解析成绩页签应给拒绝原因");
+                    }
+                    finally { try { owG.ForceClose(); } catch { } }
+
+                    var wG = new MainWindow { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -3000, Top = -3000, Width = 1000, Height = 680 };
+                    try
+                    {
+                        wG.ApplyModuleVisibility();
+                        var gbG = wG.FindName("NavBtnGrades") as System.Windows.Controls.Button;
+                        if (gbG != null && gbG.Visibility != System.Windows.Visibility.Collapsed)
+                            throw new Exception("游客主窗侧栏不应显示「成绩中心」");
+                        gbG?.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        if (wG.MainTabs.SelectedIndex == 16)
+                            throw new Exception("游客点成绩导航不应进入成绩中心页");
+                        if (ClassBulletinApp.MainWindow.DiagLoadGradeCardForWorkbench(mods) != null)
+                            throw new Exception("游客工作台不应加载「成绩速览」卡");
+                    }
+                    finally { try { wG.Close(); } catch { } }
+
+                    // ③ 老师（对照）：成绩胶囊可见、能进成绩、工作台能加载成绩卡（浮层两键条不放成绩）
+                    UserSession.SignIn(User("r336-t", "任课老师", global::ScheduleCore.Models.UserRole.Teacher, cls));
+                    if (!QuickActionCatalog.IsAllowed(QuickActionCatalog.GradesPage))
+                        throw new Exception("老师应允许成绩（IsAllowed=false）");
+                    var owT = new ClassroomOverlayWindow();
+                    try
+                    {
+                        owT.DiagOpen("seat");
+                        if (owT.DiagSegmentVisible("grades") || !owT.DiagSegmentVisible("attendance") || !owT.DiagSegmentVisible("review"))
+                            throw new Exception("老师打开浮层时应只显示考勤 / 点评两键（成绩只留悬浮课表胶囊）");
+                        owT.SelectTab("grades");
+                        Pump();
+                        if (owT.CurrentTab != "grades" || !owT.DiagGradesHosted || owT.DiagGradesPage == null)
+                            throw new Exception("老师切成绩段应打开 GradesPage");
+                    }
+                    finally { try { owT.ForceClose(); } catch { } }
+
+                    var wT = new MainWindow { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -3000, Top = -3000, Width = 1000, Height = 680 };
+                    try
+                    {
+                        wT.ApplyModuleVisibility();
+                        if (wT.FindName("NavBtnGrades") is System.Windows.Controls.Button gbT && gbT.Visibility != System.Windows.Visibility.Visible)
+                            throw new Exception("老师主窗侧栏应显示「成绩中心」");
+                        if (ClassBulletinApp.MainWindow.DiagLoadGradeCardForWorkbench(mods) == null)
+                            throw new Exception("老师工作台应能加载「成绩速览」卡");
+                    }
+                    finally { try { wT.Close(); } catch { } }
+                    return null;
+                }
+                finally
+                {
+                    try
+                    {
+                        st.EnabledModules = prevModules;
+                        if (diagCopy) Store.SaveSettings(st);
+                        if (prevUser != null) UserSession.SignIn(prevUser); else UserSession.SignOut();
+                        if (diagCopy) Store.EnablePersistence = prevPersist;
+                    }
+                    catch { }
+                }
+            });
+            // r337 把手三态显示方式（默认常驻）+ 个人得分排行榜（口径 / 并列 / 含未分组 / 设置单选）
+            Check("r337 把手三态 + 个人得分排行榜（口径 / 并列 / 含未分组 / 设置页单选）", () =>
+            {
+                var prevUser = UserSession.Current;
+                var st = Store.LoadSettings();
+                bool diagCopy = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR"));
+                bool prevPersist = Store.EnablePersistence;
+                if (diagCopy) Store.EnablePersistence = true;
+                string prevMode = st.ClassroomHandleMode;
+                bool prevShow = st.ShowClassroomHandle;
+                try
+                {
+                    // ① 默认常驻 / 老配置迁移 / 非法值归位
+                    const string MAlways = ClassroomOverlayHandle.ModeAlways;
+                    const string MExternal = ClassroomOverlayHandle.ModeExternal;
+                    const string MOff = ClassroomOverlayHandle.ModeOff;
+                    var def = new AppSettings();
+                    if (def.ClassroomHandleMode != "") throw new Exception("新配置默认 ClassroomHandleMode 应为空串（待按旧开关迁移）");
+                    if (ClassroomOverlayHandle.EffectiveMode(def) != MAlways)
+                        throw new Exception("老配置默认应迁移为常驻 always");
+                    if (ClassroomOverlayHandle.ResolveMode("", false) != MOff
+                        || ClassroomOverlayHandle.ResolveMode(null, true) != MAlways
+                        || ClassroomOverlayHandle.ResolveMode("bogus", true) != MAlways
+                        || ClassroomOverlayHandle.ResolveMode("EXTERNAL", false) != MExternal
+                        || ClassroomOverlayHandle.ResolveMode(" off ", true) != MOff)
+                        throw new Exception("把手显示方式迁移 / 规范化不符");
+                    if (ClassroomOverlayHandle.EffectiveMode(new AppSettings { ClassroomHandleMode = "off", ShowClassroomHandle = true }) != MOff
+                        || ClassroomOverlayHandle.EffectiveMode(new AppSettings { ClassroomHandleMode = "always", ShowClassroomHandle = false }) != MAlways)
+                        throw new Exception("显式 ClassroomHandleMode 应优先于旧 ShowClassroomHandle");
+
+                    // ② 设置页三态单选：回显 + 切换落盘（不显示窗口）
+                    UserSession.SignIn(new AppUser { Username = "r337-t", DisplayName = "测试老师", Role = UserRole.Teacher });
+                    var w = new MainWindow { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -3000, Top = -3000, Width = 1000, Height = 680 };
+                    try
+                    {
+                        var rbA = w.FindName("RbOverlayHandleAlways") as System.Windows.Controls.RadioButton;
+                        var rbE = w.FindName("RbOverlayHandleExternal") as System.Windows.Controls.RadioButton;
+                        var rbO = w.FindName("RbOverlayHandleOff") as System.Windows.Controls.RadioButton;
+                        if (rbA == null || rbE == null || rbO == null)
+                            throw new Exception("显示设置缺少把手三态单选控件");
+
+                        st.ClassroomHandleMode = "external";
+                        st.ShowClassroomHandle = true;
+                        if (diagCopy) Store.SaveSettings(st);
+                        w.SyncOverlaySettingsUi();
+                        if (rbE.IsChecked != true || rbA.IsChecked == true || rbO.IsChecked == true)
+                            throw new Exception("显示方式=external 时回显单选不对");
+
+                        rbA.IsChecked = true;   // 模拟用户点「常驻显示（默认）」
+                        if (Store.LoadSettings().ClassroomHandleMode != MAlways || !Store.LoadSettings().ShowClassroomHandle)
+                            throw new Exception("选常驻后应保存 mode=always + ShowClassroomHandle=true");
+
+                        rbO.IsChecked = true;   // 点「关闭」
+                        if (Store.LoadSettings().ClassroomHandleMode != MOff || Store.LoadSettings().ShowClassroomHandle)
+                            throw new Exception("选关闭后应保存 mode=off + ShowClassroomHandle=false");
+
+                        rbE.IsChecked = true;   // 点「仅打开其它窗口时显示」
+                        if (Store.LoadSettings().ClassroomHandleMode != MExternal)
+                            throw new Exception("选仅窗口时显示后应保存 mode=external");
+
+                        w.SyncOverlaySettingsUi();
+                        if (rbE.IsChecked != true || rbA.IsChecked == true || rbO.IsChecked == true)
+                            throw new Exception("关闭后回显单选不对");
+                    }
+                    finally { try { w.Close(); } catch { } }
+
+                    // ③ 个人得分排行榜纯逻辑：同分并列、含未分组、排除离校 / 撤销、范围过滤、与小组分一致
+                    var roster = new global::ScheduleCore.Seat.SeatRoster();
+                    roster.Students.Add(new global::ScheduleCore.Seat.SeatStudent { StudentId = "s1", Name = "张三", Status = "active" });
+                    roster.Students.Add(new global::ScheduleCore.Seat.SeatStudent { StudentId = "s2", Name = "李四", Status = "active" });
+                    roster.Students.Add(new global::ScheduleCore.Seat.SeatStudent { StudentId = "s3", Name = "王五", Status = "active" });
+                    roster.Students.Add(new global::ScheduleCore.Seat.SeatStudent { StudentId = "s4", Name = "赵六", Status = "left" });
+                    roster.Students.Add(new global::ScheduleCore.Seat.SeatStudent { StudentId = "s5", Name = "钱七", Status = "active", Removed = true });
+                    var groups = global::ScheduleCore.Seat.SeatService.EnsureDefaultScheme(new global::ScheduleCore.Seat.MemberGroupsFile());
+                    string gid = groups.Active!.Groups[0].Id;
+                    groups.Active.Groups[0].Name = "火箭组";
+                    global::ScheduleCore.Seat.SeatService.SetGroupMembers(groups, gid, new[] { "s1", "s2" });
+
+                    var reviews = new global::ScheduleCore.Seat.ReviewsFile();
+                    global::ScheduleCore.Seat.ReviewEvent Ev(string id, string sid, string kind, int pts, bool revoked = false, int dayOffset = 0)
+                        => new()
+                        {
+                            Id = id, StudentId = sid, Kind = kind, Points = pts, Revoked = revoked,
+                            CreatedAt = DateTime.Today.AddDays(dayOffset).AddHours(10)
+                        };
+                    reviews.Events.Add(Ev("e1", "s1", "praise", 1));
+                    reviews.Events.Add(Ev("e2", "s1", "reminder", 1));
+                    reviews.Events.Add(Ev("e3", "s2", "praise", 1));
+                    reviews.Events.Add(Ev("e4", "s2", "praise", 1));
+                    reviews.Events.Add(Ev("e5", "s3", "praise", 2));
+                    reviews.Events.Add(Ev("e6", "s3", "praise", 10, revoked: true));
+                    reviews.Events.Add(Ev("e7", "s4", "praise", 20));
+                    reviews.Events.Add(Ev("e8", "s1", "praise", 5, dayOffset: -1));
+
+                    var rs = new global::ScheduleCore.Seat.SeatSettings();
+                    var today = DateTime.Today;
+                    var board = global::ScheduleCore.Seat.SeatService.ComputeStudentScores(roster, groups, reviews, rs, today);
+                    if (board.Count != 3) throw new Exception("个人榜应只含 3 名在读未移除学生，实际 " + board.Count);
+                    if (board[0].StudentId != "s2" || board[0].Rank != 1 || board[0].Score != 2 || board[0].Praise != 2)
+                        throw new Exception("个人榜第 1 行不符（同分时表扬多者在前）：" + board[0].StudentId + "/" + board[0].Rank + "/" + board[0].Score);
+                    if (board[1].StudentId != "s3" || board[1].Rank != 1 || board[1].Score != 2 || board[1].Praise != 1)
+                        throw new Exception("个人榜并列名次不符（撤销不计入 / 同分并列 1,1,3）：" + board[1].StudentId + "/" + board[1].Rank + "/" + board[1].Score);
+                    if (board[2].StudentId != "s1" || board[2].Rank != 3 || board[2].Score != 0 || board[2].Praise != 1 || board[2].Remind != 1)
+                        throw new Exception("个人榜第 3 行不符（提醒权重 / 排名）：" + board[2].StudentId + "/" + board[2].Rank + "/" + board[2].Score);
+                    if (board[1].GroupName != "未分组" || board[0].GroupName != "火箭组")
+                        throw new Exception("个人榜应含未分组并标出组名：" + board[0].GroupName + "/" + board[1].GroupName);
+
+                    // 全部范围：昨天的表扬计入 → s1 变成 5 分第 1
+                    var all = global::ScheduleCore.Seat.SeatService.ComputeStudentScores(roster, groups, reviews, rs, null);
+                    if (all[0].StudentId != "s1" || all[0].Score != 5 || all[0].Rank != 1)
+                        throw new Exception("个人榜全部范围应计入昨天的点评");
+
+                    // 权重改成 +2 / -3：s1 = 2*1 - 3*1 = -1；s2 = 4；s3 = 4
+                    var rs2 = new global::ScheduleCore.Seat.SeatSettings { PraiseWeight = 2, RemindWeight = -3 };
+                    var weighted = global::ScheduleCore.Seat.SeatService.ComputeStudentScores(roster, groups, reviews, rs2, today);
+                    if (weighted[0].StudentId != "s2" || weighted[0].Score != 4
+                        || weighted[1].StudentId != "s3" || weighted[1].Score != 4 || weighted[1].Rank != 1
+                        || weighted[2].StudentId != "s1" || weighted[2].Score != -1 || weighted[2].Rank != 3)
+                        throw new Exception("个人榜权重口径不符：" + weighted[0].Score + "/" + weighted[1].Score + "/" + weighted[2].Score);
+
+                    // 与小组得分一致：火箭组 = s1 + s2 的个人分之和
+                    var gs = global::ScheduleCore.Seat.SeatService.ComputeGroupScores(groups, reviews, rs, today);
+                    int gScore = gs.First(g => g.GroupId == gid).Score;
+                    int members = board.Where(x => x.GroupName == "火箭组").Sum(x => x.Score);
+                    if (gScore != members || gScore != 2)
+                        throw new Exception($"个人分之和应等于小组分：组 {gScore} / 个人合计 {members}");
+
+                    if (global::ScheduleCore.Seat.SeatService.ComputeStudentScores(new global::ScheduleCore.Seat.SeatRoster(), groups, reviews, rs, today).Count != 0)
+                        throw new Exception("空名单个人榜应为空");
+
+                    // ④ 点评面板第三个页签「个人榜」：可切换 / 可展开收起
+                    var sp = new SeatPage();
+                    sp.DiagSetReviewTab("students");
+                    if (sp.DiagReviewTab != "students") throw new Exception("点评面板应能切到个人榜页签");
+                    if (sp.DiagStudentBoardExpanded) throw new Exception("个人榜默认应先只显示前 10 名");
+                    sp.DiagToggleStudentBoardExpand();
+                    if (!sp.DiagStudentBoardExpanded) throw new Exception("个人榜展开全部应以切换状态生效");
+                    sp.DiagSetReviewTab("scores");
+                    if (sp.DiagReviewTab != "scores") throw new Exception("小组得分页签应仍可切换");
+                    sp.DiagSetReviewTab("cards");
+                    if (sp.DiagReviewTab != "cards") throw new Exception("点评卡片页签应仍可切换");
+                    return null;
+                }
+                finally
+                {
+                    try
+                    {
+                        st.ClassroomHandleMode = prevMode;
+                        st.ShowClassroomHandle = prevShow;
+                        if (diagCopy) Store.SaveSettings(st);
+                        if (prevUser != null) UserSession.SignIn(prevUser); else UserSession.SignOut();
+                        if (diagCopy) Store.EnablePersistence = prevPersist;
+                    }
+                    catch { }
+                }
+            });
+            Check("r3xx 修复：重复讲台侧加座区保存不再抛「ex:pl:1 已存在」", () =>
+            {
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                page.DiagDuplicatePodiumZones();
+                if (page.DiagExtraZoneCount("podium-left") < 2) throw new Exception("未造出重复讲台左区");
+                page.DiagApplyPodiumZones(2, 1);
+                if (page.DiagExtraZoneCount("podium-left") != 1 || page.DiagExtraZoneCount("podium-right") != 1)
+                    throw new Exception("保存后讲台侧加座区未去重");
+                if (page.DiagDuplicateCellIndexCount != 0) throw new Exception("重建后仍有重复座槽索引");
+                return w;
+            });
+            Check("r331 侧栏改回常驻不悬浮：默认只剩图标，只靠顶栏图标展开 / 收起", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1000, Height = 680
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    if (w.FindName("BtnNavToggle") == null) throw new Exception("顶栏标题前缺少侧栏展开 / 收起图标");
+                    var rail = w.FindName("NavRail") as System.Windows.FrameworkElement;
+                    if (rail == null) throw new Exception("NavRail 缺失");
+                    if (w.FindName("NavOverlayPopup") != null)
+                        throw new Exception("侧栏展开不应再用悬浮弹层（NavOverlayPopup 仍存在）");
+                    if (w.DiagNavOverlayOpen) throw new Exception("侧栏默认应收起（只剩图标）");
+                    if (Math.Abs(rail.Width - 56) > 0.1) throw new Exception("默认侧栏宽应为 56：" + rail.Width);
+                    if (w.DiagNavLabelVisible("NavBtnToday")) throw new Exception("默认收起态不该显示导航文字");
+                    // 顶栏图标点一下 → 展开（152px 完整导航，文字显示）
+                    w.DiagNavToggleClick();
+                    Pump();
+                    if (!w.DiagNavExpanded) throw new Exception("点顶栏图标没展开侧栏");
+                    if (Math.Abs(rail.Width - 152) > 0.1) throw new Exception("展开侧栏宽应为 152：" + rail.Width);
+                    if (!w.DiagNavLabelVisible("NavBtnToday")) throw new Exception("展开侧栏后导航文字没显示");
+                    // 展开态点侧栏导航：切页但侧栏保持展开（常驻栏不自动收起）
+                    w.DiagClickRailNav("appearance");
+                    Pump();
+                    if (w.DiagSelectedTab != 10) throw new Exception("点侧栏外观没切到外观页：" + w.DiagSelectedTab);
+                    if (!w.DiagNavExpanded) throw new Exception("切页后展开的侧栏不该自动收起");
+                    // 再点顶栏图标 → 收起（只剩图标、文字隐藏）
+                    w.DiagNavToggleClick();
+                    Pump();
+                    if (w.DiagNavExpanded) throw new Exception("再点顶栏图标没收起侧栏");
+                    if (Math.Abs(rail.Width - 56) > 0.1) throw new Exception("收起后侧栏宽应为 56：" + rail.Width);
+                    if (w.DiagNavLabelVisible("NavBtnToday")) throw new Exception("收起后导航文字没隐藏");
+                    // 收起态点侧栏图标直接切页，不会展开侧栏
+                    w.DiagClickRailNav("setting");
+                    Pump();
+                    if (w.DiagSelectedTab != 2) throw new Exception("收起态点侧栏设置没切到设置页：" + w.DiagSelectedTab);
+                    if (w.DiagNavExpanded) throw new Exception("收起态点侧栏不该自动展开");
+                    return w;
+                }
+                finally { try { w.Close(); } catch { } }
+            });
+            Check("r3xx 优化：随机抽人先动效扫卡、落到抽中学生姓名卡后才揭晓结果", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1000, Height = 680
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    w.DiagEnterSeat();
+                    Pump();
+                    if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                    var cells = page.DiagFirstOccupiedSeats;
+                    if (cells.Count < 2) throw new Exception("已排座学生不足 2 人");
+                    string sid = page.DiagStudentIdOf(cells[0]);
+                    if (sid.Length == 0) throw new Exception("取不到学生");
+                    page.DiagStartDrawAnimation(sid);
+                    if (!page.DiagDrawAnimating) throw new Exception("抽人动效没启动（姓名卡未测到尺寸）");
+                    if (page.DiagBatchCount != 0 || page.DiagPendingDrawCount != 1)
+                        throw new Exception("动效进行中提前揭晓 / 显示了抽中结果");
+                    page.DiagFinishDrawAnimation();
+                    if (page.DiagDrawAnimating || page.DiagPendingDrawCount != 0 || page.DiagBatchCount != 1)
+                        throw new Exception("落位后没把抽中学生揭晓为本批");
+                    return w;
+                }
+                finally { try { w.Close(); } catch { } }
+            });
+            Check("r3xx 优化：按表格位置排座识别加座带 / 讲台侧加座（方案甲）", () =>
+            {
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                var lay = page.DiagSeating;
+                global::ScheduleCore.Seat.SeatService.ApplyLayoutConfig(lay, 7, 7, 0, 1, 1, new[] { "0,6", "6,0" }); // 主阵列 6×6 + 右加座带 + 底加座排
+                lay.ExtraZones.Clear();
+                lay.ExtraZones.Add(new global::ScheduleCore.Seat.SeatExtraZone { Id = "pl", Name = "讲台左侧", Anchor = "podium-left", Slots = new() { "1", "1" } });
+                lay.ExtraZones.Add(new global::ScheduleCore.Seat.SeatExtraZone { Id = "pr", Name = "讲台右侧", Anchor = "podium-right", Slots = new() { "1" } });
+                global::ScheduleCore.Seat.SeatService.SyncExtraZoneCells(lay);
+                var roster = page.DiagRoster;
+                var people = roster.ActiveStudents.GroupBy(s => s.Name).Where(g => g.Count() == 1).Select(g => g.First()).Take(6).ToList();
+                if (people.Count < 6) throw new Exception("在读名单不足 6 个唯一姓名");
+                string N(int i) => people[i].Name;
+                string S(int i) => people[i].StudentId;
+                string csv = Path.Combine(Path.GetTempPath(), "uicheck_band_" + Guid.NewGuid().ToString("N") + ".csv");
+                try
+                {
+                    var lines = new[]
+                    {
+                        $"{N(0)},,,,,,{N(3)}",   // (0,0) 主阵列 · (0,6) 右加座带已标
+                        $",,,,,,{N(4)}",         // (1,6) 右加座带未标 → 待补标
+                        ",,,,,,",
+                        ",,,,,,",
+                        ",,,,,,",
+                        ",,,,,,",
+                        $"{N(2)},,,,,,",          // (6,0) 底加座排已标
+                        $"{N(5)},讲台,{N(1)}"     // 讲台行左右侧 → 讲台左侧槽 1 / 讲台右侧槽 1
+                    };
+                    File.WriteAllLines(csv, lines, new UTF8Encoding(false));
+                    var dlg = new SeatChartImportDialog(null, roster, lay, false);
+                    dlg.DiagSetCompress(false);
+                    dlg.DiagLoadCsv(csv);
+                    dlg.DiagSetFlip(false, false); // 本断言只验加座识别；讲台在下时的自动翻转由翻转断言覆盖
+                    string sum = dlg.DiagSummaryText;
+                    if (!sum.Contains("主阵列 1") || !sum.Contains("加座带 2") || !sum.Contains("讲台侧 2") || !sum.Contains("待补标加座 1"))
+                        throw new Exception("加座识别统计不对：" + sum);
+                    if (dlg.DiagPlacements.Count != 5) throw new Exception("未补标时可写人数不对：" + dlg.DiagPlacements.Count);
+                    if (dlg.DiagZonePreviewCount != 2) throw new Exception("讲台侧预览行数量不对");
+                    if (dlg.DiagPreviewCellCount == 0) throw new Exception("预览网格未绘制");
+                    dlg.DiagSetAutoMark(true);
+                    sum = dlg.DiagSummaryText;
+                    if (!dlg.DiagAutoMark || !sum.Contains("自动补标 1 格") || dlg.DiagPlacements.Count != 6)
+                        throw new Exception("勾选自动补标后统计不对：" + sum);
+                    var autoP = dlg.DiagPlacements.FirstOrDefault(p => p.StudentId == S(4));
+                    if (autoP == null || autoP.Kind != "band" || !autoP.NeedsMark)
+                        throw new Exception("待补标加座姓名没有自动补标标记");
+                    int before = roster.Students.Count;
+                    int placed = page.DiagApplyChartPlacements(dlg.DiagPlacements);
+                    if (placed != 6) throw new Exception("加座写入人数不对：" + placed);
+                    if (global::ScheduleCore.Seat.SeatService.CellOf(lay, global::ScheduleCore.Seat.SeatService.CellIndex(lay, 0, 0))?.StudentId != S(0)
+                        || global::ScheduleCore.Seat.SeatService.CellOf(lay, global::ScheduleCore.Seat.SeatService.CellIndex(lay, 0, 6))?.StudentId != S(3)
+                        || global::ScheduleCore.Seat.SeatService.CellOf(lay, global::ScheduleCore.Seat.SeatService.CellIndex(lay, 6, 0))?.StudentId != S(2))
+                        throw new Exception("主阵列 / 已标加座带座位没写入");
+                    if (!global::ScheduleCore.Seat.SeatService.IsExtraMarked(lay, 1, 6)
+                        || global::ScheduleCore.Seat.SeatService.CellOf(lay, global::ScheduleCore.Seat.SeatService.IndexAt(lay, 1, 6) ?? "?")?.StudentId != S(4))
+                        throw new Exception("未标加座格没自动补标并写入");
+                    if (global::ScheduleCore.Seat.SeatService.CellOf(lay, "ex:pl:1")?.StudentId != S(5)
+                        || global::ScheduleCore.Seat.SeatService.CellOf(lay, "ex:pr:1")?.StudentId != S(1))
+                        throw new Exception("讲台侧加座没写入");
+                    if (roster.Students.Count != before) throw new Exception("加座写入改动了学生名单");
+                    return w;
+                }
+                finally { try { File.Delete(csv); } catch { } }
+            });
+            Check("r329 优化：记录人弹窗自己输入名字常显 + 候选区可滚动自适应", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var many = Enumerable.Range(1, 30).Select(i => "任课老师" + i).ToList();
+                var h = SeatDialogs.BuildRecorderDialog(null,
+                    new global::ScheduleCore.Seat.SeatRecorder { TimetableTeacher = "班主任老师" },
+                    "2026-12-25 第 1 节 · 测试", many, new[] { "电教员甲" });
+                var w = h.Window;
+                w.ShowInTaskbar = false;
+                w.WindowStartupLocation = WindowStartupLocation.Manual;
+                w.Left = -3000; w.Top = -3000;
+                try
+                {
+                    w.Show();
+                    w.UpdateLayout();
+                    Pump();
+                    if (w.SizeToContent != SizeToContent.Height)
+                        throw new Exception("记录人弹窗没有按内容自适应高度");
+                    if (h.SectionsScroll.VerticalScrollBarVisibility != System.Windows.Controls.ScrollBarVisibility.Auto || h.SectionsScroll.MaxHeight <= 0)
+                        throw new Exception("候选区没放进可滚动容器");
+                    if (h.CustomBox.Visibility != Visibility.Visible || !h.CustomBox.IsVisible || !h.UseCustomBtn.IsVisible)
+                        throw new Exception("「自己输入名字」一行不是常显");
+                    if (h.SectionsScroll.ScrollableHeight <= 0)
+                        throw new Exception("候选很多时候选区没出现滚动（ScrollableHeight=0）");
+                    h.CustomBox.Text = "  临时记录员  ";
+                    h.UseCustomBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    Pump();
+                    if (h.Result == null || h.Result.Name != "临时记录员" || h.Result.Source != "manual"
+                        || !h.Result.Detail.Contains("手动"))
+                        throw new Exception("输入姓名后没按手动记录人生效：" + (h.Result?.Name ?? "null"));
+                    return null;
+                }
+                finally { try { w.Close(); } catch { } }
+            });
+            Check("r329 优化：随机抽中多人后勾选统一评价（默认全选 / 取消勾选不加分）", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1000, Height = 680
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    w.DiagEnterSeat();
+                    Pump();
+                    if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                    var cells = page.DiagFirstOccupiedSeats;
+                    if (cells.Count < 3) throw new Exception("已排座学生不足 3 人");
+                    var sids = cells.Take(3).Select(page.DiagStudentIdOf).ToList();
+                    if (sids.Any(s => s.Length == 0) || sids.Distinct().Count() < 3) throw new Exception("取不到 3 个不同学生");
+                    page.DiagStartDrawAnimation(sids[0], sids[1], sids[2]);
+                    page.DiagFinishDrawAnimation();
+                    page.DiagSetMode("review");
+                    Pump();
+                    if (page.DiagBatchCount != 3) throw new Exception("本批应为 3 人：" + page.DiagBatchCount);
+                    if (page.DiagBatchCheckedCount != 3) throw new Exception("新抽出本批应默认全选：" + page.DiagBatchCheckedCount);
+                    if (page.DiagExpandedCard != -1) throw new Exception("多人批复点时应全部收起、走统一评价卡");
+                    // 取消第 3 人勾选（没答对 → 本次不加分）
+                    page.DiagSetBatchCheckedAt(2, false);
+                    if (page.DiagBatchCheckedCount != 2) throw new Exception("取消勾选没生效");
+                    string tag = "r329批量回答正确";
+                    int before = page.DiagReviewEventCount;
+                    int n = page.DiagApplyBatchReview("praise", 2, tag);
+                    if (n != 2) throw new Exception("统一评价写入人数不对：" + n);
+                    if (page.DiagReviewEventCount != before + 2) throw new Exception("统一评价新增记录条数不对");
+                    var got = page.DiagReviewStudentIdsByTag(tag, 2);
+                    if (got.Count != 2 || !got.Contains(sids[0]) || !got.Contains(sids[1]) || got.Contains(sids[2]))
+                        throw new Exception("统一评价勾选 / 取消勾选落点不对");
+                    // r343：点评完成后自动取消选中（本批清空）
+                    if (page.DiagBatchCount != 0)
+                        throw new Exception("r343 统一评价后应自动取消选中，本批剩 " + page.DiagBatchCount);
+                    // 重新点选 3 人 → 一次记给 3 人（提醒 -1）
+                    foreach (var cc in cells.Take(3)) page.DiagClickCell(cc);
+                    Pump();
+                    if (page.DiagBatchCount != 3) throw new Exception("重新点选 3 人后本批应为 3：" + page.DiagBatchCount);
+                    page.DiagSetBatchCheckedAt(2, true);
+                    string tag2 = "r329批量全选";
+                    int before2 = page.DiagReviewEventCount;
+                    int n2 = page.DiagApplyBatchReview("reminder", 1, tag2);
+                    if (n2 != 3 || page.DiagReviewEventCount != before2 + 3)
+                        throw new Exception("全选统一评价人数不对：" + n2);
+                    // 逐人卡片仍可展开（渲染不抛错），也可再收起回到统一评价
+                    page.DiagExpandCard(0);
+                    if (page.DiagExpandedCard != 0) throw new Exception("逐人点评卡没展开");
+                    page.DiagExpandCard(-1);
+                    if (page.DiagExpandedCard != -1) throw new Exception("逐人点评卡没收起");
+                    return w;
+                }
+                finally { try { w.Close(); } catch { } }
+            });
+            Check("r3xx 优化：按表格位置排座支持上下 / 左右翻转与讲台方向自动识别", () =>
+            {
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                var names = page.DiagRoster.ActiveStudents.Take(7).Select(s => s.Name).ToArray();
+                if (names.Length < 7) throw new Exception("在读学生不足 7 人");
+                string csv = Path.Combine(Path.GetTempPath(), "uicheck_flip_" + Guid.NewGuid().ToString("N") + ".csv");
+                try
+                {
+                    File.WriteAllText(csv, $"{names[2]},{names[3]}\n{names[0]},{names[1]}\n", new UTF8Encoding(false));
+                    var dlg = new SeatChartImportDialog(null, page.DiagRoster, page.DiagSeating, false);
+                    dlg.DiagLoadCsv(csv);
+                    if (dlg.DiagFlipV || dlg.DiagFlipH) throw new Exception("无排数越界时不应自动翻转");
+                    dlg.DiagSetFlip(true, true);
+                    var p0 = dlg.DiagPlacements.FirstOrDefault(p => p.RawText == names[0]);
+                    if (p0 == null || p0.Row != 0 || p0.Col != 1)
+                        throw new Exception("上下 + 左右翻转映射不对");
+                    File.WriteAllText(csv, string.Join("\n", names.Reverse()) + "\n", new UTF8Encoding(false));
+                    var dlg2 = new SeatChartImportDialog(null, page.DiagRoster, page.DiagSeating, false);
+                    dlg2.DiagLoadCsv(csv);
+                    if (!dlg2.DiagFlipV || dlg2.DiagAutoNote.Length == 0)
+                        throw new Exception("源表排数越界时未自动上下翻转并提示");
+                    var autoFirst = dlg2.DiagPlacements.FirstOrDefault(p => p.RawText == names[0]);
+                    if (autoFirst == null || autoFirst.Row != 0 || autoFirst.Col != 0)
+                        throw new Exception("自动翻转后源表最后一排的姓名没落到主阵列第 1 排");
+                    return w;
+                }
+                finally { try { File.Delete(csv); } catch { } }
+            });
+            Check("r3xx 优化：专注同位置 / 固定不抽双向 / 标记笔 / 分数步进 / 全天导出 / 按位置排座", () =>
+            {
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                // 2 专注 / 退出专注都在工具条最左
+                if (page.DiagFocusToggleText != "⛶ 专注") throw new Exception("常态专注按钮文案 / 位置不对：" + page.DiagFocusToggleText);
+                w.DiagSetFocusMode(true);
+                if (page.DiagFocusToggleText != "‹ 退出专注") throw new Exception("专注态退出按钮文案 / 位置不对：" + page.DiagFocusToggleText);
+                w.DiagSetFocusMode(false);
+                if (page.DiagFocusToggleText != "⛶ 专注") throw new Exception("退出专注后按钮没还原");
+                // 3-1 固定不抽可设可取消
+                var cells = page.DiagFirstOccupiedSeats;
+                if (cells.Count == 0) throw new Exception("没有已排座学生可供诊断");
+                string c0 = cells[0], sid = page.DiagStudentIdOf(c0);
+                page.DiagFixedNotDrawn.Remove(sid);
+                page.DiagPickCell(c0); page.DiagMarkPickedFixed();
+                if (!page.DiagFixedNotDrawn.Contains(sid)) throw new Exception("没能把选中学生设为固定不抽");
+                page.DiagPickCell(c0); page.DiagMarkPickedFixed();
+                if (page.DiagFixedNotDrawn.Contains(sid)) throw new Exception("没能取消固定不抽");
+                // 4-1 标记笔刷状态（不再循环）
+                page.DiagSetMode("attendance");
+                page.DiagAttPen = "late";
+                page.DiagClickCell(c0);
+                if (page.DiagAttStatusOf(c0) != "late") throw new Exception("标记笔「迟到」没生效");
+                page.DiagAttPen = "absent";
+                page.DiagClickCell(c0);
+                if (page.DiagAttStatusOf(c0) != "absent") throw new Exception("标记笔「缺勤」没生效");
+                // 4-2 记录人候选：电教管理员来自用户表 Role=student
+                if (page.DiagRecorderCandidates.AvAdmins.Count == 0)
+                    throw new Exception("记录人候选里没有电教管理员");
+                // 4-3 全天考勤导出 + 异常底色加深
+                string dayCsv = page.DiagExportDayCsv();
+                if (!dayCsv.Contains("本节记录人") || !dayCsv.Contains("第 "))
+                    throw new Exception("全天考勤 CSV 列名不对：" + string.Join(" / ", dayCsv.Split('\n').Take(2)));
+                if (SeatPage.DiagAttendanceBgRgb != "FFE9C2/DCE8FA/FAD8D4")
+                    throw new Exception("异常考勤卡底色没加深：" + SeatPage.DiagAttendanceBgRgb);
+                // 5-2 点评分数步进（内联，无额外弹窗）
+                page.DiagReviewKind = "praise";
+                if (page.DiagAddReviewFor(c0, 3) != 3) throw new Exception("点评 3 分没记录到 ReviewEvent.Points");
+                // 3-2 按表格单元格位置排座解析
+                string csv = Path.Combine(Path.GetTempPath(), "uicheck_chart_" + Guid.NewGuid().ToString("N") + ".csv");
+                try
+                {
+                    File.WriteAllText(csv, "姓名\n" + page.DiagStudentNameOf(c0) + "\n", new UTF8Encoding(false));
+                    var places = SeatChartImportDialog.ParseTable(csv, page.DiagRoster);
+                    if (places.Count != 1 || places[0].Row != 0 || places[0].Col != 0 || places[0].StudentId != sid)
+                        throw new Exception("按表格位置排座解析结果不对：" + places.Count);
+                }
+                finally { try { File.Delete(csv); } catch { } }
+                return w;
+            });
+            // r338：四角加权角标（D1 加权分 / D2 0 分留空）+ 抽人 / 手选自动切回点评卡片 +
+            //       底部操作坞（正常 / 紧凑 / 专注 / 浮层嵌入）+ 导出座位表 xlsx
+            Check("r338 四角加权角标 / 抽人自动切页签 / 底部操作坞 / 导出座位表", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1366, Height = 768
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    w.DiagEnterSeat();
+                    Pump();
+                    if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                    var cells = page.DiagFirstOccupiedSeats;
+                    if (cells.Count < 2) throw new Exception("已排座学生不足 2 人，无法验四角");
+                    string c0 = cells[0], sid0 = page.DiagStudentIdOf(c0);
+                    if (sid0.Length == 0) throw new Exception("取不到座槽学生");
+                    // 找一个当前 0 分（无点评）的在座学生：先验 0 分留空，再给它加点评验加权分
+                    string zeroCell = "";
+                    foreach (var sc in page.DiagSeating.Cells)
+                    {
+                        if (string.IsNullOrEmpty(sc.StudentId)) continue;
+                        var zc = page.DiagCellCorners(sc.Index);
+                        if (zc.TopLeft.Length == 0 && zc.TopRight.Length == 0) { zeroCell = sc.Index; break; }
+                    }
+                    if (zeroCell.Length == 0) throw new Exception("找不到 0 分学生（诊断数据里所有在座学生都已有点评）");
+                    int beforeReviews = page.DiagReviewEventCount;
+                    var prevWeights = page.DiagWeights;
+
+                    try
+                    {
+                        page.DiagSetMode("seat");
+                        page.DiagSetWeights(1, -1);
+                        Pump();
+
+                        // ① 座位查看态底坞（1366 宽，非紧凑）：原页头工具整行迁到底部
+                        string[] seatViewBtns = { "座位", "考勤", "点评", "调整座位", "更多设置", "分组方案", "导入 / 排座", "导出座位表" };
+                        foreach (var b in seatViewBtns)
+                            if (!page.DiagHasDockButton(b))
+                                throw new Exception("座位查看底坞缺少「" + b + "」（实际：" + string.Join(" | ", page.DiagDockButtons) + "）");
+                        if (page.DiagFocusToggleText != "⛶ 专注") throw new Exception("专注按钮应在底坞：" + page.DiagFocusToggleText);
+                        if (page.DiagDockCompact) throw new Exception("1366 宽座位查看底坞不应紧凑折叠");
+                        if (page.DiagPageHeadChildCount != 1)
+                            throw new Exception("页头应只剩 1 条标题信息行（不再放模式分段 / 工具按钮）：" + page.DiagPageHeadChildCount);
+                        // r339/r340：统计在页头与标题同行，括号说明改小问号悬停；底坞状态行只留浅灰状态消息
+                        if (!page.DiagHeadStatsText.Contains("已排座") || page.DiagHeadStatsText.Contains("无座位"))
+                            throw new Exception("r340 页头统计应含「已排座」且括号说明已改小问号：[" + page.DiagHeadStatsText + "]");
+                        if (!page.DiagHeadStatsTip.Contains("虚线 = 空位"))
+                            throw new Exception("r340 页头小问号悬停说明缺失：[" + page.DiagHeadStatsTip + "]");
+                        if (page.DiagStatusText.Contains("已排座"))
+                            throw new Exception("r339 底坞状态栏不应再显示统计（应已移到页头）：[" + page.DiagStatusText + "]");
+
+                        // ② 四角角标：D2 0 分留空；D1 加权分随权重变化；左下小组 / 右下编号
+                        var z0 = page.DiagCellCorners(zeroCell);
+                        if (z0.TopLeft.Length != 0 || z0.TopRight.Length != 0)
+                            throw new Exception("D2：0 分应留空（实际左上「" + z0.TopLeft + "」/ 右上「" + z0.TopRight + "」）");
+                        if (z0.BottomLeft.Length == 0) throw new Exception("左下角标应显示分组方案（未分组也显示「未分组」）");
+                        page.DiagAddReviewRaw(zeroCell, "praise", 2);
+                        page.DiagAddReviewRaw(zeroCell, "reminder", 1);
+                        var z1 = page.DiagCellCorners(zeroCell);
+                        if (z1.TopLeft != "表扬 +2")
+                            throw new Exception("左上角标应为表扬加权分「表扬 +2」，实际「" + z1.TopLeft + "」");
+                        if (z1.TopRight != "提醒 -1")
+                            throw new Exception("右上角标应为提醒加权分「提醒 -1」，实际「" + z1.TopRight + "」");
+                        if (!z1.BottomLeft.Any(ch => ch >= 0x4E00))
+                            throw new Exception("左下角标应为小组名：" + z1.BottomLeft);
+                        if (z1.BottomRight.Length > 0 && !z1.BottomRight.EndsWith("号", StringComparison.Ordinal))
+                            throw new Exception("右下角标应为「N号」：" + z1.BottomRight);
+                        page.DiagSetWeights(2, -3);
+                        var zw = page.DiagCellCorners(zeroCell);
+                        if (zw.TopLeft != "表扬 +4" || zw.TopRight != "提醒 -3")
+                            throw new Exception("D1：角标数字应取加权得分（权重 2 / -3 → +4 / -3），实际 " + zw.TopLeft + " / " + zw.TopRight);
+                        page.DiagSetWeights(1, -1);
+
+                        // ③ 调整座位态：选中 ✓ 优先于其它状态；底坞换编辑分段（撤销 / 按表格排座 / 导出座位表 / 完成调整）
+                        page.DiagSetEditMode(true);
+                        page.DiagPickCell(zeroCell);
+                        Pump();
+                        var zEdit = page.DiagCellCorners(zeroCell);
+                        if (zEdit.Status != "✓") throw new Exception("编辑选中时顶部状态位应为 ✓（优先于加权分 / 编号）：" + zEdit.Status);
+                        if (zEdit.TopLeft != "表扬 +2" || zEdit.TopRight != "提醒 -1")
+                            throw new Exception("选中态不应改变四角角标：" + zEdit.TopLeft + "/" + zEdit.TopRight);
+                        string[] editBtns = { "调整座位", "两人对调", "两组对调", "两列对调", "两行对调", "点选", "撤销", "按表格 / 图片排座…", "导出座位表", "完成调整" };
+                        foreach (var b in editBtns)
+                            if (!page.DiagHasDockButton(b))
+                                throw new Exception("编辑态底坞缺少「" + b + "」（实际：" + string.Join(" | ", page.DiagDockButtons) + "）");
+                        page.DiagPickCell("");
+                        Pump();
+                        // r339：点座位选中的浅灰说明文字（「已选中 N 个座槽：…」）显示在底坞状态栏
+                        page.DiagClickCell(zeroCell);
+                        Pump();
+                        if (!page.DiagStatusText.Contains("已选中 1 个座槽"))
+                            throw new Exception("r339 状态栏应显示「已选中 1 个座槽：…」，实际：[" + page.DiagStatusText + "]");
+                        page.DiagPickCell("");
+                        page.DiagSetEditMode(false);
+                        Pump();
+
+                        // ④ 考勤页（宽屏）：r340 日期节次 / 考勤历史 / 导出上移页头紧跟统计，底坞留标记笔与高频操作
+                        page.DiagSetMode("attendance");
+                        Pump();
+                        foreach (var b in new[] { "全部到齐", "复制上一节" })
+                            if (!page.DiagHasDockButton(b))
+                                throw new Exception("考勤底坞缺少「" + b + "」（实际：" + string.Join(" | ", page.DiagDockButtons) + "）");
+                        foreach (var b in new[] { "记录管理", "导出 ▾" })
+                            if (!page.DiagHasHeadAction(b))
+                                throw new Exception("r342 考勤页头缺少「" + b + "」（实际：" + string.Join(" | ", page.DiagHeadActionButtons) + "）");
+                        if (page.DiagHasDockButton("记录管理") || page.DiagHasDockButton("导出 ▾") || page.DiagHasDockButton("考勤历史"))
+                            throw new Exception("r342 考勤日期 / 记录管理 / 导出应只在页头，底坞不重复");
+                        if (page.DiagHasDockButton("导出本节") || page.DiagHasDockButton("导出全天"))
+                            throw new Exception("D4：考勤两个导出应合并进「导出 ▾」下拉，不应再平铺");
+                        if (page.DiagDockCompact) throw new Exception("1366 宽考勤底坞不应紧凑折叠");
+
+                        // ⑤ 点评页（宽屏）：r340 点评设置 / 展示模式上移页头，统计后括号说明改小问号
+                        page.DiagSetMode("review");
+                        Pump();
+                        foreach (var b in new[] { "随机抽人", "范围：", "本轮进度", "重置本轮" })
+                            if (!page.DiagHasDockButton(b))
+                                throw new Exception("点评底坞缺少「" + b + "」（实际：" + string.Join(" | ", page.DiagDockButtons) + "）");
+                        foreach (var b in new[] { "点评设置", "展示模式" })
+                            if (!page.DiagHasHeadAction(b))
+                                throw new Exception("r340 点评页头缺少「" + b + "」（实际：" + string.Join(" | ", page.DiagHeadActionButtons) + "）");
+                        if (page.DiagHasDockButton("点评设置") || page.DiagHasDockButton("展示模式"))
+                            throw new Exception("r340 点评设置 / 展示模式应只在页头，底坞不重复");
+                        if (!page.DiagHeadStatsTip.Contains("顶部居中序号"))
+                            throw new Exception("r340 点评页头小问号悬停说明缺失：[" + page.DiagHeadStatsTip + "]");
+                        page.DiagSetReviewTab("students");
+                        if (page.DiagReviewTab != "students") throw new Exception("未切到个人榜页签");
+                        int drawnBefore = page.DiagBatchCount;
+                        page.DiagRunRandomDraw(2);
+                        if (page.DiagReviewTab != "cards")
+                            throw new Exception("在个人榜页签随机抽人后应自动切回「点评卡片」，实际停在：" + page.DiagReviewTab);
+                        if (page.DiagStudentBoardExpanded) throw new Exception("自动切回点评卡片时应收起个人榜展开态");
+                        if (page.DiagDrawAnimating) page.DiagFinishDrawAnimation();
+                        Pump();
+                        if (page.DiagBatchCount != 2)
+                            throw new Exception("抽人落位后本批应为 2 人（原 " + drawnBefore + "）：" + page.DiagBatchCount);
+                        string b0 = page.DiagBatchStudentIds[0];
+                        var bCell = page.DiagSeating.Cells.FirstOrDefault(c => c.StudentId == b0);
+                        if (bCell == null) throw new Exception("抽中学生找不到座槽");
+                        var bCi = page.DiagCellCorners(bCell.Index);
+                        if (bCi.Status != "1") throw new Exception("本批第 1 人顶部状态位应为序号 1：" + bCi.Status);
+                        // 右栏切到小组得分：左区仍保留本批序号（与 _reviewTab 解耦）
+                        page.DiagSetReviewTab("scores");
+                        if (page.DiagCellCorners(bCell.Index).Status != "1")
+                            throw new Exception("切到小组得分的页签后左区丢失了本批序号（左区不应依赖 _reviewTab）");
+                        // D3 手选：停在个人榜页签点座位 → 自动切回点评卡片
+                        string manualCell = "";
+                        foreach (var sc in page.DiagSeating.Cells)
+                        {
+                            if (string.IsNullOrEmpty(sc.StudentId)) continue;
+                            if (page.DiagBatchStudentIds.Contains(sc.StudentId)) continue;
+                            manualCell = sc.Index; break;
+                        }
+                        if (manualCell.Length == 0) throw new Exception("找不到本批之外的已排座学生");
+                        page.DiagSetReviewTab("students");
+                        page.DiagClickCell(manualCell);
+                        if (page.DiagReviewTab != "cards")
+                            throw new Exception("D3：在个人榜页签手动点座位后应自动切回点评卡片，实际：" + page.DiagReviewTab);
+                        if (page.DiagBatchCount != 3)
+                            throw new Exception("手选本批外学生后本批应为 3 人：" + page.DiagBatchCount);
+                        page.DiagSetReviewTab("cards");
+
+                        // ⑥ 专注模式：底坞换成底部居中悬浮操作坞（退出专注 + 分段 + 当前模式操作）
+                        w.DiagSetFocusMode(true);
+                        Pump();
+                        if (page.DiagFocusToggleText != "‹ 退出专注")
+                            throw new Exception("专注态底坞应给「‹ 退出专注」：" + page.DiagFocusToggleText);
+                        if (!page.DiagHasDockButton("退出专注") || !page.DiagHasDockButton("随机抽人"))
+                            throw new Exception("专注悬浮坞缺少退出 / 当前模式操作：" + string.Join(" | ", page.DiagDockButtons));
+                        w.DiagSetFocusMode(false);
+                        Pump();
+
+                        // ⑦ 窄屏 1024×640：底坞紧凑，「更多 ▾」收次要动作
+                        w.Width = 1024; w.Height = 640;
+                        w.UpdateLayout();
+                        Pump();
+                        page.DiagSetMode("attendance");
+                        Pump();
+                        if (!page.DiagDockCompact) throw new Exception("1024 宽考勤底坞应紧凑折叠");
+                        if (!page.DiagHasHeadAction("更多 ▾") || !page.DiagHasHeadAction("导出 ▾"))
+                            throw new Exception("r342 <1200 考勤页头应常显 导出 ▾，记录管理收进「更多 ▾」：" + string.Join(" | ", page.DiagHeadActionButtons));
+                        if (!page.DiagHasDateHeadButton)
+                            throw new Exception("r342 <1200 考勤日期节次应保留页头常显（不进「更多 ▾」）");
+                        if (!page.DiagHasDockButton("全部到齐") || !page.DiagHasDockButton("复制上一节"))
+                            throw new Exception("r342 窄屏考勤底坞仍应常显 全部到齐 / 复制上一节：" + string.Join(" | ", page.DiagDockButtons));
+                        if (page.DiagHasDockButton("导出 ▾") || page.DiagHasDockButton("记录管理") || page.DiagHasDockButton("考勤历史"))
+                            throw new Exception("窄屏考勤次要以页头「更多 ▾」为准，底坞不应重复：" + string.Join(" | ", page.DiagDockButtons));
+                        page.DiagSetMode("review");
+                        Pump();
+                        if (!page.DiagDockCompact) throw new Exception("1024 宽点评底坞应紧凑折叠");
+                        if (!page.DiagHasHeadAction("更多 ▾"))
+                            throw new Exception("r340 <1200 点评设置 / 展示模式应收进页头「更多 ▾」：" + string.Join(" | ", page.DiagHeadActionButtons));
+                        if (!page.DiagHasDockButton("随机抽人"))
+                            throw new Exception("窄屏点评底坞应常显随机抽人：" + string.Join(" | ", page.DiagDockButtons));
+                        if (page.DiagHasDockButton("点评设置") || page.DiagHasDockButton("展示模式"))
+                            throw new Exception("窄屏下点评设置 / 展示模式不应平铺：" + string.Join(" | ", page.DiagDockButtons));
+                        page.DiagSetMode("seat");
+                        page.DiagSetEditMode(true);
+                        Pump();
+                        if (!page.DiagDockCompact) throw new Exception("1024 宽调整座位底坞应紧凑折叠");
+                        if (!page.DiagHasDockButton("更多 ▾") || !page.DiagHasDockButton("完成调整") || !page.DiagHasDockButton("撤销"))
+                            throw new Exception("窄屏编辑底坞缺少 更多 ▾ / 完成调整 / 撤销：" + string.Join(" | ", page.DiagDockButtons));
+                        if (page.DiagHasDockButton("导出座位表") || page.DiagHasDockButton("按表格 / 图片排座…"))
+                            throw new Exception("窄屏编辑下次要动作（导出座位表 / 按表格排座）应收进「更多 ▾」");
+                        page.DiagSetEditMode(false);
+                        Pump();
+
+                        // ⑧ 导出座位表：可编辑 / 可打印 .xlsx（班级名 + 讲台 + 已排学生姓名 + 附注），读回校验
+                        string xlsx = Path.Combine(Path.GetTempPath(), "uicheck_seat_r338_" + Guid.NewGuid().ToString("N") + ".xlsx");
+                        try
+                        {
+                            string summary = page.DiagExportSeatXlsx(xlsx);
+                            if (!File.Exists(xlsx) || new FileInfo(xlsx).Length == 0)
+                                throw new Exception("导出座位表未生成文件：" + xlsx);
+                            if (!summary.Contains("已导出座位表") || !summary.Contains("主阵列"))
+                                throw new Exception("导出摘要不符：" + summary);
+                            using var wb = new ClosedXML.Excel.XLWorkbook(xlsx);
+                            if (!wb.Worksheets.Contains(global::ScheduleCore.Seat.SeatSheetExporter.SheetName))
+                                throw new Exception("导出 xlsx 缺少「座位表」工作表");
+                            var ws = wb.Worksheet(global::ScheduleCore.Seat.SeatSheetExporter.SheetName);
+                            var vals = ws.CellsUsed().Select(c => c.GetString() ?? "").Where(s => s.Length > 0).ToList();
+                            string allX = string.Join("\n", vals);
+                            if (!vals.Any(s => s == "讲　台")) throw new Exception("导出 xlsx 缺讲台行");
+                            string stuName = page.DiagStudentNameOf(c0);
+                            if (!vals.Any(s => s.Contains(stuName)))
+                                throw new Exception("导出 xlsx 未包含已排座学生姓名「" + stuName + "」");
+                            string clsName = page.DiagRoster.ClassName ?? "";
+                            if (clsName.Length > 0 && !vals.Any(s => s.Contains(clsName) && s.Contains("座位表")))
+                                throw new Exception("导出 xlsx 标题未包含班级名「" + clsName + "」");
+                            if (!allX.Contains("未排座学生")) throw new Exception("导出 xlsx 缺少未排座学生附注");
+                            if (allX.Contains("加座带（已标注") || allX.Contains("讲台左侧加座（") || allX.Contains("讲台右侧加座（"))
+                                throw new Exception("导出 xlsx 仍在文末单列加座节（r339 加座应原位显示）");
+                        }
+                        finally { try { File.Delete(xlsx); } catch { } }
+
+                        // ⑨ 课堂浮层嵌入态：外壳承载顶栏右侧（统计 + 日期/导出）与底坞左下两键/右下记录人返回；本页只给中间操作
+                        var op = new SeatPage();
+                        op.SetOverlayHost(true);
+                        op.DiagSetMode("attendance");
+                        if (op.DiagPageHeadChildCount != 0) throw new Exception("浮层嵌入态页头应为空");
+                        if (op.DiagFocusToggleText.Length != 0) throw new Exception("浮层嵌入态不应重复专注按钮");
+                        if (op.DiagDockButtons.Count > 0)
+                            throw new Exception("r340 浮层嵌入态不自己画底坞（由外壳承载）：" + string.Join(" | ", op.DiagDockButtons));
+                        if (!op.DiagOverlayTopButtons.Any(x => x.Contains("导出 ▾")) || !op.DiagOverlayMidButtons.Any(x => x.Contains("全部到齐")))
+                            throw new Exception("浮层嵌入态考勤顶栏右侧 / 底坞中间缺少操作：" + string.Join("|", op.DiagOverlayTopButtons) + " / " + string.Join("|", op.DiagOverlayMidButtons));
+                        if (op.DiagOverlayMidButtons.Any(x => x.Contains("记录人") || x.Contains("考勤历史")))
+                            throw new Exception("浮层嵌入态底坞不应重复记录人 / 考勤历史（由外壳给）");
+
+                        return w;
+                    }
+                    finally
+                    {
+                        try { page.DiagSetWeights(prevWeights.Praise, prevWeights.Remind); } catch { }
+                        try { page.DiagTrimReviews(beforeReviews); } catch { }
+                        try { page.DiagSetEditMode(false); } catch { }
+                        try { w.DiagSetFocusMode(false); } catch { }
+                    }
+                }
+                catch
+                {
+                    try { w.Close(); } catch { }
+                    throw;
+                }
             });
             Check("r255 悬浮开关搬到外观页且随状态变色", () =>
             {
@@ -2831,6 +4758,8 @@ public partial class App : System.Windows.Application
                     ("NavBtnContent", "内容", 5),
                     ("NavBtnMessage", "消息", 6),
                     ("NavBtnWeek", "课程表", 0),
+                    ("NavBtnSeat", "座位表", 15),
+                    ("NavBtnGrades", "成绩中心", 16),
                     ("NavBtnToday", "工作台", 9),
                 };
                 foreach (var (btn, title, tab) in cases)
@@ -4638,8 +6567,12 @@ public partial class App : System.Windows.Application
                 double capsLeft = capsRight - caps.ActualWidth;
                 if (ctxRight > capsLeft + 1)
                     throw new Exception($"上下文控件压在窗控按钮上：右沿 {ctxRight:0.#} > 按钮左沿 {capsLeft:0.#}");
-                if (ctx.ActualWidth < 200)
+                if (!BoardSyncService.IsClassroomMachine && ctx.ActualWidth < 200)
                     throw new Exception("上下文控件宽度异常：" + ctx.ActualWidth.ToString("0.#"));
+                // 教室机顶栏保持干净：上下文只留「⋯」入口或整组收起（由 UpdateModeIndicator 处理）
+                if (BoardSyncService.IsClassroomMachine && w.FindName("BtnMore") is System.Windows.FrameworkElement bm
+                    && bm.Visibility == Visibility.Visible)
+                    throw new Exception("教室机顶栏不该露出「⋯」更多菜单");
 
                 w.Close();
                 return null;
@@ -5769,11 +7702,12 @@ public partial class App : System.Windows.Application
                         throw new Exception("解锁后按钮没回到「编辑」态");
 
                     // ⑥ 浮起编辑 → 完整外壳回来；沉回 → 重新收窄
+                    // r3xx：常规顶栏 52→42，侧栏默认 56 图标窄栏
                     if (!svc.EnterEdit()) throw new Exception("浮起编辑失败");
-                    if (Math.Abs(titleBar.MinHeight - 52) > 0.1)
-                        throw new Exception("编辑态顶栏没恢复 52：" + titleBar.MinHeight);
-                    if (Math.Abs(navRail.MinWidth - 104) > 0.1)
-                        throw new Exception("编辑态侧栏没恢复 104：" + navRail.MinWidth);
+                    if (Math.Abs(titleBar.MinHeight - 42) > 0.1)
+                        throw new Exception("编辑态顶栏没恢复 42：" + titleBar.MinHeight);
+                    if (Math.Abs(navRail.MinWidth - 56) > 0.1)
+                        throw new Exception("编辑态侧栏没恢复 56：" + navRail.MinWidth);
                     if (subNav.Visibility != System.Windows.Visibility.Visible)
                         throw new Exception("编辑态二级条没回来，切不了子页");
                     if (dpSemester.Visibility != System.Windows.Visibility.Visible)
@@ -5791,9 +7725,9 @@ public partial class App : System.Windows.Application
                     // ⑦ 退出贴桌面 → 全部复原（含本来就 Collapsed 的「我的课表」不被弄出来）
                     w.StopDeskPin(save: false);
                     if (w.DiagChromeCollapsed) throw new Exception("退出后仍标记为收窄");
-                    if (Math.Abs(titleBar.MinHeight - 52) > 0.1)
+                    if (Math.Abs(titleBar.MinHeight - 42) > 0.1)
                         throw new Exception("退出后顶栏没复原：" + titleBar.MinHeight);
-                    if (Math.Abs(navRail.MinWidth - 104) > 0.1)
+                    if (Math.Abs(navRail.MinWidth - 56) > 0.1)
                         throw new Exception("退出后侧栏没复原：" + navRail.MinWidth);
                     if (subNav.Visibility != System.Windows.Visibility.Visible)
                         throw new Exception("退出后二级条没复原");
@@ -5805,7 +7739,7 @@ public partial class App : System.Windows.Application
                         throw new Exception("退出后「我的课表」被弄出来了（本来该是 Collapsed）");
                     if (Math.Abs(txtStatus.FontSize - 14) > 0.1)
                         throw new Exception("退出后底栏字号没复原：" + txtStatus.FontSize);
-                    if (Math.Abs(btnClose.Height - 52) > 0.1)
+                    if (Math.Abs(btnClose.Height - 42) > 0.1)
                         throw new Exception("退出后窗控件高度没复原：" + btnClose.Height);
                     if (actionBtn.Visibility != System.Windows.Visibility.Collapsed)
                         throw new Exception("退出后浮动入口应隐藏");
@@ -6608,16 +8542,17 @@ public partial class App : System.Windows.Application
             // 悬浮课表：手势与拖动逻辑都在这里，XAML 里的 Stylus 附加属性（关系统长按 / Flicks）
             // 也只有构造一次才能确认解析没问题。
             Check("ScheduleWindow", () => new ScheduleWindow());
-            // 内置快捷：十二个胶囊 + 按角色重排的那条链（缺一个按钮这里就报出来，别等用户发现少了入口）
-            Check("ScheduleWindow 内置快捷（十二个）", () =>
+            // 内置快捷：十四个胶囊（r335 加「座位 / 成绩」）+ 按角色重排的那条链（缺一个按钮这里就报出来，别等用户发现少了入口）
+            Check("ScheduleWindow 内置快捷（十四个）", () =>
             {
                 var w = new ScheduleWindow();
                 if (w.BtnQaHomework == null || w.BtnQaMissing == null || w.BtnQaNote == null
                     || w.BtnQaCountdown == null || w.BtnQaDuty == null || w.BtnQaSettings == null
                     || w.BtnQaWeek == null || w.BtnQaPublish == null || w.BtnQaInfo == null
                     || w.BtnQaHand == null || w.BtnQaNotice == null || w.BtnQaBoard == null
+                    || w.BtnQaSeat == null || w.BtnQaGrades == null
                     || w.BuiltinWrap == null)
-                    throw new Exception("内置快捷按钮缺失（板书 / 通知 / 黑板 等）");
+                    throw new Exception("内置快捷按钮缺失（板书 / 通知 / 黑板 / 座位 / 成绩 等）");
                 if (w.BuiltinWrap.Children.Count != QuickActionCatalog.All.Length)
                     throw new Exception("内置快捷按钮数量与目录不一致：" + w.BuiltinWrap.Children.Count);
                 return w;
@@ -8083,9 +10018,25 @@ public partial class App : System.Windows.Application
                 //   诊断模式 Store.SuppressWrites=true，只改窗口内存里的 _book，不会写盘。
                 var seedBook = (ScheduleCore.Models.UserBook)typeof(UserManagerWindow)
                     .GetField("_book", bf)!.GetValue(w)!;
+                // r333：数据副本里常见账号很少（只有管理员 / 一两个号），不再因「用户太少」跳过或 FAIL：
+                // 在窗口内存 _book 里补足诊断账号（诊断模式 Store.SuppressWrites=true，绝不写盘）。
                 var seedUsers = seedBook.Users
-                    .Where(u => u.Role != ScheduleCore.Models.UserRole.Admin).Take(2).ToList();
-                if (seedUsers.Count < 2) throw new Exception("用户太少，无法注入诊断科目");
+                    .Where(u => u.Role != ScheduleCore.Models.UserRole.Admin && u.Enabled).Take(2).ToList();
+                int inject = 0;
+                while (seedUsers.Count < 2 || seedBook.Users.Count(u => u.Role != ScheduleCore.Models.UserRole.Admin && u.Enabled) < 3)
+                {
+                    inject++;
+                    string uname = "diag_seed_" + inject;
+                    while (seedBook.Users.Any(u => string.Equals(u.Username, uname, StringComparison.OrdinalIgnoreCase)))
+                    { inject++; uname = "diag_seed_" + inject; }
+                    var nu = new ScheduleCore.Models.AppUser
+                    {
+                        Username = uname, DisplayName = "诊断账号" + inject,
+                        Role = ScheduleCore.Models.UserRole.SubjectTeacher, Enabled = true
+                    };
+                    seedBook.Users.Add(nu);
+                    if (seedUsers.Count < 2) seedUsers.Add(nu);
+                }
                 seedUsers[0].Subject = "诊断语文";
                 seedUsers[1].Subject = "诊断数学";
                 typeof(UserManagerWindow).GetMethod("RefreshSubjects", bf)!.Invoke(w, null);
@@ -8146,7 +10097,7 @@ public partial class App : System.Windows.Application
                 // ③ 多选后整批停用 → 再整批启用，状态必须回到原样。
                 //    这是"批量选择"的落点：只测选中不算数，得确认真的作用到每一个账号上。
                 //    ★ 只挑非管理员，避免撞上"最后一个管理员"的保护分支（那条会弹框）。
-                var targets = Store.LoadUsers().Users
+                var targets = seedBook.Users
                     .Where(u => u.Role != ScheduleCore.Models.UserRole.Admin && u.Enabled)
                     .Take(3).Select(u => u.Username).ToList();
                 if (targets.Count == 3)
@@ -14201,6 +16152,679 @@ public partial class App : System.Windows.Application
                 return null;
             });
 
+            // r342：底坞去状态行 + toast / 触屏取消加座 × / 抽人方式与加权 / 范围导出与一学期清理
+            Check("r342 底坞去状态行与toast / 触屏取消加座× / 抽人方式与权重 / 范围导出与学期清理", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                // ① 自然周 / 自然月 / 学期界
+                var wk = SeatR342.NaturalWeek(new DateTime(2026, 12, 26));
+                if (wk.From != new DateTime(2026, 12, 21) || wk.To != new DateTime(2026, 12, 27))
+                    throw new Exception("自然周应为周一~周日：" + wk.From + " ~ " + wk.To);
+                var mo = SeatR342.NaturalMonth(new DateTime(2026, 12, 26));
+                if (mo.From != new DateTime(2026, 12, 1) || mo.To != new DateTime(2026, 12, 31))
+                    throw new Exception("自然月应为 1 日~月末：" + mo.From + " ~ " + mo.To);
+                if (SeatR342.SemesterCutoff("2026-09-01", new DateTime(2026, 12, 26)) != new DateTime(2026, 9, 1))
+                    throw new Exception("学期界应取 SemesterStartMonday");
+                if (SeatR342.SemesterCutoff(null, new DateTime(2026, 12, 26)) != new DateTime(2026, 8, 8))
+                    throw new Exception("未设置学期应回退 140 天：" + SeatR342.SemesterCutoff(null, new DateTime(2026, 12, 26)));
+
+                // ② 抽人方式（全班 / 按小组每组 1 人 / 按层次）+ 放回 / 不放回 + 加权
+                var roster = new SeatRoster { ClassName = "诊断班" };
+                for (int i = 1; i <= 6; i++)
+                    roster.Students.Add(new SeatStudent { StudentId = "d" + i, StudentNo = "0" + i, Name = "学生" + i });
+                var seating = new SeatingLayout { Schema = 4, Cols = 3, Rows = 2, GroupCols = 1, GroupRows = 2 };
+                for (int r = 0; r < 2; r++)
+                    for (int c = 0; c < 3; c++)
+                        seating.Cells.Add(new SeatCell { Index = SeatService.CellIndex(seating, r, c), Row = r, Col = c, StudentId = "d" + (r * 3 + c + 1) });
+                var groups = new MemberGroupsFile
+                {
+                    ActiveSchemeId = "s1",
+                    Schemes =
+                    {
+                        new MemberGroupScheme
+                        {
+                            Id = "s1", Name = "诊断方案",
+                            Groups =
+                            {
+                                new MemberGroup { Id = "g1", Name = "1组", StudentIds = new List<string> { "d1", "d2", "d3" } },
+                                new MemberGroup { Id = "g2", Name = "2组", StudentIds = new List<string> { "d4", "d5", "d6" } }
+                            }
+                        }
+                    }
+                };
+                var sess = new AttendanceSession { SessionKey = "2026-12-26|1", Date = "2026-12-26", Period = 1 };
+                sess.Records["d3"] = new AttendanceRecord { Status = "leave" };
+                var rec = new SeatRecorder { Name = "诊断" };
+
+                var draw = new DrawFile();
+                var st = new SeatSettings();
+                var rng = new Random(12345);
+                var b1 = SeatR342.Draw(roster, seating, groups, sess, draw, st, 2, rec, "all", false, rng);
+                if (b1 == null || b1.StudentIds.Count != 2 || b1.StudentIds.Contains("d3"))
+                    throw new Exception("全班不放回抽 2 人应排除请假：[" + string.Join(",", b1?.StudentIds ?? new List<string>()) + "]");
+                var b2 = SeatR342.Draw(roster, seating, groups, sess, draw, st, 2, rec, "all", false, rng);
+                if (b2 == null || b2.StudentIds.Any(id => b1.StudentIds.Contains(id)))
+                    throw new Exception("不放回第二抽不应与第一抽重复");
+                var pRep = SeatR342.PoolOf(roster, seating, groups, sess, draw, st, true, "all");
+                if (pRep.Count != 5 || pRep.Contains("d3")) throw new Exception("放回池应含本轮已抽、只排除请假：" + pRep.Count);
+                var pNo = SeatR342.PoolOf(roster, seating, groups, sess, draw, st, false, "all");
+                if (pNo.Count != 1) throw new Exception("不放回剩余池应为 1 人：" + pNo.Count);
+                var drawG = new DrawFile();
+                var bg = SeatR342.Draw(roster, seating, groups, sess, drawG, new SeatSettings(), 0, rec, "group", false, new Random(7));
+                if (bg == null || bg.Count != 2) throw new Exception("按小组应每组 1 人共 2 人：" + (bg?.Count ?? 0));
+                if (!bg!.StudentIds.Any(x => x is "d1" or "d2") || !bg.StudentIds.Any(x => x is "d4" or "d5" or "d6"))
+                    throw new Exception("按小组应从两个小组各出 1 人：" + string.Join(",", bg.StudentIds));
+                var drawT = new DrawFile();
+                var bt = SeatR342.Draw(roster, seating, groups, sess, drawT, new SeatSettings { DrawTiers = new List<int> { 1 } }, 1, rec, "tier", false, new Random(3));
+                if (bt == null || bt.StudentIds.Count != 1 || (bt.StudentIds[0] != "d1" && bt.StudentIds[0] != "d4"))
+                    throw new Exception("按层次 1 号应只在 d1/d4 中抽：" + string.Join(",", bt?.StudentIds ?? new List<string>()));
+                int hit = 0;
+                for (int k = 0; k < 30; k++)
+                {
+                    var dd = new DrawFile();
+                    var s4 = new SeatSettings { DrawStudentWeights = new Dictionary<string, double> { ["d5"] = 10 } };
+                    var bb = SeatR342.Draw(roster, seating, groups, sess, dd, s4, 1, rec, "all", false, new Random(100 + k));
+                    if (bb != null && bb.StudentIds.Count == 1 && bb.StudentIds[0] == "d5") hit++;
+                }
+                if (hit < 15) throw new Exception("加权后 d5(×10) 命中次数偏低：" + hit + "/30");
+                double eff = SeatR342.WeightOf(new SeatSettings
+                {
+                    DrawTierWeights = new Dictionary<string, double> { ["1"] = 0.5 },
+                    DrawStudentWeights = new Dictionary<string, double> { ["d1"] = 2 }
+                }, groups, "d1");
+                if (Math.Abs(eff - 1.0) > 1e-9) throw new Exception("有效权重应为 层次 0.5 × 个人 2 = 1，实际 " + eff);
+                // r343：按层次默认不选中任何组内编号 → 未勾选时不可抽
+                if (SeatR342.PoolOf(roster, seating, groups, sess, new DrawFile(), new SeatSettings(), false, "tier").Count != 0)
+                    throw new Exception("按层次未勾选组内编号时不应有可抽学生");
+
+                // ③ 范围导出 + 一学期清理
+                var att = new AttendanceFile();
+                att.Sessions.Add(new AttendanceSession { SessionKey = "2026-12-26|1", Date = "2026-12-26", Period = 1, Subject = "数学" });
+                att.Sessions[0].Records["d1"] = new AttendanceRecord { Status = "late" };
+                att.Sessions.Add(new AttendanceSession { SessionKey = "2026-08-01|1", Date = "2026-08-01", Period = 1, Subject = "语文" });
+                string csvA = SeatR342.ExportAttendanceRangeCsv(roster, att, new DateTime(2026, 12, 1), new DateTime(2026, 12, 31));
+                if (!csvA.Contains("2026-12-26,1,数学,01,学生1,迟到") || csvA.Contains("2026-08-01"))
+                    throw new Exception("考勤范围导出应只含范围内节次且带状态");
+                int rowsA = csvA.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+                if (rowsA != 7) throw new Exception("考勤范围导出应为 1 表头 + 6 生 = 7 行，实际 " + rowsA);
+                var rv = new ReviewsFile();
+                rv.Events.Add(new ReviewEvent { Id = "e1", StudentId = "d1", Kind = "praise", Points = 2, Tag = "主动发言", Text = "很好", Recorder = rec, CreatedAt = new DateTime(2026, 12, 26, 10, 0, 0) });
+                rv.Events.Add(new ReviewEvent { Id = "e2", StudentId = "d2", Kind = "reminder", Points = 1, Recorder = rec, CreatedAt = new DateTime(2026, 12, 26, 11, 0, 0), Revoked = true });
+                rv.Events.Add(new ReviewEvent { Id = "e3", StudentId = "d2", Kind = "praise", Points = 1, Recorder = rec, CreatedAt = new DateTime(2026, 8, 1, 9, 0, 0) });
+                string csvR = SeatR342.ExportReviewsRangeCsv(roster, rv, new DateTime(2026, 12, 1), new DateTime(2026, 12, 31));
+                if (!csvR.Contains("学生1,表扬,主动发言,很好") || csvR.Contains("学生2"))
+                    throw new Exception("点评范围导出应只含范围内有效记录（逻辑删除与范围外不导出）");
+                if (SeatR342.OverdueSessions(att, new DateTime(2026, 9, 1)).Count != 1) throw new Exception("超期考勤节数应为 1");
+                if (SeatR342.OverdueReviews(rv, new DateTime(2026, 9, 1)).Count != 1) throw new Exception("超期点评条数应为 1");
+                if (SeatR342.PurgeAttendanceBefore(att, new DateTime(2026, 9, 1)) != 1 || att.Sessions.Count != 1)
+                    throw new Exception("清理超期考勤应物理删除 1 节");
+                if (SeatR342.PurgeReviewsBefore(rv, new DateTime(2026, 9, 1)) != 1 || rv.Events.Count != 2)
+                    throw new Exception("清理超期点评应物理删除 1 条");
+
+                // ④ 界面：底坞一行化 + toast / × 角标 / 窄屏考勤常显
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1366, Height = 768
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    w.DiagEnterSeat();
+                    Pump();
+                    if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                    page.DiagSetMode("seat");
+                    page.DiagSetEditMode(true);
+                    page.UpdateLayout();
+                    Pump();
+                    if (page.DiagToastText.Length == 0) throw new Exception("操作反馈应走 toast（当前为空）");
+                    if (page.DiagDockHeight > 92)
+                        throw new Exception("底坞应只剩一行操作（无状态行），实际高 " + page.DiagDockHeight.ToString("0"));
+                    string bandIdx = "";
+                    int br = -1, bc = -1;
+                    for (int r = 0; r < page.DiagSeating.Rows && bandIdx.Length == 0; r++)
+                        for (int c = 0; c < page.DiagSeating.Cols; c++)
+                        {
+                            if (!SeatService.IsBandCell(page.DiagSeating, r, c) || SeatService.IsMainCell(page.DiagSeating, r, c)) continue;
+                            string idx = SeatService.CellIndex(page.DiagSeating, r, c);
+                            if (SeatService.CellOf(page.DiagSeating, idx) != null) continue;
+                            br = r; bc = c; bandIdx = idx; break;
+                        }
+                    if (bandIdx.Length > 0)
+                    {
+                        int beforeBadges = page.DiagBandBadgeCount;
+                        var mk = page.DiagMarkBand(br, bc, true); Pump();
+                        if (!mk.Ok) throw new Exception("标注加座失败：" + mk.Msg);
+                        if (page.DiagBandBadgeCount != beforeBadges + 1)
+                            throw new Exception("已标加座空位卡应多出 1 个 × 角标，实际 " + page.DiagBandBadgeCount + "（标注前 " + beforeBadges + "）");
+                        page.DiagUnmarkBandByCell(bandIdx); Pump();
+                        if (page.DiagBandBadgeCount != beforeBadges)
+                            throw new Exception("取消加座后 × 角标应消失：" + page.DiagBandBadgeCount + " vs " + beforeBadges);
+                        if (!page.DiagToastText.Contains("取消加座标注"))
+                            throw new Exception("取消加座后 toast 未反馈：" + page.DiagToastText);
+                    }
+                    page.DiagSetEditMode(false); Pump();
+                    w.Width = 1024; w.Height = 640; w.UpdateLayout(); Pump();
+                    page.DiagSetMode("attendance"); Pump();
+                    if (!page.DiagHasDateHeadButton) throw new Exception("窄屏考勤日期节次应保留页头常显");
+                    if (!page.DiagHasHeadAction("更多 ▾") || !page.DiagHasHeadAction("导出 ▾"))
+                        throw new Exception("窄屏考勤页头应有 导出 ▾ / 更多 ▾：" + string.Join(" | ", page.DiagHeadActionButtons));
+                    if (!page.DiagHasDockButton("复制上一节") || !page.DiagHasDockButton("全部到齐"))
+                        throw new Exception("窄屏考勤底坞应常显 全部到齐 / 复制上一节：" + string.Join(" | ", page.DiagDockButtons));
+                    // r345：记录管理筛选 UI 探针（窗口打开期间改筛选→重绘→核对条数/行数，结束恢复默认）
+                    page.DiagRecFilterProbe = () =>
+                    {
+                        var f = page.DiagRecFilter!;
+                        var rb = page.DiagRecRebuild!;
+                        var setTab = page.DiagRecSetTab!;
+                        var attD = page.DiagAttendance;
+                        var revD = page.DiagReviews;
+                        int allStu = page.DiagRoster.ActiveStudents.Count;
+                        if (page.DiagRecAttSessions != attD.Sessions.Count)
+                            throw new Exception("考勤页签默认应列出全部节次：" + page.DiagRecAttSessions + " / " + attD.Sessions.Count);
+                        if (page.DiagRecAttRows.Count != allStu)
+                            throw new Exception("考勤页签默认应列出全部学生：" + page.DiagRecAttRows.Count + " / " + allStu);
+                        int expAbn = attD.Sessions.Count(s => s.Records.Values.Any(r => SeatRecordFilters.IsAbnStatus(r.Status)));
+                        f.AttOnlyAbn = true; rb();
+                        if (page.DiagRecAttSessions != expAbn)
+                            throw new Exception("只看有异常筛出的节数不符：" + page.DiagRecAttSessions + " / " + expAbn);
+                        if (page.DiagRoster.ActiveStudents.Count > 0)
+                        {
+                            string sid = page.DiagRoster.ActiveStudents[0].StudentId;
+                            f.ResetAtt(); f.AttStudentId = sid; rb();
+                            int expSid = attD.Sessions.Count(s => s.Records.TryGetValue(sid, out var rs) && SeatRecordFilters.IsAbnStatus(rs.Status));
+                            if (page.DiagRecAttSessions != expSid)
+                                throw new Exception("按学生筛异常节数不符：" + page.DiagRecAttSessions + " / " + expSid);
+                            var tlD = SeatRecordFilters.StudentAbnormalTally(attD.Sessions, sid, "all", null, null);
+                            if (tlD.Late + tlD.Leave + tlD.Absent != expSid)
+                                throw new Exception("学生异常次数合计应与筛出节数一致：" + (tlD.Late + tlD.Leave + tlD.Absent) + " / " + expSid);
+                        }
+                        f.ResetAtt(); f.AttKeyword = "不可能命中的关键字zzz"; rb();
+                        if (page.DiagRecAttSessions != 0) throw new Exception("考勤关键词无命中应筛出 0 节：" + page.DiagRecAttSessions);
+                        f.ResetAtt(); rb();
+                        if (page.DiagRecAttSessions != attD.Sessions.Count)
+                            throw new Exception("清空筛选后考勤应恢复全部节次：" + page.DiagRecAttSessions + " / " + attD.Sessions.Count);
+                        f.AttStuOnlyNon = true; rb();
+                        if (page.DiagRecAttRows.Any(x => x.Status == "present"))
+                            throw new Exception("右侧「只看非出勤」不应含出勤学生");
+                        f.AttStuKeyword = "不存在的学生zzz"; rb();
+                        if (page.DiagRecAttRows.Count != 0) throw new Exception("右侧学生关键词无命中应为 0 行：" + page.DiagRecAttRows.Count);
+                        f.AttStuKeyword = ""; f.AttStuOnlyNon = false; rb();
+                        if (page.DiagRecAttRows.Count != allStu) throw new Exception("清掉右侧学生筛选后应恢复全员：" + page.DiagRecAttRows.Count + " / " + allStu);
+                        if (revD.Events.Count == 0 && page.DiagRoster.ActiveStudents.Count >= 2)
+                        {
+                            string a0 = page.DiagRoster.ActiveStudents[0].StudentId, a1 = page.DiagRoster.ActiveStudents[1].StudentId;
+                            revD.Events.Add(new ReviewEvent { Id = "diagf1", StudentId = a0, Kind = "praise", Points = 2, Tag = "诊断筛选", Text = "关键词甲", Recorder = new SeatRecorder { Name = "记录人甲" }, CreatedAt = DateTime.Today.AddHours(8) });
+                            revD.Events.Add(new ReviewEvent { Id = "diagf2", StudentId = a1, Kind = "reminder", Points = 1, Tag = "诊断筛选", Text = "关键词乙", Recorder = new SeatRecorder { Name = "记录人乙" }, CreatedAt = DateTime.Today.AddDays(-10) });
+                            revD.Events.Add(new ReviewEvent { Id = "diagf3", StudentId = a0, Kind = "praise", Points = 3, Tag = "诊断筛选", Text = "关键词丙", Recorder = new SeatRecorder { Name = "记录人甲" }, CreatedAt = DateTime.Today.AddDays(-40), Revoked = true, RevokedBy = "诊断" });
+                            revD.Events.Add(new ReviewEvent { Id = "diagf4", StudentId = a1, Kind = "praise", Points = 1, Tag = "诊断筛选", Text = "关键词甲", Recorder = new SeatRecorder { Name = "记录人甲" }, CreatedAt = DateTime.Today.AddDays(-40) });
+                        }
+                        setTab("rev");
+                        f.ResetRev(); rb();
+                        if (page.DiagRecRevCount != revD.Events.Count(e => !e.Revoked))
+                            throw new Exception("点评默认应只列有效条数：" + page.DiagRecRevCount + " / " + revD.Events.Count(e => !e.Revoked));
+                        f.RevDeleted = true; rb();
+                        if (page.DiagRecRevCount != revD.Events.Count)
+                            throw new Exception("显示已删除后应列出全部点评：" + page.DiagRecRevCount + " / " + revD.Events.Count);
+                        f.RevKind = "praise"; rb();
+                        if (page.DiagRecRevCount != revD.Events.Count(e => e.Kind == "praise"))
+                            throw new Exception("点评只看表扬条数不符：" + page.DiagRecRevCount);
+                        f.ResetRev(); rb();
+                        var recs = SeatRecordFilters.Recorders(revD.Events);
+                        if (recs.Count > 0)
+                        {
+                            f.RevRecorder = recs[0]; rb();
+                            int expRec = revD.Events.Count(e => !e.Revoked && (e.Recorder?.Display ?? "") == recs[0]);
+                            if (page.DiagRecRevCount != expRec)
+                                throw new Exception("点评按记录人筛条数不符：" + page.DiagRecRevCount + " / " + expRec);
+                        }
+                        f.ResetRev(); f.RevKeyword = "不可能命中的关键字zzz"; rb();
+                        if (page.DiagRecRevCount != 0) throw new Exception("点评关键词无命中应为 0 条：" + page.DiagRecRevCount);
+                        f.ResetRev(); f.RevRange = "today"; rb();
+                        if (page.DiagRecRevCount != revD.Events.Count(e => !e.Revoked && e.CreatedAt.Date == DateTime.Today))
+                            throw new Exception("点评按今天筛条数不符：" + page.DiagRecRevCount);
+                        f.ResetRev(); rb();
+                        setTab("att");
+                        if (page.DiagRecAttSessions != attD.Sessions.Count)
+                            throw new Exception("探针结束回到考勤应恢复全部节次：" + page.DiagRecAttSessions);
+                        if (page.DiagRecAttRows.Count != allStu)
+                            throw new Exception("探针结束应恢复全员学生行：" + page.DiagRecAttRows.Count + " / " + allStu);
+                    };
+                    // 记录管理窗构建冒烟（考勤 / 点评两个页签自动展开后关闭）
+                    page.DiagRecordManagerAutoClose = true;
+                    page.OpenRecordManagerForDiag();
+                    Pump();
+                    page.DiagRecordManagerAutoClose = false;
+                    page.DiagRecFilterProbe = null;
+                    if (page.DiagRecordManagerError.Length > 0)
+                        throw new Exception("记录管理窗构建异常：" + page.DiagRecordManagerError);
+                    // r343：记录管理考勤页签应列出全部学生（不再只显示 14 人），且非出勤学生排在出勤学生之前
+                    if (page.DiagRecAttRows.Count != page.DiagRoster.ActiveStudents.Count)
+                        throw new Exception("考勤记录页签应列出全部学生：显示 " + page.DiagRecAttRows.Count + " / 名单 " + page.DiagRoster.ActiveStudents.Count);
+                    bool seenPresent = false;
+                    foreach (var (_, stt) in page.DiagRecAttRows)
+                    {
+                        if (stt == "present") seenPresent = true;
+                        else if (seenPresent) throw new Exception("非出勤学生应排在出勤学生之前：" + stt);
+                    }
+                    // 随机抽人弹窗构建冒烟（三种方式 + 快捷人数各切一遍后关闭，不真正抽取）
+                    SeatDrawDialog.DiagError = "";
+                    SeatDrawDialog.DiagSmoke = true;
+                    page.OpenDrawDialogForDiag();
+                    SeatDrawDialog.DiagSmoke = false;
+                    if (SeatDrawDialog.DiagError.Length > 0)
+                        throw new Exception("随机抽人弹窗构建异常：" + SeatDrawDialog.DiagError);
+                    // r344：展示模式悬浮窗（左置顶图钉 + 居中分段 + 右关闭；宽 304；底部 考勤 / 随机抽人 两入口）
+                    var stF = new SeatSettings();
+                    if (!stF.DisplayPinned) throw new Exception("展示悬浮窗置顶默认应为开");
+                    var rf = new ReviewsFile();
+                    if (page.DiagRoster.ActiveStudents.Count > 0)
+                        rf.Events.Add(new ReviewEvent
+                        {
+                            Id = "rf1", StudentId = page.DiagRoster.ActiveStudents[0].StudentId, Kind = "praise", Points = 2,
+                            Tag = "诊断", Recorder = new SeatRecorder { Name = "诊断" }, CreatedAt = DateTime.Now
+                        });
+                    SeatDisplayFloatWindow.DiagOpen(w, page.DiagRoster, rf, stF, page);
+                    Pump();
+                    var fw = SeatDisplayFloatWindow.DiagInstance;
+                    if (fw == null || !SeatDisplayFloatWindow.IsOpen) throw new Exception("展示悬浮窗未打开");
+                    if (Math.Abs(fw.Width - 252) > 0.5) throw new Exception("展示悬浮窗默认宽应为 252：" + fw.Width.ToString("0.#"));
+                    if (!fw.DiagPinned || !fw.Topmost) throw new Exception("展示悬浮窗默认应置顶");
+                    if (fw.DiagTabLabels != "小组/个人") throw new Exception("悬浮窗分段应为 小组 / 个人：" + fw.DiagTabLabels);
+                    if (!fw.DiagHasTopBarPinAndClose || !fw.DiagMinBeforeCloseCol)
+                        throw new Exception("r346 顶栏应含 ← 课件 / 轮播 / 置顶 / 最小化（在关闭前）/ 关闭");
+                    if (Math.Abs(fw.DiagScale - 1) > 0.001) throw new Exception("默认宽下缩放应为 1：" + fw.DiagScale.ToString("0.###"));
+                    double dockFont0 = fw.DiagDockFont, dockBtn0 = fw.DiagDockBtnHeight;
+                    if (fw.DiagDockButtonCount != 2) throw new Exception("悬浮窗底坞应有 考勤 / 点评 两个入口，实际 " + fw.DiagDockButtonCount);
+                    if (fw.DiagDockLabels != "考勤/点评") throw new Exception("r346 悬浮窗底坞按钮应为 考勤 / 点评：" + fw.DiagDockLabels);
+                    var fg = SeatStore.LoadMemberGroups();
+                    int expG = SeatService.ComputeGroupScores(fg, rf, stF, DateTime.Today).Count;
+                    if (fw.DiagTab != "scores" || fw.DiagRowCount != expG)
+                        throw new Exception("悬浮窗小组行数不符：显示 " + fw.DiagRowCount + " / 应为 " + expG);
+                    if (!fw.DiagRowsFit()) throw new Exception("小组得分行分数被截断或越出窗内：" + fw.DiagRowsIssue());
+                    fw.DiagSelectTab("students"); Pump();
+                    int expS = SeatService.ComputeStudentScores(page.DiagRoster, fg, rf, stF, DateTime.Today).Count;
+                    if (fw.DiagRowCount != expS)
+                        throw new Exception("悬浮窗个人榜行数应为全员：显示 " + fw.DiagRowCount + " / 名单 " + expS);
+                    if (!fw.DiagRowsFit()) throw new Exception("个人榜行分数被截断或越出窗内：" + fw.DiagRowsIssue());
+                    int expStu = page.DiagRoster.ActiveStudents.Count;
+                    if (expS != expStu) throw new Exception("个人榜应列出全部在册学生：" + expS + " / " + expStu);
+                    // r345：拖边调整宽高 → 字号与底坞按钮等比缩放、分数不截断、宽高记住
+                    fw.DiagSelectTab("scores"); Pump();
+                    fw.DiagSetSize(360, 560); Pump();
+                    if (Math.Abs(fw.DiagScale - 360.0 / 252) > 0.01) throw new Exception("加宽到 360 缩放比不符：" + fw.DiagScale.ToString("0.###"));
+                    if (fw.DiagDockFont <= dockFont0 + 0.01 || fw.DiagDockBtnHeight <= dockBtn0 + 0.01)
+                        throw new Exception($"加宽后底坞按钮/字号应变大：字 {dockFont0:0.#}->{fw.DiagDockFont:0.#} 高 {dockBtn0:0.#}->{fw.DiagDockBtnHeight:0.#}");
+                    if (!fw.DiagRowsFit()) throw new Exception("加宽后分数被截断或越界：" + fw.DiagRowsIssue());
+                    if (!fw.DiagManualHeight || Math.Abs(fw.Height - 560) > 0.5) throw new Exception("手动拖出的高度应保留：" + fw.Height.ToString("0.#"));
+                    if (Math.Abs(stF.DisplayFloatWidth - 360) > 0.01 || Math.Abs(stF.DisplayFloatHeight - 560) > 0.01)
+                        throw new Exception("宽高未写回设置：" + stF.DisplayFloatWidth + "x" + stF.DisplayFloatHeight);
+                    fw.DiagSetSize(210, 300); Pump();
+                    if (Math.Abs(fw.DiagScale - 210.0 / 252) > 0.01) throw new Exception("缩窄到 210 缩放比不符：" + fw.DiagScale.ToString("0.###"));
+                    if (fw.DiagDockFont >= dockFont0 - 0.01 || fw.DiagDockBtnHeight >= dockBtn0 - 0.01)
+                        throw new Exception($"缩窄后底坞按钮/字号应变小：字 {dockFont0:0.#}->{fw.DiagDockFont:0.#} 高 {dockBtn0:0.#}->{fw.DiagDockBtnHeight:0.#}");
+                    if (!fw.DiagRowsFit()) throw new Exception("缩窄到 210 后分数被截断或越界：" + fw.DiagRowsIssue());
+                    fw.DiagSetSize(252, 420); Pump();
+                    if (!fw.DiagRowsFit()) throw new Exception("恢复 252 宽后行异常：" + fw.DiagRowsIssue());
+                    fw.DiagTogglePin(); Pump();
+                    if (fw.DiagPinned || fw.Topmost || stF.DisplayPinned)
+                        throw new Exception("取消置顶未生效或未写回设置");
+                    fw.DiagTogglePin(); Pump();
+                    if (!fw.DiagPinned || !stF.DisplayPinned) throw new Exception("重新置顶未生效或未写回设置");
+                    fw.Close(); Pump();
+                    if (SeatDisplayFloatWindow.IsOpen) throw new Exception("关闭悬浮窗后仍判定为打开");
+                    // r346：展示窗独立化（与右下把手同级）：最小化在 ✕ 前、底坞 考勤/点评、与课堂浮层互斥、最小化回把手
+                    {
+                        ClassroomOverlayService.Hide(); Pump();
+                        SeatDisplayFloatWindow.DiagOpen(w, page.DiagRoster, rf, stF, page); Pump();
+                        var fd = SeatDisplayFloatWindow.DiagInstance;
+                        if (fd == null || !SeatDisplayFloatWindow.IsOpen || !ClassroomOverlayService.IsDisplayOpen || !ClassroomOverlayService.IsAnyOpen)
+                            throw new Exception("r346 展示窗未打开或 IsAnyOpen 判定不符");
+                        if (!fd.DiagMinBeforeCloseCol || !fd.DiagHasTopBarPinAndClose)
+                            throw new Exception("r346 顶栏最小化按钮应在关闭按钮前，且含 ← 课件 / 轮播 / 置顶");
+                        if (fd.DiagDockLabels != "考勤/点评" || fd.DiagDockButtonCount != 2)
+                            throw new Exception("r346 展示窗底坞应为 考勤 / 点评：" + fd.DiagDockLabels);
+                        if (fd.Owner != null)
+                            throw new Exception("r346 展示窗应为独立窗口（不挂 Owner）");
+                        fd.DiagClickMinimize(); Pump();
+                        if (SeatDisplayFloatWindow.IsOpen || ClassroomOverlayService.IsAnyOpen)
+                            throw new Exception("r346 点最小化后展示窗应关闭回把手（不应再算任一浮层开着）");
+                        // 底坞「点评」→ 进入悬浮座位表点评页，展示窗让位
+                        SeatDisplayFloatWindow.DiagOpen(w, page.DiagRoster, rf, stF, page); Pump();
+                        fd = SeatDisplayFloatWindow.DiagInstance!;
+                        fd.DiagClickDock(1); Pump();
+                        var owR = ClassroomOverlayService.DiagWindow;
+                        if (owR == null || !ClassroomOverlayService.IsOpen || owR.CurrentTab != "review")
+                            throw new Exception("r346 展示窗底坞「点评」应进入悬浮座位表点评页：" + (owR?.CurrentTab ?? "null"));
+                        if (SeatDisplayFloatWindow.IsOpen) throw new Exception("r346 进点评后展示窗应已最小化到把手");
+                        ClassroomOverlayService.Hide(); Pump();
+                        // 底坞「考勤」→ 进入悬浮座位表考勤页
+                        SeatDisplayFloatWindow.DiagOpen(w, page.DiagRoster, rf, stF, page); Pump();
+                        fd = SeatDisplayFloatWindow.DiagInstance!;
+                        fd.DiagClickDock(0); Pump();
+                        var owA = ClassroomOverlayService.DiagWindow;
+                        if (owA == null || !ClassroomOverlayService.IsOpen || owA.CurrentTab != "attendance")
+                            throw new Exception("r346 展示窗底坞「考勤」应进入悬浮座位表考勤页：" + (owA?.CurrentTab ?? "null"));
+                        if (SeatDisplayFloatWindow.IsOpen) throw new Exception("r346 进考勤后展示窗应已最小化到把手");
+                        // 悬浮座位表开着时点展示模式 → 展示窗打开、课堂浮层（座位表悬浮窗）同时收起
+                        if (ClassroomOverlayService.Show("attendance").Length != 0) throw new Exception("r346 重新打开课堂浮层失败");
+                        Pump();
+                        if (!ClassroomOverlayService.IsOpen) throw new Exception("r346 课堂浮层应已打开");
+                        SeatDisplayFloatWindow.DiagOpen(w, page.DiagRoster, rf, stF, page); Pump();
+                        if (ClassroomOverlayService.IsOpen || !SeatDisplayFloatWindow.IsOpen)
+                            throw new Exception("r346 打开展示窗应同时关闭课堂浮层（座位表悬浮窗）");
+                        // 反过来：展示窗开着时开课堂浮层 → 展示窗让位
+                        if (ClassroomOverlayService.Show("review").Length != 0 || SeatDisplayFloatWindow.IsOpen || !ClassroomOverlayService.IsOpen)
+                            throw new Exception("r346 打开课堂浮层时展示窗应让位并收起");
+                        // r346：课堂浮层全屏 / 取消全屏 / 拖边缩放
+                        var owF = ClassroomOverlayService.DiagWindow!;
+                        var hwndF = new System.Windows.Interop.WindowInteropHelper(owF).Handle;
+                        var scrF = ClassroomOverlayLayout.ScreenBoundsDipOf(hwndF);
+                        var waF = ClassroomOverlayLayout.WorkAreaDipOf(hwndF);
+                        if (!owF.DiagResizeZonesReady) throw new Exception("r346 浮层四边四角应备好 8 个拖拽热区");
+                        if (owF.DiagFullScreen || !owF.DiagFullBtnText.Contains("全屏") || owF.DiagFullBtnText.Contains("取消"))
+                            throw new Exception("r346 浮层默认应为 90% 非全屏、按钮文案「⛶ 全屏」：" + owF.DiagFullBtnText);
+                        var nbF = owF.DiagBounds;
+                        owF.DiagToggleFullScreen(); Pump();
+                        if (!owF.DiagFullScreen || !owF.DiagFullBtnText.Contains("取消全屏"))
+                            throw new Exception("r346 全屏后按钮应变为 取消全屏：" + owF.DiagFullBtnText);
+                        if (Math.Abs(owF.Width - scrF.Width) > 0.6 || Math.Abs(owF.Height - scrF.Height) > 0.6)
+                            throw new Exception($"r346 全屏尺寸应等于整屏 {scrF.Width}×{scrF.Height}，实际 {owF.Width}×{owF.Height}");
+                        owF.DiagToggleFullScreen(); Pump();
+                        if (owF.DiagFullScreen || !owF.DiagFullBtnText.Contains("⛶ 全屏"))
+                            throw new Exception("r346 取消全屏后按钮应还原：" + owF.DiagFullBtnText);
+                        var backF = owF.DiagBounds;
+                        if (Math.Abs(backF.X - nbF.X) > 0.6 || Math.Abs(backF.Y - nbF.Y) > 0.6
+                            || Math.Abs(backF.Width - nbF.Width) > 0.6 || Math.Abs(backF.Height - nbF.Height) > 0.6)
+                            throw new Exception($"r346 取消全屏应回到 90% 占位矩形 {nbF}，实际 {backF}");
+                        // 拖右边 +120 改宽 → 与纯函数一致
+                        owF.DiagResizeBy(2, 120, 0); Pump();
+                        var expF = ClassroomOverlayLayout.ResizeBounds(nbF, 2, 120, 0, waF);
+                        var gotF = owF.DiagBounds;
+                        if (Math.Abs(gotF.X - expF.X) > 0.6 || Math.Abs(gotF.Y - expF.Y) > 0.6
+                            || Math.Abs(gotF.Width - expF.Width) > 0.6 || Math.Abs(gotF.Height - expF.Height) > 0.6)
+                            throw new Exception($"r346 拖右边缩放矩形不符：期望 {expF}，实际 {gotF}");
+                        if (gotF.Width <= nbF.Width + 0.5)
+                            throw new Exception($"r346 拖右边 +120 后宽度应变大：{nbF.Width:0.#} -> {gotF.Width:0.#}");
+                        ClassroomOverlayService.Hide(); Pump();
+                    }
+                    // r345：记录管理筛选纯逻辑（合成数据：自然周/月、自定义、异常、按学生次数、点评各维）
+                    {
+                        var t0 = DateTime.Today;
+                        string Ds(DateTime d) => d.ToString("yyyy-MM-dd");
+                        var attS = new AttendanceFile();
+                        attS.Sessions.Add(new AttendanceSession { SessionKey = Ds(t0) + "|1", Date = Ds(t0), Period = 1, Subject = "数学", RecorderDefault = new SeatRecorder { Name = "张老师" } });
+                        attS.Sessions[0].Records["s1"] = new AttendanceRecord { Status = "present" };
+                        attS.Sessions[0].Records["s2"] = new AttendanceRecord { Status = "leave" };
+                        attS.Sessions.Add(new AttendanceSession { SessionKey = Ds(t0.AddDays(-1)) + "|2", Date = Ds(t0.AddDays(-1)), Period = 2, Subject = "语文", RecorderDefault = new SeatRecorder { Name = "王老师" } });
+                        attS.Sessions[1].Records["s1"] = new AttendanceRecord { Status = "late" };
+                        attS.Sessions.Add(new AttendanceSession { SessionKey = Ds(t0.AddDays(-10)) + "|1", Date = Ds(t0.AddDays(-10)), Period = 1, Subject = "数学", RecorderDefault = new SeatRecorder { Name = "张老师" } });
+                        attS.Sessions[2].Records["s2"] = new AttendanceRecord { Status = "absent" };
+                        attS.Sessions.Add(new AttendanceSession { SessionKey = Ds(t0.AddDays(-40)) + "|1", Date = Ds(t0.AddDays(-40)), Period = 1, Subject = "英语", RecorderDefault = new SeatRecorder { Name = "赵老师" } });
+                        attS.Sessions[3].Records["s1"] = new AttendanceRecord { Status = "leave" };
+                        attS.Sessions.Add(new AttendanceSession { SessionKey = Ds(t0.AddDays(-2)) + "|3", Date = Ds(t0.AddDays(-2)), Period = 3, Subject = "体育", RecorderDefault = new SeatRecorder { Name = "孙老师" } });
+                        var fa = new SeatPage.RecFilterState();
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 5) throw new Exception("考勤筛选：全部应为 5 节");
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa)[0].Date != Ds(t0)) throw new Exception("考勤筛选应按日期倒序");
+                        fa.AttRange = "today";
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 1) throw new Exception("考勤筛选：今天应为 1 节");
+                        fa.AttRange = "week";
+                        var wkW = SeatR342.NaturalWeek(t0);
+                        int expW = attS.Sessions.Count(s => DateTime.Parse(s.Date) >= wkW.From && DateTime.Parse(s.Date) <= wkW.To);
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != expW) throw new Exception("考勤筛选：本周节数不符，应 " + expW);
+                        fa.AttRange = "month";
+                        int expM = attS.Sessions.Count(s => { var d = DateTime.Parse(s.Date); return d.Year == t0.Year && d.Month == t0.Month; });
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != expM) throw new Exception("考勤筛选：本月节数不符，应 " + expM);
+                        fa.AttRange = "custom"; fa.AttFrom = t0.AddDays(-11); fa.AttTo = t0.AddDays(-1);
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 3) throw new Exception("考勤筛选：自定义 [-11,-1] 应为 3 节（-1 / -2 / -10）");
+                        fa.ResetAtt(); fa.AttOnlyAbn = true;
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 4) throw new Exception("考勤筛选：只看有异常应为 4 节");
+                        fa.ResetAtt(); fa.AttKeyword = "数学";
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 2) throw new Exception("考勤关键词：数学应为 2 节");
+                        fa.ResetAtt(); fa.AttKeyword = "张老师";
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 2) throw new Exception("考勤关键词：张老师应为 2 节");
+                        fa.ResetAtt(); fa.AttKeyword = "不存在";
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 0) throw new Exception("考勤关键词：无命中应为 0 节");
+                        fa.ResetAtt(); fa.AttStudentId = "s2";
+                        if (SeatRecordFilters.AttendanceSessions(attS.Sessions, fa).Count != 2) throw new Exception("按学生 s2 异常应为 2 节（请假 + 缺勤）");
+                        var tS2 = SeatRecordFilters.StudentAbnormalTally(attS.Sessions, "s2", "all", null, null);
+                        if (tS2 != (0, 1, 1)) throw new Exception("s2 异常次数应为 请假1 缺勤1：" + tS2);
+                        var tS1 = SeatRecordFilters.StudentAbnormalTally(attS.Sessions, "s1", "all", null, null);
+                        if (tS1 != (1, 1, 0)) throw new Exception("s1 异常次数应为 迟到1 请假1：" + tS1);
+                        if (SeatRecordFilters.StudentAbnormalTally(attS.Sessions, "s1", "today", null, null) != (0, 0, 0)) throw new Exception("s1 今天应为无异常");
+                        if (SeatRecordFilters.StudentAbnormalTally(attS.Sessions, "s1", "custom", t0.AddDays(-11), t0.AddDays(-1)) != (1, 0, 0)) throw new Exception("s1 自定义区间应为迟到 1");
+                        var rost2 = new SeatRoster();
+                        rost2.Students.Add(new SeatStudent { StudentId = "s1", Name = "张三" });
+                        rost2.Students.Add(new SeatStudent { StudentId = "s2", Name = "李四" });
+                        var rvS = new ReviewsFile();
+                        rvS.Events.Add(new ReviewEvent { Id = "rf1", StudentId = "s1", Kind = "praise", Points = 2, Tag = "主动发言", Text = "回答很好", Recorder = new SeatRecorder { Name = "张老师" }, CreatedAt = t0.AddHours(9) });
+                        rvS.Events.Add(new ReviewEvent { Id = "rf2", StudentId = "s2", Kind = "reminder", Points = 1, Tag = "走神", Text = "注意听讲", Recorder = new SeatRecorder { Name = "李老师" }, CreatedAt = t0.AddHours(10) });
+                        rvS.Events.Add(new ReviewEvent { Id = "rf3", StudentId = "s1", Kind = "praise", Points = 1, Tag = "作业", Text = "工整", Recorder = new SeatRecorder { Name = "李老师" }, CreatedAt = t0.AddDays(-9) });
+                        rvS.Events.Add(new ReviewEvent { Id = "rf4", StudentId = "s2", Kind = "praise", Points = 1, Tag = "主动发言", Text = "已删", Recorder = new SeatRecorder { Name = "张老师" }, CreatedAt = t0.AddHours(11), Revoked = true });
+                        rvS.Events.Add(new ReviewEvent { Id = "rf5", StudentId = "s1", Kind = "praise", Points = 1, Tag = "作业", Text = "旧", Recorder = new SeatRecorder { Name = "张老师" }, CreatedAt = t0.AddDays(-40) });
+                        var fr = new SeatPage.RecFilterState();
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 4) throw new Exception("点评筛选：默认有效应为 4 条");
+                        fr.RevDeleted = true;
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 5) throw new Exception("点评筛选：显示已删除应为 5 条");
+                        fr.RevKind = "praise";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 4) throw new Exception("点评筛选：表扬+已删应为 4 条");
+                        fr.ResetRev(); fr.RevKind = "praise";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 3) throw new Exception("点评筛选：表扬有效应为 3 条");
+                        fr.ResetRev(); fr.RevRecorder = "李老师";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 2) throw new Exception("点评筛选：记录人李老师应为 2 条");
+                        fr.ResetRev(); fr.RevKeyword = "主动发言";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 1) throw new Exception("点评关键词：主动发言有效应为 1 条");
+                        fr.RevDeleted = true;
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 2) throw new Exception("点评关键词：主动发言含已删应为 2 条");
+                        fr.ResetRev(); fr.RevKeyword = "听讲";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 1) throw new Exception("点评关键词：内容命中应为 1 条");
+                        fr.ResetRev(); fr.RevKeyword = "李四";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 1) throw new Exception("点评关键词：学生姓名应为 1 条");
+                        fr.ResetRev(); fr.RevRange = "today";
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 2) throw new Exception("点评筛选：今天应为 2 条");
+                        fr.ResetRev(); fr.RevRange = "custom"; fr.RevFrom = t0.AddDays(-10); fr.RevTo = t0.AddDays(-1);
+                        if (SeatRecordFilters.ReviewEvents(rvS.Events, fr, rost2).Count != 1) throw new Exception("点评筛选：自定义 [-10,-1] 应为 1 条");
+                        var rcs = SeatRecordFilters.Recorders(rvS.Events);
+                        if (rcs.Count != 2 || !rcs.Contains("张老师") || !rcs.Contains("李老师")) throw new Exception("记录人下拉去重应为 张老师 / 李老师：" + string.Join(",", rcs));
+                    }
+                    return null;
+                }
+                finally { try { w.Close(); } catch { } }
+            });
+
+            // r341 P0~P3：备份空间治理（双上限 + 保护标记 / 座位去重 / 成绩 gzip / 插件注册表 / 启动清理）
+            string diagBakRoot = Path.Combine(Path.GetTempPath(), "cbbak-r341-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Check("r341 P0 备份策略预设与份数+容量双上限清理", () =>
+                {
+                    if (BackupPolicy.Classroom.CoreKeepCount != 10 || BackupPolicy.Teacher.CoreKeepCount != 20)
+                        throw new Exception("教室机 / 教师机预设不符");
+                    var pol = Store.GetBackupPolicy();
+                    if (!pol.AutoPrune) throw new Exception("默认应启用静默自动清理");
+                    string root = Path.Combine(diagBakRoot, "core");
+                    for (int i = 1; i <= 15; i++)
+                    {
+                        string d = Path.Combine(root, $"202612{i:00}-120000");
+                        Directory.CreateDirectory(d);
+                        File.WriteAllText(Path.Combine(d, "schedule.json"), new string('x', 4096));
+                        if (i == 3 || i == 8) BackupPruner.WriteTags(d, new[] { "owner=core", "protected" }, "受保护");
+                    }
+                    var prot = new[] { "20261203-120000", "20261208-120000", "20261215-120000" };
+                    var r = BackupPruner.PruneDirectories(root, 5, 64 * 1024, prot, 1, "core", true);
+                    var left = Directory.GetDirectories(root).Select(x => Path.GetFileName(x)).OrderBy(x => x).ToList();
+                    if (r.Deleted <= 0 || r.FreedBytes <= 0) throw new Exception("双上限清理未删除旧自动快照");
+                    foreach (var p in prot) if (!left.Contains(p)) throw new Exception("受保护或最新备份被误删：" + p);
+                    if (left.Count > 8) throw new Exception("清理后剩余过多：" + left.Count);
+                    return null;
+                });
+
+                Check("r341 P1 座位备份内容去重与 manifest 精确回滚", () =>
+                {
+                    string origDir = Store.AppDir;
+                    bool origPersist = Store.EnablePersistence;
+                    bool origSuppress = Store.SuppressWrites;
+                    try
+                    {
+                        Store.SetAppDir(Path.Combine(diagBakRoot, "seat"));
+                        Store.EnablePersistence = true;
+                        Store.SuppressWrites = false;
+                        var sr = new SeatRoster { ClassName = "测试班" };
+                        sr.Students.Add(new SeatStudent { StudentId = "S1", Name = "张三" });
+                        var sl = SeatStore.LoadSeating();
+                        if (!SeatStore.SaveRoster(sr) || !SeatStore.SaveSeating(sl))
+                            throw new Exception("座位测试数据写盘失败");
+                        string b1 = SeatStore.Backup("首次");
+                        string b2 = SeatStore.Backup("内容相同");
+                        if (string.IsNullOrEmpty(b1) || b1 != b2)
+                            throw new Exception("内容相同应复用备份目录：" + b1 + " vs " + b2);
+                        string mf1 = File.ReadAllText(Path.Combine(SeatStore.BackupDir, b1, "_manifest.txt"));
+                        if (!mf1.Contains("full=1") || !mf1.Contains("roster.json"))
+                            throw new Exception("首份应为完整快照");
+                        sl.Cols = 9;
+                        if (!SeatStore.SaveSeating(sl)) throw new Exception("改座位布局写盘失败");
+                        string b3 = SeatStore.Backup("两人对调前");
+                        if (string.IsNullOrEmpty(b3) || b3 == b1) throw new Exception("内容变化应新建备份目录");
+                        string mf3 = File.ReadAllText(Path.Combine(SeatStore.BackupDir, b3, "_manifest.txt"));
+                        if (!mf3.Contains("full=0") || !mf3.Contains("files=seating.json"))
+                            throw new Exception("变化快照应只含 seating.json：" + mf3);
+                        if (File.Exists(Path.Combine(SeatStore.BackupDir, b3, "roster.json")))
+                            throw new Exception("变化快照不应复制 roster.json");
+                        sl.Cols = 6; SeatStore.SaveSeating(sl);
+                        if (!SeatStore.Restore(b3) || SeatStore.LoadSeating().Cols != 9)
+                            throw new Exception("manifest 精确回滚失败");
+                        if (SeatStore.LoadRoster().Students.Count != 1)
+                            throw new Exception("精确回滚不应动名单");
+                        return null;
+                    }
+                    finally { Store.SetAppDir(origDir); Store.EnablePersistence = origPersist; Store.SuppressWrites = origSuppress; }
+                });
+
+                Check("r341 P2 成绩 gzip 滚动与读坏回退", () =>
+                {
+                    string origDir = Store.AppDir;
+                    bool origPersist = Store.EnablePersistence;
+                    bool origSuppress = Store.SuppressWrites;
+                    try
+                    {
+                        Store.SetAppDir(Path.Combine(diagBakRoot, "grades"));
+                        Store.EnablePersistence = true;
+                        Store.SuppressWrites = false;
+                        var book = GradeStore.NewBook();
+                        GradeStore.Save(book);      // 首次建主文件（还没有上一版可备份）
+                        GradeStore.Save(book);      // 生成第一份 gzip 备份
+                        string gz1 = Path.Combine(GradeStore.DataDir, "grades.bak-1.gz");
+                        if (!File.Exists(gz1)) throw new Exception("首份成绩备份未压缩落盘");
+                        if (new FileInfo(gz1).Length >= new FileInfo(GradeStore.GradePath).Length)
+                            throw new Exception("gzip 未减小体积");
+                        GradeStore.Save(book);      // 内容相同，不滚动
+                        if (File.Exists(Path.Combine(GradeStore.DataDir, "grades.bak-2.gz")))
+                            throw new Exception("内容相同不应滚动新备份");
+                        book.LastImportNote = "r341 诊断变化";
+                        GradeStore.Save(book);      // 写新主文件
+                        GradeStore.Save(book);      // 备份上一版有效数据并滚动第二份 gzip
+                        if (!File.Exists(Path.Combine(GradeStore.DataDir, "grades.bak-2.gz")))
+                            throw new Exception("内容变化应滚动第二份 gzip");
+                        GradeStore.InvalidateCache();
+                        File.WriteAllText(GradeStore.GradePath, "{坏掉的JSON");
+                        var recovered = GradeStore.Load();
+                        if (recovered == null || !recovered.LastImportNote.Contains("r341"))
+                            throw new Exception("成绩主文件损坏后未从 gzip 回退到最近有效版本");
+                        return null;
+                    }
+                    finally
+                    {
+                        Store.SetAppDir(origDir);
+                        Store.EnablePersistence = origPersist;
+                        Store.SuppressWrites = origSuppress;
+                        GradeStore.InvalidateCache();
+                    }
+                });
+
+                Check("r341 P3 备份注册表与独立插件模拟注册", () =>
+                {
+                    var cats = BackupRegistry.Categories();
+                    if (!cats.Any(c => c.OwnerId == "core") || !cats.Any(c => c.OwnerId == "seat"))
+                        throw new Exception("内建 core / seat 分类未注册");
+                    if (cats.Any(c => c.OwnerId == "plugin.demo"))
+                        throw new Exception("无插件时不应显示空插件分类卡");
+                    var plugin = new SimpleDirectoryBackupParticipant("plugin.demo", "演示插件",
+                        Path.Combine(diagBakRoot, "plugin-demo"));
+                    string bk = plugin.BackupNow("安装前存档");
+                    if (string.IsNullOrEmpty(bk)) throw new Exception("插件备份未落盘");
+                    BackupRegistry.Register(plugin);
+                    try
+                    {
+                        var demo = BackupRegistry.Categories().FirstOrDefault(c => c.OwnerId == "plugin.demo");
+                        if (demo == null || demo.Bytes <= 0)
+                            throw new Exception("模拟插件未进入统一容量视图");
+                    }
+                    finally { BackupRegistry.Unregister("plugin.demo"); }
+                    if (BackupRegistry.Categories().Any(c => c.OwnerId == "plugin.demo"))
+                        throw new Exception("注销插件后分类卡未消失");
+                    return null;
+                });
+
+                Check("r341 P3 启动清理 24h 以上 .tmp 残留", () =>
+                {
+                    string root = Path.Combine(diagBakRoot, "tmp");
+                    Directory.CreateDirectory(root);
+                    string old = Path.Combine(root, "old.json.tmp");
+                    string fresh = Path.Combine(root, "fresh.json.tmp");
+                    File.WriteAllText(old, "x"); File.WriteAllText(fresh, "x");
+                    File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddHours(-25));
+                    File.SetLastWriteTimeUtc(fresh, DateTime.UtcNow.AddMinutes(-5));
+                    int n = BackupPruner.CleanStaleTmp(new[] { root }, TimeSpan.FromHours(24));
+                    if (n != 1 || File.Exists(old) || !File.Exists(fresh))
+                        throw new Exception("应只删 25h 前的 .tmp，实际删 " + n);
+                    return null;
+                });
+
+                Check("r341 P3 自定义备份目录读取与设置损坏兜底恢复", () =>
+                {
+                    string origDir = Store.AppDir;
+                    try
+                    {
+                        Store.SetAppDir(Path.Combine(diagBakRoot, "custom"));
+                        Directory.CreateDirectory(Store.AppDir);
+                        string custom = Path.Combine(diagBakRoot, "custom-backups");
+                        Directory.CreateDirectory(custom);
+                        Store.SaveSettings(new AppSettings { BackupRootDir = custom, Username = "diag-custom-user" });
+                        if (!string.Equals(Store.LoadBackupRootDirRaw(), custom, StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("LoadBackupRootDirRaw 未读到自定义目录");
+                        string snap = Path.Combine(Store.DefaultBackupRoot, "20261226-120000");
+                        Directory.CreateDirectory(snap);
+                        File.Copy(Path.Combine(Store.AppDir, "settings.json"), Path.Combine(snap, "settings.json"), true);
+                        File.WriteAllText(Path.Combine(Store.AppDir, "settings.json"), "{坏掉的");
+                        Store.SetAppDir(Store.AppDir);
+                        if (Store.LoadSettings().Username != "diag-custom-user")
+                            throw new Exception("设置损坏后未从兜底备份恢复");
+                        return null;
+                    }
+                    finally { Store.SetAppDir(origDir); }
+                });
+
+                Check("r341 备份与恢复窗口容量总览与分类卡", () =>
+                {
+                    var w = new BackupWindow();
+                    if (!w.DiagTotalText.Contains("当前总占用") || !w.DiagTotalText.Contains("合计上限"))
+                        throw new Exception("容量总览文案缺失：" + w.DiagTotalText);
+                    if (w.DiagCategoryCount < 2)
+                        throw new Exception("分类卡不足：" + w.DiagCategoryCount);
+                    w.Close();
+                    return null;
+                });
+            }
+            finally { try { Directory.Delete(diagBakRoot, true); } catch { } }
+
             try
             {
                 File.WriteAllText(Path.Combine(Path.GetTempPath(), "ClassBulletinApp.uicheck.log"), sb.ToString());
@@ -17661,6 +20285,146 @@ public partial class App : System.Windows.Application
     /// 这里直接把窗口摆成 1366×768（教室机常见分辨率）再单独应用收窄态，
     /// RenderTargetBitmap 按窗口自身尺寸渲染，不受屏幕大小限制。</para>
     /// </summary>
+    /// <summary>--shot chartimport：造一张 4×3 姓名表 CSV，直接展示「按表格 / 图片位置排座」向导的预览与统计。</summary>
+    private static Window DiagChartImportShot()
+    {
+        var roster = global::ScheduleCore.Seat.SeatStore.LoadRoster();
+        var seating = global::ScheduleCore.Seat.SeatService.EnsureLayoutV4(global::ScheduleCore.Seat.SeatStore.LoadSeating());
+        var csv = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cb-chartimport-shot.csv");
+        var names = roster.ActiveStudents.Take(12).Select(s => s.Name).ToList();
+        var lines = new System.Collections.Generic.List<string> { "姓名,姓名,姓名,姓名" };
+        for (int r = 0; r < 3; r++)
+            lines.Add(string.Join(",", Enumerable.Range(0, 4)
+                .Select(c => r * 4 + c < names.Count ? names[r * 4 + c] : "")));
+        System.IO.File.WriteAllLines(csv, lines, new System.Text.UTF8Encoding(false));
+        var main = new MainWindow { InitialTabIndex = 15 };
+        var dlg = new SeatChartImportDialog(main, roster, seating, true);
+        dlg.DiagLoadCsv(csv);
+        return dlg;
+    }
+
+    private static Window DiagChartImportFlipShot()
+    {
+        var roster = global::ScheduleCore.Seat.SeatStore.LoadRoster();
+        var seating = global::ScheduleCore.Seat.SeatService.EnsureLayoutV4(global::ScheduleCore.Seat.SeatStore.LoadSeating());
+        var csv = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cb-chartimport-flip-shot.csv");
+        var names = roster.ActiveStudents.Take(28).Select(s => s.Name).ToList();
+        var lines = new System.Collections.Generic.List<string> { "姓名,姓名,姓名,姓名" };
+        for (int r = 0; r < 7; r++)
+            lines.Add(string.Join(",", Enumerable.Range(0, 4)
+                .Select(c => r * 4 + c < names.Count ? names[r * 4 + c] : "")));
+        System.IO.File.WriteAllLines(csv, lines, new System.Text.UTF8Encoding(false));
+        var main = new MainWindow { InitialTabIndex = 15 };
+        var dlg = new SeatChartImportDialog(main, roster, seating, true);
+        dlg.DiagLoadCsv(csv);
+        return dlg;
+    }
+
+    /// <summary>r332：分组方案编辑窗实景（方案条含重命名 / 删除方案）。</summary>
+    private static Window DiagMemberGroupsShot(bool named = false)
+    {
+        var groups = global::ScheduleCore.Seat.SeatService.EnsureDefaultScheme(global::ScheduleCore.Seat.SeatStore.LoadMemberGroups());
+        var seating = global::ScheduleCore.Seat.SeatService.EnsureLayoutV4(global::ScheduleCore.Seat.SeatStore.LoadSeating());
+        var roster = global::ScheduleCore.Seat.SeatStore.LoadRoster();
+        if (named && groups.Active != null)
+        {
+            // 仅内存改名出样张，不落盘
+            if (groups.Active.Groups.Count > 0) groups.Active.Groups[0].Name = "火箭组";
+            if (groups.Active.Groups.Count > 1) groups.Active.Groups[1].Name = "超级火箭队";
+        }
+        return new SeatMemberGroupDialog(groups, seating, roster);
+    }
+
+    /// <summary>r330：本节记录人弹窗实景（方案 A：候选区可滚动、自己输入名字常显）。</summary>
+    /// <summary>r341：设置页「数据管理 → 备份策略」实景（InitialTabIndex=1 即数据管理）。</summary>
+    private static Window DiagBackupSettingsShot()
+    {
+        var w = new MainWindow { InitialTabIndex = 1 };
+        w.Loaded += (_, _) =>
+        {
+            try
+            {
+                DependencyObject? cur = w.FindName("TxtCoreKeep") as DependencyObject;
+                while (cur != null && cur is not System.Windows.Controls.ScrollViewer)
+                    cur = System.Windows.Media.VisualTreeHelper.GetParent(cur);
+                (cur as System.Windows.Controls.ScrollViewer)?.ScrollToVerticalOffset(560);
+            }
+            catch { }
+        };
+        return w;
+    }
+
+    /// <summary>r341：备份与恢复窗口实景（只在 CB_DATA_DIR 临时副本造样张，不碰真机）。</summary>
+    private static Window DiagBackupWindowShot()
+    {
+        try
+        {
+            Store.BackupNow("手动备份", protect: true);
+            Store.BackupNow("导入数据包前自动存档");
+            GradeStore.Backup();
+        }
+        catch { }
+        return new BackupWindow();
+    }
+
+    /// <summary>r344：展示悬浮窗样张 —— 只在内存造几条今日点评（不写盘），让分数有差距、可核对不截断。</summary>
+    private static Window DiagDisplayFloatShot(string tab, double width = 0, double height = 0)
+    {
+        var roster = SeatStore.LoadRoster();
+        var rv = SeatStore.LoadReviews();
+        try
+        {
+            var rec = new SeatRecorder { Name = "班主任" };
+            var ids = roster.ActiveStudents
+                .Where(s => !string.IsNullOrWhiteSpace(s.StudentId) && !string.IsNullOrWhiteSpace(s.Name))
+                .Select(s => s.StudentId).ToList();
+            var now = DateTime.Now;
+            void Add(int idx, string kind, int pts, string tag, int minsAgo)
+            {
+                if (ids.Count == 0) return;
+                rv.Events.Add(new ReviewEvent
+                {
+                    Id = "shot_" + rv.Events.Count, StudentId = ids[idx % ids.Count], Kind = kind, Points = pts,
+                    Tag = tag, Text = "", Recorder = rec, CreatedAt = now.AddMinutes(-minsAgo)
+                });
+            }
+            if (ids.Count >= 1) { Add(0, "praise", 10, "主动发言", 3); Add(0, "praise", 8, "作业优秀", 9); Add(0, "praise", 6, "帮助同学", 15); }
+            if (ids.Count >= 2) { Add(1, "praise", 8, "课堂专注", 6); Add(1, "praise", 6, "主动发言", 12); }
+            if (ids.Count >= 3) Add(2, "praise", 6, "作业优秀", 20);
+            if (ids.Count >= 4) Add(3, "praise", 4, "主动发言", 25);
+            if (ids.Count >= 5) Add(4, "reminder", 2, "走神提醒", 18);
+            if (ids.Count >= 6) Add(5, "praise", 2, "值日认真", 30);
+        }
+        catch { }
+        var st = new SeatSettings { DisplayPinned = true };
+        return SeatDisplayFloatWindow.DiagShot(tab, roster, rv, st, width, height);
+    }
+
+    private static Window DiagRecorderShot()
+    {
+        var teachers = Enumerable.Range(1, 6).Select(i => "任课老师" + i).ToList();
+        var h = SeatDialogs.BuildRecorderDialog(null,
+            new global::ScheduleCore.Seat.SeatRecorder { Name = "班主任", TimetableTeacher = "班主任老师" },
+            "2026-12-25 第 1 节 · 语文 · 课表任课老师：班主任老师", teachers, new[] { "电教员甲", "电教员乙" });
+        return h.Window;
+    }
+
+    /// <summary>r335：课堂浮层四种状态（座位表 / 考勤 / 点评 / 成绩）的样张；窗口位置 / 尺寸由截图管线给。</summary>
+    private static Window DiagOverlayShot(string tab)
+    {
+        ClassroomOverlayHandle.DiagnosticOff = true;
+        var w = new ClassroomOverlayWindow();
+        w.PrepareShot(tab);
+        return w;
+    }
+
+    /// <summary>r335：右下「考勤点评」把手（32×124 窄条）。</summary>
+    private static Window DiagOverlayHandleShot()
+    {
+        ClassroomOverlayHandle.DiagnosticOff = true;
+        return new ClassroomOverlayHandleWindow();
+    }
+
     private static Window DiagDeskPinCompactShot(bool locked = false, bool confirm = false, double hold = 0)
     {
         PrepareWorkbenchShotData();

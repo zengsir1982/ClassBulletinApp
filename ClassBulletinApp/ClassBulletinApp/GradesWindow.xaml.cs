@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -20,6 +20,7 @@ using WinTextBlock = System.Windows.Controls.TextBlock;
 using WinStack = System.Windows.Controls.StackPanel;
 using WinOrientation = System.Windows.Controls.Orientation;
 using Point = System.Windows.Point;
+using UserControl = System.Windows.Controls.UserControl;
 using Brushes = System.Windows.Media.Brushes;
 using WpfLine = System.Windows.Shapes.Line;
 using WpfPolyline = System.Windows.Shapes.Polyline;
@@ -31,7 +32,7 @@ namespace ClassBulletinApp;
 /// 成绩中心（v0.7 首版）：总览 / 明细 / 逐题诊断 / 全科对比 + 导入（T5 / T6 / T7）+ 导出（默认脱敏）+ 成绩口径弹窗 + 重新计算。
 /// 只在本机读写 grades.json / items/*.json；界面里显示真实姓名（教师本机可见），导出默认脱敏。
 /// </summary>
-public partial class GradesWindow : Window
+public partial class GradesPage : UserControl
 {
     static readonly string[] SubjectOrder = { "语文", "数学", "英语", "物理", "化学", "历史", "道法", "地理", "生物", "体育" };
     /// <summary>单科横向对比「本班在年级排位」口径（本次运行记住选择；默认等级得分，符合学校评价口径）。</summary>
@@ -102,7 +103,7 @@ public partial class GradesWindow : Window
     bool CanManage => !IsSubjectTeacher;
     bool CanExportDetails => !IsSubjectTeacher || (_book?.Settings.SubjectExportAllDetails ?? false);
 
-    public GradesWindow()
+    public GradesPage()
     {
         InitializeComponent();
         DetailFilterCombo.ItemsSource = new[] { "全部", "需关注", "A+", "A", "B+", "B", "C" };
@@ -110,14 +111,41 @@ public partial class GradesWindow : Window
         CompareRankBasisCombo.ItemsSource = new[] { "等级得分", "平均分" };
         CompareRankBasisCombo.SelectedItem = s_compareRankBasis;
         if (CompareRankBasisCombo.SelectedIndex < 0) CompareRankBasisCombo.SelectedIndex = 0;
-        // v1.2e 性能：先把窗口骨架画出来（不再白屏），等首帧渲染完再读成绩册；
+        // v1.2e 性能：先把页面骨架画出来（不再白屏），等首帧渲染完再读成绩册；
         // 成绩册调用走 GradeStore 内存缓存（启动已后台预热），通常几十毫秒内完成。
-        Loaded += (_, _) =>
-        {
-            Status("正在加载成绩册…");
-            Dispatcher.BeginInvoke(new Action(() => ReloadAll(null)), System.Windows.Threading.DispatcherPriority.Background);
-        };
+        // 嵌入主窗口作为侧栏一级页面后，由主窗口切页调用 OnEntered() 触发加载。
+        Loaded += (_, _) => { if (!_everEntered) OnEntered(); };
     }
+
+    /// <summary>嵌入主窗口后的 owner（消息框 / 子弹窗都挂在主窗口上）。</summary>
+    internal Window OwnerWin => Window.GetWindow(this) ?? System.Windows.Application.Current?.MainWindow
+        ?? throw new InvalidOperationException("成绩中心页面尚未挂到主窗口");
+
+    bool _everEntered;
+    bool _queued;
+
+    /// <summary>主窗口切到本页时调用：重新读取本机成绩册（保留上次考次选择）。</summary>
+    public void OnEntered()
+    {
+        _everEntered = true;
+        if (_queued) return;
+        _queued = true;
+        Status("正在加载成绩册…");
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _queued = false;
+            ReloadAll(null);
+        }), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    /// <summary>离开本页（主窗口切走 / 关闭）时调用：无未落盘数据（保存均即时写盘）。</summary>
+    public void OnLeaving() { }
+
+    // r335 课堂浮层：外壳顶栏显示「当前班级 · 统计科目」，班级 / 科目 / 考次切换后通知外壳重绘顶栏。
+    internal string OverlayClassText => SelectedClass;
+    internal string OverlaySubjectText => SelectedMainSubject;
+    internal event Action? OverlayHeaderChanged;
+
 
     // ── 基础工具 ──────────────────────────────────────────────
     static IEnumerable<string> OrderedSubjects(IEnumerable<string> subjects)
@@ -251,6 +279,13 @@ public partial class GradesWindow : Window
             Status($"统计科目「{SelectedMainSubject}」：总览 / 明细 / 成长轨迹 / 辅导 / 导出成绩单按总分口径统计；逐题诊断不适用总分（全科对比仍按各科展示）。");
         else if (SelectedMainSubject.Length > 0 && _itemSubject.Length == 0 && _exam != null)
             Status($"「{SelectedMainSubject}」本场没有逐题数据 → 总览 / 明细正常统计，逐题诊断不可用（导入带小题列的「单科逐题表」后可用）。");
+        NotifyOverlayHeader();
+    }
+
+    /// <summary>r335 课堂浮层：外壳顶栏要在班级 / 统计科目切换后跟着刷新（不抛异常出去）。</summary>
+    void NotifyOverlayHeader()
+    {
+        try { OverlayHeaderChanged?.Invoke(); } catch { }
     }
 
     void BtnGoCompare_Click(object sender, RoutedEventArgs e) => Tabs.SelectedIndex = 3;
@@ -315,6 +350,7 @@ public partial class GradesWindow : Window
         RefreshItemCombo();
         RefreshAll();
         Status(_exam == null ? "还没有考试：点「＋ 新建考试」（可在里面导入成绩表）开始" : $"当前考次：{_exam.Title}");
+        NotifyOverlayHeader();
     }
 
     void ClassCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -325,6 +361,7 @@ public partial class GradesWindow : Window
         RefreshDetail();
         RefreshItemDiag();
         RefreshCompare();
+        NotifyOverlayHeader();
     }
 
     void ItemCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1022,7 +1059,7 @@ public partial class GradesWindow : Window
     {
         if (_exam == null || SelectedMainSubject.Length == 0) return;
         var stu = _book.Students.FirstOrDefault(s => s.Id == row.StudentId);
-        if (stu == null) { MessageBox.Show(this, "找不到这名学生（名册可能已变化）。", "成长轨迹", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (stu == null) { MessageBox.Show(OwnerWin, "找不到这名学生（名册可能已变化）。", "成长轨迹", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         // v1.7：同班切换列表 = 明细表当前该班学生，沿用当前筛选 + 排序（未筛选时就是全班按班排/考号顺序）
         var nav = new List<TrajectoryNavItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1036,7 +1073,7 @@ public partial class GradesWindow : Window
         }
         if (!seen.Contains(row.StudentId))
             nav.Insert(0, new TrajectoryNavItem { StudentId = row.StudentId, Label = row.Name });
-        var win = new StudentReportWindow(_book, stu, _exam, SelectedMainSubject, IsSubjectTeacher, MySubject, SeeAllSubjects, SaveBook, nav) { Owner = this };
+        var win = new StudentReportWindow(_book, stu, _exam, SelectedMainSubject, IsSubjectTeacher, MySubject, SeeAllSubjects, SaveBook, nav) { Owner = OwnerWin };
         win.ShowDialog();
         RefreshDetail();   // 备注可能已变
         Status($"成长轨迹：{stu.Name} · {_exam.Title} · {SelectedMainSubject}");
@@ -1069,15 +1106,15 @@ public partial class GradesWindow : Window
             Status($"已把 {saved} 人保存到辅导清单（待跟进）" + (firstErr.Length > 0 ? $" · 另有失败：{firstErr}" : "") + "；可在「辅导清单…」里改状态 / 加跟进 / 导出");
         }
         else if (firstErr.Length > 0)
-            MessageBox.Show(this, "保存失败：" + firstErr, "保存辅导清单", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWin, "保存失败：" + firstErr, "保存辅导清单", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     void BtnOpenCoach_Click(object sender, RoutedEventArgs e)
     {
-        if (_book == null || _exam == null) { MessageBox.Show(this, "先导入成绩表或新建考试。", "辅导清单", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (_book == null || _exam == null) { MessageBox.Show(OwnerWin, "先导入成绩表或新建考试。", "辅导清单", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         var coachBook = GradeTotalView.IsTotalSubject(SelectedMainSubject)
             ? GradeTotalView.WithVirtualSheets(_book, SelectedMainSubject) : _book;
-        var win = new CoachingWindow(coachBook, _exam, SelectedMainSubject, SelectedClass, IsSubjectTeacher, MySubject, SaveBook) { Owner = this };
+        var win = new CoachingWindow(coachBook, _exam, SelectedMainSubject, SelectedClass, IsSubjectTeacher, MySubject, SaveBook) { Owner = OwnerWin };
         win.ShowDialog();
         if (win.Changed) { RefreshAll(); Status("辅导清单已更新（仅本机）"); }
     }
@@ -1085,7 +1122,7 @@ public partial class GradesWindow : Window
     void BtnRoster_Click(object sender, RoutedEventArgs e)
     {
         if (_book == null) return;
-        var win = new GradeRosterWindow(_book, SaveBook) { Owner = this };
+        var win = new GradeRosterWindow(_book, SaveBook) { Owner = OwnerWin };
         win.ShowDialog();
         // v1.4 性能：只是查看 / 筛选花名册时不重算成绩中心五块视图
         if (!win.Changed) return;
@@ -1102,31 +1139,31 @@ public partial class GradesWindow : Window
             wrote = true;
             SaveBook();
             ReloadAll(string.IsNullOrEmpty(id) ? _exam?.Id : id);
-        }) { Owner = this };
+        }) { Owner = OwnerWin };
         win.ShowDialog();
         Status(wrote ? "已从离线交换包写入本机成绩册" : "离线交换结束：本机成绩未改动");
     }
 
     void BtnEditScores_Click(object sender, RoutedEventArgs e)
     {
-        if (_exam == null) { MessageBox.Show(this, "先导入成绩表或新建考试。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (_exam == null) { MessageBox.Show(OwnerWin, "先导入成绩表或新建考试。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任视角：本班全科只读，不能改分。\n请用班主任 / 管理员帐号编辑分数。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "科任视角：本班全科只读，不能改分。\n请用班主任 / 管理员帐号编辑分数。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         string subj = SelectedMainSubject;
-        if (subj.Length == 0) { MessageBox.Show(this, "先在顶部「统计科目」里选一个科目。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (subj.Length == 0) { MessageBox.Show(OwnerWin, "先在顶部「统计科目」里选一个科目。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         if (GradeTotalView.IsTotalSubject(subj))
         {
-            MessageBox.Show(this, $"「{subj}」由单科成绩合成（或随成绩表导入），不能直接改总分分数。\n请切回具体科目修改各科分数，总分会自动重算。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, $"「{subj}」由单科成绩合成（或随成绩表导入），不能直接改总分分数。\n请切回具体科目修改各科分数，总分会自动重算。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         string cls = SelectedClass;
-        if (cls.Length == 0) { MessageBox.Show(this, "先在顶部「班级」里选一个班（编辑分数按班 × 科保存，全年级汇总不逐项改）。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (cls.Length == 0) { MessageBox.Show(OwnerWin, "先在顶部「班级」里选一个班（编辑分数按班 × 科保存，全年级汇总不逐项改）。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         var sh = _book.Sheets.FirstOrDefault(s => s.ExamId == _exam.Id && s.Kind == GradeConst.KindSubject && s.ClassKey == cls && s.Subject == subj);
-        if (sh == null) { MessageBox.Show(this, $"本场没有 {cls} · {subj} 的成绩单。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var win = new ScoreEditWindow(_book, _exam, cls, subj, Store.EnablePersistence) { Owner = this };
+        if (sh == null) { MessageBox.Show(OwnerWin, $"本场没有 {cls} · {subj} 的成绩单。", "编辑分数", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        var win = new ScoreEditWindow(_book, _exam, cls, subj, Store.EnablePersistence) { Owner = OwnerWin };
         win.ShowDialog();
         if (win.Saved)
         {
@@ -1149,10 +1186,10 @@ public partial class GradesWindow : Window
         if (_book == null) return;
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任老师帐号只读：不能新建考试。\n请用班主任 / 管理员帐号。", "新建考试", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "科任老师帐号只读：不能新建考试。\n请用班主任 / 管理员帐号。", "新建考试", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var win = new ExamEditWindow(_book, SelectedClass, SelectedMainSubject) { Owner = this };
+        var win = new ExamEditWindow(_book, SelectedClass, SelectedMainSubject) { Owner = OwnerWin };
         win.ShowDialog();
         if (!win.Created && !win.SettingsChanged) return;
         if (win.SettingsChanged)
@@ -1173,7 +1210,7 @@ public partial class GradesWindow : Window
         var tail = win.ResultMessage.StartsWith("已并入") || msg.Contains("成绩表导入：成功")
             ? "\n\n下一步：可在「详情 / 逐题诊断」查看；有需要可到「明细 → 编辑分数」微调。"
             : "\n\n下一步：可再点「＋ 新建考试」导入成绩表（同名考次会并入），或在「明细 → 编辑分数」逐项录入 / 粘贴。";
-        MessageBox.Show(this, msg + tail, headText, MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(OwnerWin, msg + tail, headText, MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     // ── 逐题诊断「加入辅导名单」（图 11 右栏） ─────────────────
@@ -1184,12 +1221,12 @@ public partial class GradesWindow : Window
         if (IsSubjectTeacher && MySubject.Length > 0 && !SeeAllSubjects
             && GradeConst.NormSubject(subj) != GradeConst.NormSubject(MySubject))
         {
-            MessageBox.Show(this, $"科任视角：{subj} 不是你所教的科目，不能写入别科辅导备注。", "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, $"科任视角：{subj} 不是你所教的科目，不能写入别科辅导备注。", "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var row = _heatSheet.Rows.FirstOrDefault(r => r.StudentId == _heatStudentId);
         var stu = _book.Students.FirstOrDefault(s => s.Id == _heatStudentId);
-        if (row == null || stu == null) { MessageBox.Show(this, "先在上方下拉里选一位有逐题得分的学生。", "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (row == null || stu == null) { MessageBox.Show(OwnerWin, "先在上方下拉里选一位有逐题得分的学生。", "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         var lossTexts = (LossItems.ItemsSource as IEnumerable<DiagLossVm>)?.Select(l => $"{l.Code} 失 {l.LossText.TrimStart('−')} 分").ToList() ?? new List<string>();
         string detail = lossTexts.Count > 0 ? "Top 失分题：" + string.Join("、", lossTexts) : "暂无失分题（满分或没有逐题矩阵行）";
         var note = new StudentNote
@@ -1199,10 +1236,10 @@ public partial class GradesWindow : Window
             Text = $"加入辅导名单（逐题热力）：{detail}（{_exam.Title} · {subj}）",
             Author = "本机", Source = "逐题热力"
         };
-        if (!GradeNotes.Save(_book, note, out var err)) { MessageBox.Show(this, err, "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        if (!GradeNotes.Save(_book, note, out var err)) { MessageBox.Show(OwnerWin, err, "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
         SaveBook();
         Status($"已把 {stu.Name} 加入辅导清单（待跟进 · 来源=逐题热力）");
-        MessageBox.Show(this, $"已加入辅导清单（状态：待跟进）。\n备注：{detail}\n可在「明细 → 查看辅导清单 / 全部备注…」里改状态 / 加跟进 / 导出。", "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(OwnerWin, $"已加入辅导清单（状态：待跟进）。\n备注：{detail}\n可在「明细 → 查看辅导清单 / 全部备注…」里改状态 / 加跟进 / 导出。", "加入辅导名单", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     void ShowStudentDetail(string sid)
@@ -1290,23 +1327,23 @@ public partial class GradesWindow : Window
     {
         if (_exam == null || SelectedItemSubject.Length == 0)
         {
-            MessageBox.Show(this, "先在顶部「统计科目」里选一个有逐题表的科目，再给题目加知识点标签。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "先在顶部「统计科目」里选一个有逐题表的科目，再给题目加知识点标签。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var subj = SelectedItemSubject;
         var set = _book.ItemSets.FirstOrDefault(s => s.ExamId == _exam.Id && s.Subject == subj);
         if (set == null)
         {
-            MessageBox.Show(this, $"「{subj}」本场没有逐题表，暂无题目可打标签。\n先在「＋ 新建考试」导入带小题列的「单科逐题表」。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, $"「{subj}」本场没有逐题表，暂无题目可打标签。\n先在「＋ 新建考试」导入带小题列的「单科逐题表」。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         // 科任只读：标签属于成绩册编辑，和编辑分数 / 等级线同口径（班主任 / 管理员可改）
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任老师帐号只读：不能修改知识点标签。\n请用班主任 / 电教管理员帐号。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "科任老师帐号只读：不能修改知识点标签。\n请用班主任 / 电教管理员帐号。", "知识点标签", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var win = new GradeKnowledgeWindow(_exam, set) { Owner = this };
+        var win = new GradeKnowledgeWindow(_exam, set) { Owner = OwnerWin };
         win.ShowDialog();
         if (!win.Changed) return;
         SaveBook();
@@ -1883,8 +1920,8 @@ public partial class GradesWindow : Window
     {
         if (_book == null) return;
         if (!CanManage)
-        { MessageBox.Show(this, "科任老师帐号不能改权重（全局设置），请用班主任 / 管理员帐号。", "达标率权重", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-        var win = new GradeRankWeightWindow(_book.Settings.RankWeights ??= new RankWeights()) { Owner = this };
+        { MessageBox.Show(OwnerWin, "科任老师帐号不能改权重（全局设置），请用班主任 / 管理员帐号。", "达标率权重", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        var win = new GradeRankWeightWindow(_book.Settings.RankWeights ??= new RankWeights()) { Owner = OwnerWin };
         win.ShowDialog();
         if (!win.Changed) return;
         SaveBook();
@@ -2114,10 +2151,10 @@ public partial class GradesWindow : Window
     /// <summary>补 / 改考试时间（v1.2）：成长轨迹时间轴与入学届推算都靠它。</summary>
     void BtnExamDate_Click(object sender, RoutedEventArgs e)
     {
-        if (_book.Exams.Count == 0) { MessageBox.Show(this, "还没有考试，先导入成绩表或新建考试。", "考试时间", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (_book.Exams.Count == 0) { MessageBox.Show(OwnerWin, "还没有考试，先导入成绩表或新建考试。", "考试时间", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         // 全部考次都能补；默认只列没日期的，其余也可在窗口里改（不筛也行，这里给用户选择）
         var missing = _book.Exams.Where(x => string.IsNullOrWhiteSpace(x.Date)).Select(x => x.Id).ToList();
-        var win = new GradeExamDateWindow(_book, missing.Count > 0 ? missing : null) { Owner = this };
+        var win = new GradeExamDateWindow(_book, missing.Count > 0 ? missing : null) { Owner = OwnerWin };
         win.ShowDialog();
         if (win.Changed)
         {
@@ -2132,25 +2169,25 @@ public partial class GradesWindow : Window
     {
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任老师帐号不能导入等级分数线（会改全班各科等级线），请用班主任 / 管理员帐号，或请班主任导入。", "导入等级分数线", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "科任老师帐号不能导入等级分数线（会改全班各科等级线），请用班主任 / 管理员帐号，或请班主任导入。", "导入等级分数线", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var dlg = new Microsoft.Win32.OpenFileDialog { Title = "选择《等级分数线》工作簿（年级|等级|总分A|总分B|总分|各科）", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx" };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWin) != true) return;
         if (!GradeImporter.ReadBandTable(dlg.FileName, out var table, out var err))
         {
-            MessageBox.Show(this, "这份表读不出来：" + err + "\n\n需要《等级分数线》表：表头有「等级」+ 各科指标（总分A / 总分B / 总分 / 语文 / 数学 …），下面有 A+ / A / B+ / B 四行（可带「平均分」行）。",
+            MessageBox.Show(OwnerWin, "这份表读不出来：" + err + "\n\n需要《等级分数线》表：表头有「等级」+ 各科指标（总分A / 总分B / 总分 / 语文 / 数学 …），下面有 A+ / A / B+ / B 四行（可带「平均分」行）。",
                 "导入等级分数线", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        var win = new GradeBandImportWindow(_book, table, _exam?.Id ?? "", System.IO.Path.GetFileName(dlg.FileName)) { Owner = this };
+        var win = new GradeBandImportWindow(_book, table, _exam?.Id ?? "", System.IO.Path.GetFileName(dlg.FileName)) { Owner = OwnerWin };
         win.ShowDialog();
         if (!win.Confirmed) return;
         var r = GradeImporter.ImportBands(dlg.FileName, _book, new ImportOptions { BandExamId = win.SelectedExamId });
         if (r.Ok) SaveBook();
         var msg = (r.Ok ? "已导入：" : "未导入：") + r.Message;
         if (r.Warnings.Count > 0) msg += "\n\n" + string.Join("\n", r.Warnings.Select(w => "· " + w));
-        MessageBox.Show(this, msg, "导入等级分数线", MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        MessageBox.Show(OwnerWin, msg, "导入等级分数线", MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         if (r.Ok) ReloadAll(win.SelectedExamId);
     }
 
@@ -2158,14 +2195,14 @@ public partial class GradesWindow : Window
     {
         // v1.2：导入前先问考试时间（可空 = 自动识别标题/文件名/表内）；成长轨迹时间轴靠它
         string? importDate = null;
-        var pre = new GradeExamDateWindow(_book, null, preImport: true) { Owner = this };
+        var pre = new GradeExamDateWindow(_book, null, preImport: true) { Owner = OwnerWin };
         pre.ShowDialog();
         if (pre.Cancelled) return;
         importDate = pre.InputDate;
         if (importDate == null) return;
 
         var dlg = new Microsoft.Win32.OpenFileDialog { Title = "选择成绩表（可多选）", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx", Multiselect = true };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWin) != true) return;
         string? firstExamId = null;
         var log = new StringBuilder();
         int okN = 0, failN = 0;
@@ -2241,7 +2278,7 @@ public partial class GradesWindow : Window
             {
                 log.AppendLine();
                 log.AppendLine($"── 考试时间 ──\n有 {missingDate.Count} 场没识别到考试时间，下面补一下");
-                var dw = new GradeExamDateWindow(_book, missingDate) { Owner = this };
+                var dw = new GradeExamDateWindow(_book, missingDate) { Owner = OwnerWin };
                 dw.ShowDialog();
                 if (dw.Changed)
                 {
@@ -2252,7 +2289,7 @@ public partial class GradesWindow : Window
         }
         var msg = $"导入完成：成功 {okN} 份 · 失败 {failN} 份\n\n" + log;
         if (msg.Length > 1800) msg = msg[..1800] + "\n…（已截断）";
-        MessageBox.Show(this, msg, "导入成绩表", MessageBoxButton.OK, failN > 0 && okN == 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        MessageBox.Show(OwnerWin, msg, "导入成绩表", MessageBoxButton.OK, failN > 0 && okN == 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
         ReloadAll(firstExamId ?? _exam?.Id);
     }
 
@@ -2261,18 +2298,18 @@ public partial class GradesWindow : Window
     {
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任老师帐号不能导入起点目标（会改全部科的目标人数），请用班主任 / 管理员帐号。", "导入起点目标", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "科任老师帐号不能导入起点目标（会改全部科的目标人数），请用班主任 / 管理员帐号。", "导入起点目标", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (_exam == null)
         {
-            MessageBox.Show(this, "先在顶部「考试」里选好要导入目标的考次。", "导入起点目标", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "先在顶部「考试」里选好要导入目标的考次。", "导入起点目标", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var dlg = new Microsoft.Win32.OpenFileDialog { Title = "选择含「起点指标」的工作簿（如《教师达标统计表》）", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx" };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWin) != true) return;
         var examId = _exam.Id;
-        var ok = MessageBox.Show(this,
+        var ok = MessageBox.Show(OwnerWin,
             "把《教师达标统计表》的「起点指标」当成本次「目标人数」？\n\n" +
             $"考次：{_exam.Title}\n" +
             "· 只写入各班 A+ / A / B+ / B 的目标人数（按班 × 按科）\n" +
@@ -2285,7 +2322,7 @@ public partial class GradesWindow : Window
         if (r.Ok) SaveBook();
         var msg = (r.Ok ? "已导入：" : "未导入：") + r.Message;
         if (r.Warnings.Count > 0) msg += "\n\n" + string.Join("\n", r.Warnings.Select(w => "· " + w));
-        MessageBox.Show(this, msg, "导入起点目标", MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        MessageBox.Show(OwnerWin, msg, "导入起点目标", MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         if (r.Ok) ReloadAll(examId);
     }
 
@@ -2294,7 +2331,7 @@ public partial class GradesWindow : Window
     {
         if (_exam == null || SelectedItemSubject.Length == 0)
         {
-            MessageBox.Show(this, "先在顶部「逐题科目」里选一个有逐题表的科目。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "先在顶部「逐题科目」里选一个有逐题表的科目。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var subj = SelectedItemSubject;
@@ -2303,12 +2340,12 @@ public partial class GradesWindow : Window
         var groups = set.Items.Where(i => i.Type == "ItemGroup" && i.GroupSize > 0).OrderBy(i => i.Order).ToList();
         if (groups.Count == 0)
         {
-            MessageBox.Show(this, $"「{subj}」没有题组列（如 一.11-15），无需补录子题分。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, $"「{subj}」没有题组列（如 一.11-15），无需补录子题分。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (SelectedClass.Length == 0)
         {
-            MessageBox.Show(this, "先在顶部「班级」里选一个班，再选学生补录子题分（子题分按学生记）。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "先在顶部「班级」里选一个班，再选学生补录子题分（子题分按学生记）。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var cls = SelectedClass;
@@ -2316,7 +2353,7 @@ public partial class GradesWindow : Window
         var matrix = GradeStore.LoadMatrix(set.Id);
         if (sh == null || matrix == null)
         {
-            MessageBox.Show(this, "这个班没有该科成绩单，或逐题矩阵文件不存在。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWin, "这个班没有该科成绩单，或逐题矩阵文件不存在。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         var stuList = sh.Rows.Where(r => r.Status == GradeConst.StatusOk && r.Score != null && matrix.Rows.ContainsKey(r.StudentId))
@@ -2324,13 +2361,13 @@ public partial class GradesWindow : Window
             .OrderBy(x => x.ExamNo, StringComparer.Ordinal).ThenBy(x => x.Name, StringComparer.Ordinal).ToList();
         if (stuList.Count == 0)
         {
-            MessageBox.Show(this, "这个班没有可补录的学生（逐题矩阵里没有本班行）。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(OwnerWin, "这个班没有可补录的学生（逐题矩阵里没有本班行）。", "补录子题分", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         var win = new Window
         {
-            Title = $"补录子题分 · {subj} · {cls}", Owner = this, Width = 580, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            Title = $"补录子题分 · {subj} · {cls}", Owner = OwnerWin, Width = 580, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White,
             FontFamily = FontFamily, Padding = new Thickness(18, 14, 18, 12)
         };
@@ -2514,10 +2551,10 @@ public partial class GradesWindow : Window
 
     void BtnExportScore_Click(object sender, RoutedEventArgs e)
     {
-        if (_exam == null) { MessageBox.Show(this, "先导入成绩表。", "导出", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (_exam == null) { MessageBox.Show(OwnerWin, "先导入成绩表。", "导出", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         if (!CanExportDetails)
         {
-            MessageBox.Show(this, "当前是科任老师帐号：成绩口径里未开启「科任可导出全班明细」，不能导出整班成绩单。\n可导出本学科逐题统计，或请班主任在「成绩口径…」里开启（如允许）。",
+            MessageBox.Show(OwnerWin, "当前是科任老师帐号：成绩口径里未开启「科任可导出全班明细」，不能导出整班成绩单。\n可导出本学科逐题统计，或请班主任在「成绩口径…」里开启（如允许）。",
                 "导出成绩单", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -2528,7 +2565,7 @@ public partial class GradesWindow : Window
         string suffix = totalSubj.Length > 0 ? "_" + totalSubj : "";
         var dlg = new Microsoft.Win32.SaveFileDialog { Title = "导出成绩单（默认脱敏）", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx",
             FileName = SafeFileName(_exam.Title) + suffix + (wantSlip && !wantTable ? "_成绩单_成绩条.xlsx" : "_成绩单.xlsx"), DefaultExt = ".xlsx", AddExtension = true };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWin) != true) return;
         try
         {
             var opt = new ExportOptions { TotalSubject = totalSubj.Length > 0 ? totalSubj : null };
@@ -2552,25 +2589,25 @@ public partial class GradesWindow : Window
             string modeText = slip == true ? "（个人成绩条格式）" : slip == false ? "（全班总表）" : "（总表 + 成绩条两份）";
             string scopeText = totalSubj.Length > 0 ? $" · {totalSubj} 口径" : "";
             Status($"已导出成绩单 {n} 行{scopeText}{modeText} → {dlg.FileName}");
-            MessageBox.Show(this, $"已导出 {n} 行成绩单{modeText}{scopeText}。\n口径：默认脱敏（可在「成绩口径…」里关闭）。\n文件：{(wantSlip && wantTable ? "同目录 _成绩单.xlsx 与 _成绩单_成绩条.xlsx 两份" : dlg.FileName)}",
+            MessageBox.Show(OwnerWin, $"已导出 {n} 行成绩单{modeText}{scopeText}。\n口径：默认脱敏（可在「成绩口径…」里关闭）。\n文件：{(wantSlip && wantTable ? "同目录 _成绩单.xlsx 与 _成绩单_成绩条.xlsx 两份" : dlg.FileName)}",
                 "导出成绩单", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        catch (Exception ex) { Status("导出失败：" + ex.Message); MessageBox.Show(this, "导出失败：" + ex.Message, "导出成绩单", MessageBoxButton.OK, MessageBoxImage.Error); }
+        catch (Exception ex) { Status("导出失败：" + ex.Message); MessageBox.Show(OwnerWin, "导出失败：" + ex.Message, "导出成绩单", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
     void BtnExportItems_Click(object sender, RoutedEventArgs e)
     {
-        if (_exam == null) { MessageBox.Show(this, "先导入成绩表。", "导出", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (_exam == null) { MessageBox.Show(OwnerWin, "先导入成绩表。", "导出", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         var subj = SelectedItemSubject;
         if (subj.Length == 0 || _book.ItemSets.All(s => s.ExamId != _exam.Id || s.Subject != subj))
         {
-            MessageBox.Show(this, "本场还没有逐题数据可导出。\n先在「逐题科目」里选一个有逐题表的科目（例如导入了数学逐题表后的「数学」）。", "导出逐题统计", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(OwnerWin, "本场还没有逐题数据可导出。\n先在「逐题科目」里选一个有逐题表的科目（例如导入了数学逐题表后的「数学」）。", "导出逐题统计", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         bool? slip = AskScoreSlipFormat("导出逐题统计");
         var dlg = new Microsoft.Win32.SaveFileDialog { Title = "导出逐题统计", Filter = "Excel 工作簿 (*.xlsx)|*.xlsx",
             FileName = SafeFileName(_exam.Title) + "_" + subj + (slip == true ? "_逐题成绩条.xlsx" : "_逐题统计.xlsx"), DefaultExt = ".xlsx", AddExtension = true };
-        if (dlg.ShowDialog(this) != true) return;
+        if (dlg.ShowDialog(OwnerWin) != true) return;
         try
         {
             var opt = new ExportOptions();
@@ -2579,11 +2616,11 @@ public partial class GradesWindow : Window
             GradeExporter.ExportItemStats(_book, _exam, subj, dlg.FileName, opt);
             string modeText = slip == true ? "（含个人成绩条）" : slip == false ? "（逐题统计 + 概况）" : "（逐题统计 + 概况 + 个人成绩条）";
             Status($"已导出逐题统计（{subj}{modeText}）→ {dlg.FileName}");
-            MessageBox.Show(this, $"已导出「{subj}」逐题统计{modeText}：\n· 逐题统计（一行一题：年级 P / 0 分率 / D / r / 临界段，含各班 P 与 0 分率）\n· 概况（年级 + 各班实考 / 均分 / 及格率）"
+            MessageBox.Show(OwnerWin, $"已导出「{subj}」逐题统计{modeText}：\n· 逐题统计（一行一题：年级 P / 0 分率 / D / r / 临界段，含各班 P 与 0 分率）\n· 概况（年级 + 各班实考 / 均分 / 及格率）"
                 + (slip is true or null ? "\n· 个人成绩条（每生一块：姓名/考号 + 各题得分，块间空行可切条）" : "")
                 + $"\n文件：{dlg.FileName}", "导出逐题统计", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        catch (Exception ex) { Status("导出失败：" + ex.Message); MessageBox.Show(this, "导出失败：" + ex.Message, "导出逐题统计", MessageBoxButton.OK, MessageBoxImage.Error); }
+        catch (Exception ex) { Status("导出失败：" + ex.Message); MessageBox.Show(OwnerWin, "导出失败：" + ex.Message, "导出逐题统计", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
     // ── 等级分与目标（图 05 独立窗口）──────────────────────────
@@ -2591,20 +2628,20 @@ public partial class GradesWindow : Window
     {
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任老师帐号不能修改等级分与目标（等级线 / 目标人数 / 临界幅度），请用班主任 / 管理员帐号。",
+            MessageBox.Show(OwnerWin, "科任老师帐号不能修改等级分与目标（等级线 / 目标人数 / 临界幅度），请用班主任 / 管理员帐号。",
                 "等级分与目标", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (_exam == null) { MessageBox.Show(this, "先导入成绩表。", "等级分与目标", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (_exam == null) { MessageBox.Show(OwnerWin, "先导入成绩表。", "等级分与目标", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         var cls = SelectedClass;
         if (cls.Length == 0)
         {
-            MessageBox.Show(this, "先在顶部「班级」里选一个班（等级线与目标按班按科保存，全年级汇总不单独设线）。",
+            MessageBox.Show(OwnerWin, "先在顶部「班级」里选一个班（等级线与目标按班按科保存，全年级汇总不单独设线）。",
                 "等级分与目标", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var subj = SelectedItemSubject;
-        var win = new GradeBandsWindow(_book, _exam, cls, subj.Length > 0 ? subj : null) { Owner = this };
+        var win = new GradeBandsWindow(_book, _exam, cls, subj.Length > 0 ? subj : null) { Owner = OwnerWin };
         win.ShowDialog();
         if (!win.Saved) return;
         SaveBook();
@@ -2617,7 +2654,7 @@ public partial class GradesWindow : Window
     {
         if (!CanManage)
         {
-            MessageBox.Show(this, "科任老师帐号不能修改成绩口径（0 分口径 / 锚点 / 封顶 / 脱敏 / 科任开关等），请用班主任 / 管理员帐号。",
+            MessageBox.Show(OwnerWin, "科任老师帐号不能修改成绩口径（0 分口径 / 锚点 / 封顶 / 脱敏 / 科任开关等），请用班主任 / 管理员帐号。",
                 "成绩口径", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -2625,7 +2662,7 @@ public partial class GradesWindow : Window
         var st = _book.Settings;
         var win = new Window
         {
-            Title = "成绩口径设置", Owner = this, Width = 560, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            Title = "成绩口径设置", Owner = OwnerWin, Width = 560, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White,
             FontFamily = FontFamily, Padding = new Thickness(18, 14, 18, 12)
         };
@@ -2747,10 +2784,10 @@ public partial class GradesWindow : Window
 
     void BtnDeleteExam_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanManage) { MessageBox.Show(this, "科任老师帐号不能删除考次，请用班主任 / 管理员帐号。", "删除考次", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        if (!CanManage) { MessageBox.Show(OwnerWin, "科任老师帐号不能删除考次，请用班主任 / 管理员帐号。", "删除考次", MessageBoxButton.OK, MessageBoxImage.Information); return; }
         if (_exam == null) return;
         int n = _book.Sheets.Where(s => s.ExamId == _exam.Id).SelectMany(s => s.Rows).Select(r => r.StudentId).Distinct().Count();
-        var r = MessageBox.Show(this, $"删除考次「{_exam.Title}」？\n会同时删除本场 {n} 名学生的成绩、总分、逐题矩阵与统计（学生名册保留）。\n删除后不可恢复（有 grades.bak-1..5 备份）。", "删除考次", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        var r = MessageBox.Show(OwnerWin, $"删除考次「{_exam.Title}」？\n会同时删除本场 {n} 名学生的成绩、总分、逐题矩阵与统计（学生名册保留）。\n删除后不可恢复（有 grades.bak-1..5 备份）。", "删除考次", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
         if (r != MessageBoxResult.Yes) return;
         try
         {

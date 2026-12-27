@@ -37,6 +37,12 @@ public static class QuickActionCatalog
     public const string Notice = "notice";
     public const string Board = "board";
 
+    /// <summary>r335 课堂浮层：座位表（座位 / 考勤 / 点评）。★ 不叫 "seat"——那是 BuiltInModules 的模块 ID。</summary>
+    public const string SeatPage = "seatpage";
+
+    /// <summary>r335 课堂浮层：成绩中心。★ 不叫 "grades"——那是 BuiltInModules 的模块 ID。</summary>
+    public const string GradesPage = "gradespage";
+
     /// <summary>一个胶囊：动作键 + 文字 + 提示 + 胶囊配色（悬浮课表与「应用快捷方式」预览共用）。</summary>
     public sealed class Entry
     {
@@ -109,22 +115,36 @@ public static class QuickActionCatalog
         {
             Key = Board, Text = "🎨 黑板", Bg = "#E8F5E9", Border = "#A5CFA8",
             Tip = "打开 / 收起桌面底层的涂鸦黑板（内容和笔迹都留着）；与板书互斥"
+        },
+        // r335 课堂浮层两个入口：点一下呼出盖在 PPT 上的浮层，不必先打开控制面板。
+        // 座位 = 青绿；成绩 = 玫红（★ 便签已占用浅紫 #F2EDFD/#BFAFE8，同排不能两个紫）
+        new()
+        {
+            Key = SeatPage, Text = "💺 座位", Bg = "#E6F4F3", Border = "#9FD5CB",
+            Tip = "一键呼出课堂浮层并停在「座位表」（上次用的子模式优先，默认考勤）；和热键 Ctrl+Alt+S、右下把手是同一个浮层"
+        },
+        new()
+        {
+            Key = GradesPage, Text = "📊 成绩", Bg = "#FDEBF3", Border = "#E9AFCB",
+            Tip = "呼出课堂浮层并切到「成绩中心」（总览 / 明细 / 逐题 / 诊断 / 全科对比），顶栏随时切回座位表 / 考勤 / 点评"
         }
     };
 
     /// <summary>
     /// 电教管理员（student）的出厂默认。
     /// <para>板书 / 通知便签 / 黑板是纯本机显示工具，不涉及编辑权限，所有角色（含游客）默认都放出来。</para>
+    /// <para>r335：座位表全体可用 → 放进「信息」之后。</para>
     /// </summary>
     static readonly string[] StudentDefault =
-        { Homework, Missing, Note, Countdown, Duty, Info, Hand, Notice, Board };
+        { Homework, Missing, Note, Countdown, Duty, Info, SeatPage, Hand, Notice, Board };
 
     /// <summary>
     /// 老师（班主任 / 科任）与管理员共用的出厂默认（游客 / 未知角色同样按这套）。
     /// <para>板书 / 通知便签 / 黑板放在末尾，保证原有入口的排列顺序不变。</para>
+    /// <para>r335：座位 / 成绩放在「信息」之后、「板书 / 通知 / 黑板」三个开关型入口之前；游客会被 IsAllowed 裁掉成绩。</para>
     /// </summary>
     static readonly string[] TeacherDefault =
-        { Publish, Note, Week, Countdown, Settings, Info, Hand, Notice, Board };
+        { Publish, Note, Week, Countdown, Settings, Info, SeatPage, GradesPage, Hand, Notice, Board };
 
     public static Entry? Find(string key) => All.FirstOrDefault(e => e.Key == key);
 
@@ -150,6 +170,10 @@ public static class QuickActionCatalog
         Publish => UserSession.CanPublishInfo,
         // v1.7：黑板已收进内置可选模块，模块关闭时胶囊一并隐藏（数据不删，重新启用即回来）
         Board => BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Board),
+        // r335 课堂浮层：座位看座位表模块开关；成绩看「非学生 + 非游客 + 成绩中心模块」（教室大屏不能未登录就弹成绩）
+        SeatPage => BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Seat),
+        GradesPage => !UserSession.IsStudent && !UserSession.IsGuest
+                      && BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Grades),
         _ => true
     };
 
@@ -158,6 +182,12 @@ public static class QuickActionCatalog
     {
         Publish => UserSession.DenyPublishInfo,
         Board => "黑板模块未启用，可在「设置 → 模块管理」里打开。",
+        SeatPage => "座位表模块未启用，可在「设置 → 模块管理」里打开。",
+        GradesPage => UserSession.IsStudent
+            ? "学生账号不开放成绩中心。"
+            : UserSession.IsGuest
+                ? "游客模式不开放成绩中心，请先登录教师 / 管理员账号。"
+                : "成绩中心模块未启用，可在「设置 → 模块管理」里打开。",
         Homework or Missing or Note or Countdown or Duty
             => "当前账号（" + UserSession.Caption + "）没有编辑作业 / 便签的权限，需要管理员在「用户管理 → 角色权限」里打开。",
         _ => ""

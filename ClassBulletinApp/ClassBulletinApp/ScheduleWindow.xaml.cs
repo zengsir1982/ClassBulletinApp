@@ -270,7 +270,10 @@ public partial class ScheduleWindow : Window, IGlassSurface
         [QuickActionCatalog.Settings] = BtnQaSettings,
         [QuickActionCatalog.Hand] = BtnQaHand,
         [QuickActionCatalog.Notice] = BtnQaNotice,
-        [QuickActionCatalog.Board] = BtnQaBoard
+        [QuickActionCatalog.Board] = BtnQaBoard,
+        // r335 课堂浮层
+        [QuickActionCatalog.SeatPage] = BtnQaSeat,
+        [QuickActionCatalog.GradesPage] = BtnQaGrades
     };
 
     /// <summary>
@@ -368,6 +371,11 @@ public partial class ScheduleWindow : Window, IGlassSurface
     private void BtnQaNotice_Click(object sender, RoutedEventArgs e) => AppEvents.RaiseQuickOpenNotice();
 
     private void BtnQaBoard_Click(object sender, RoutedEventArgs e) => AppEvents.RaiseQuickOpenBoard();
+
+    // r335 课堂浮层：两个胶囊只负责发事件，能不能开 / 开哪一段由主窗复核后交给 ClassroomOverlayService
+    private void BtnQaSeat_Click(object sender, RoutedEventArgs e) => AppEvents.RaiseQuickOpenSeatPage();
+
+    private void BtnQaGrades_Click(object sender, RoutedEventArgs e) => AppEvents.RaiseQuickOpenGradesPage();
 
     /// <summary>
     /// r165：人工打断当前播报。只停这一次，不改语音总开关、不关任何窗口；
@@ -962,6 +970,9 @@ public partial class ScheduleWindow : Window, IGlassSurface
         QuickActionStyle.Apply(BtnQaHand, fs);
         QuickActionStyle.Apply(BtnQaNotice, fs);
         QuickActionStyle.Apply(BtnQaBoard, fs);
+        // r335 课堂浮层两个胶囊也要跟字号档（漏了会停在默认字号，与旁边一排不一致）
+        QuickActionStyle.Apply(BtnQaSeat, fs);
+        QuickActionStyle.Apply(BtnQaGrades, fs);
     }
 
     // ---------- 课表行尺寸自适应（窗口高度变化时压紧 / 放大，尽量一屏显示完当天的课） ----------

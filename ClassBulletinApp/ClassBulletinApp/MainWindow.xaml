@@ -1,11 +1,11 @@
-<Window x:Class="ClassBulletinApp.MainWindow"
+﻿<Window x:Class="ClassBulletinApp.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         xmlns:ctl="clr-namespace:ClassBulletinApp.Controls"
         xmlns:local="clr-namespace:ClassBulletinApp"
         Title="班级公布栏 · 控制面板" Height="900" Width="1400"
-        MinHeight="700" MinWidth="1180"
+        MinHeight="640" MinWidth="1024"
         WindowStyle="None" ResizeMode="CanResize"
         Background="Transparent"
         WindowStartupLocation="CenterScreen" Loaded="Window_Loaded" KeyDown="Window_KeyDown"
@@ -243,6 +243,60 @@
                 <TextBlock Text="{Binding Name}" VerticalAlignment="Center" FontSize="13"/>
             </StackPanel>
         </DataTemplate>
+
+        <!-- r3xx（B）：顶栏「⋯」更多按钮 + 菜单行。压缩到 42px 顶栏后，低频项收进弹出菜单。 -->
+        <Style x:Key="TopBarIconButton" TargetType="Button">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TitleBarInkBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PrimarySoftBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TopBarMenuItem" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="9,0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#F4F7FA"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
     </Window.Resources>
 
     <!-- r229：根容器自己铺「桌面」色。★ 不能只靠 Window.Background ——
@@ -283,7 +337,7 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Border x:Name="TitleBar" Grid.Row="0" MinHeight="52" Background="{DynamicResource GlassTopBarBrush}"
+                <Border x:Name="TitleBar" Grid.Row="0" MinHeight="42" Background="{DynamicResource GlassTopBarBrush}"
                         BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                     <!-- r270：DockPanel → Grid。原来 LastChildFill=False，加进来的「公告跑马灯」需要
@@ -307,15 +361,28 @@
                              看起来像「别人的条子 + 我们的标题」拼在一起，很突兀。
                              分隔符同步压淡、压短，只当标点用，不抢视线。 -->
                         <StackPanel x:Name="TitleBarTitleGroup" Grid.Column="0" Orientation="Horizontal"
-                                    VerticalAlignment="Center" Margin="18,0,0,0">
-                            <Rectangle Width="11" Height="11" RadiusX="3" RadiusY="3"
-                                       Fill="{DynamicResource TitleBarAccentBrush}" Margin="0,0,10,0"/>
+                                    VerticalAlignment="Center" Margin="8,0,0,0">
+                            <!-- r329 → r331：顶栏标题前的侧栏图标（样式同 WorkBuddy 左栏图标），
+                                 唯一开关：点一下把侧栏展开成 152px 完整导航（图标 + 文字），再点一下收成 56px 只剩图标。
+                                 侧栏常驻布局、不悬浮，也不随鼠标悬停自动弹出。 -->
+                            <Button x:Name="BtnNavToggle" Width="30" Height="30" Margin="0,0,4,0"
+                                    Style="{StaticResource TopBarIconButton}"
+                                    Click="BtnNavToggle_Click"
+                                    ToolTip="展开侧栏">
+                                <Grid Width="18" Height="16">
+                                    <Border CornerRadius="4" BorderThickness="1.5"
+                                            BorderBrush="{DynamicResource TitleBarInkBrush}" Background="Transparent"/>
+                                    <Border Width="5.5" HorizontalAlignment="Left" Margin="1.5,1.5,0,1.5"
+                                            CornerRadius="2.5,1.5,1.5,2.5"
+                                            Background="{DynamicResource TitleBarInkBrush}"/>
+                                </Grid>
+                            </Button>
                             <TextBlock x:Name="TxtAppName" Text="班级公布栏" Foreground="{DynamicResource TitleBarBodyBrush}"
-                                       FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                       FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <Border Width="1" Height="13" Background="{DynamicResource HintBrush}"
-                                    Margin="10,0" VerticalAlignment="Center" Opacity="0.55"/>
+                                    Margin="9,0" VerticalAlignment="Center" Opacity="0.55"/>
                             <TextBlock x:Name="TxtPageTitle" Text="工作台"
-                                       Foreground="{DynamicResource TitleBarInkBrush}" FontSize="18"
+                                       Foreground="{DynamicResource TitleBarInkBrush}" FontSize="17"
                                        FontWeight="SemiBold" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" MaxWidth="220"/>
                         </StackPanel>
@@ -391,41 +458,79 @@
                              宽度按 1000 最小宽度重算过：教师 190→170、班级 150→132、开学日期 132→118。
                              r275：回到第 2 列（窗控按钮左边），恢复 v1.0.46 的左右关系。 -->
                         <!-- r256：整组在贴桌面收窄态收起，通知条透明时顶栏后面不露控件。 -->
-                        <WrapPanel x:Name="TitleBarContextPanel" Grid.Column="2" Orientation="Horizontal"
-                                   VerticalAlignment="Center" Margin="0,0,4,0">
-                            <TextBlock x:Name="LblTeacher" Text="教师：" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
-                            <ComboBox x:Name="CbTeacher" Width="170" FontSize="14" Margin="0,0,8,0"
+                        <!-- r3xx（B）：顶栏压到 42px —— 只留「教师 / 班级」上下文与一个「⋯」更多入口。
+                             低频的「我的课表 / 开学日期 / 开机自启 / 当前显示」收进 MoreMenuPopup；
+                             教师下拉仍支持输入筛选（逻辑一字未改，只收窄尺寸）。 -->
+                        <StackPanel x:Name="TitleBarContextPanel" Grid.Column="2" Orientation="Horizontal"
+                                    VerticalAlignment="Center" Margin="0,0,2,0">
+                            <TextBlock x:Name="LblTeacher" Text="教师" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="12"/>
+                            <ComboBox x:Name="CbTeacher" Width="108" Height="28" FontSize="12.5" Padding="6,2,0,2"
+                                      VerticalContentAlignment="Center" Margin="0,0,6,0"
                                       Foreground="{DynamicResource InkBrush}"
                                       IsEditable="True" IsTextSearchEnabled="False"
                                       TextBoxBase.TextChanged="CbTeacher_TextChanged"
                                       SelectionChanged="CbTeacher_SelectionChanged"
                                       LostFocus="CbTeacher_LostFocus"
                                       ToolTip="输入任意字即筛：例如「曾」列出所有含曾的教师；点选或回车切到该教师个人课表"/>
-                            <Button x:Name="BtnMySchedule" Content="我的课表" Visibility="Collapsed" Margin="0,0,8,0"
-                                    FontSize="13" Padding="9,4" Cursor="Hand" Background="Transparent" BorderThickness="1"
-                                    BorderBrush="{DynamicResource LineBrush}" Foreground="{DynamicResource TitleBarAccentBrush}"
-                                    ToolTip="一键回到登录账号本人的教师个人课表" Click="BtnMySchedule_Click"/>
-                            <TextBlock x:Name="LblClass" Text="班级：" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
-                            <ComboBox x:Name="CbClass" Width="132" FontSize="14" SelectionChanged="CbClass_SelectionChanged" Margin="0,0,8,0"
+                            <TextBlock x:Name="LblClass" Text="班级" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="12"/>
+                            <ComboBox x:Name="CbClass" Width="118" Height="28" FontSize="12.5" Padding="6,2,0,2"
+                                      VerticalContentAlignment="Center" SelectionChanged="CbClass_SelectionChanged" Margin="0,0,6,0"
                                       Foreground="{DynamicResource InkBrush}"
                                       ToolTip="选择班级后悬浮课表切换为该班的课表"/>
                             <!-- 教师模式下顶栏只保留「我在看谁」：班级下拉收起，换成这一个返回按钮。
                                  留着班级下拉，老师随手点一下就丢了自己的课表，提醒也跟着变（r157）。 -->
-                            <Button x:Name="BtnShowClassCombo" Content="我的班级" Visibility="Collapsed" Margin="0,0,8,0"
-                                    FontSize="13" Padding="9,4" Cursor="Hand" Background="Transparent" BorderThickness="1"
+                            <Button x:Name="BtnShowClassCombo" Content="我的班级" Visibility="Collapsed" Margin="0,0,4,0"
+                                    Height="28" FontSize="12" Padding="8,0" VerticalContentAlignment="Center"
+                                    Cursor="Hand" Background="Transparent" BorderThickness="1"
                                     BorderBrush="{DynamicResource LineBrush}" Foreground="{DynamicResource TitleBarAccentBrush}"
                                     ToolTip="切回登录账号的班级课表（顶栏班级下拉会重新出现）"
                                     Click="BtnShowClassCombo_Click"/>
-                            <TextBlock x:Name="TxtCurrentMode" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" FontSize="13" Margin="6,0,0,0"/>
-                            <TextBlock x:Name="LblSemester" Text="开学日期" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="14,0,6,0" FontSize="13"/>
-                            <DatePicker x:Name="DpSemester" Width="118" FontSize="13" VerticalAlignment="Center" SelectedDateFormat="Short"
-                                        Foreground="{DynamicResource InkBrush}"
-                                        SelectedDateChanged="DpSemester_SelectedDateChanged"
-                                        ToolTip="开学那天（不必是周一）：用于计算「第几周」教学周，同一周都算第 1 周。改完要发布 / 同步才到教室机。"/>
-                            <CheckBox x:Name="ChkAutoStartTitle" Content="开机自启" Foreground="{DynamicResource TitleBarMutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" FontSize="13"
-                                      Checked="ChkAutoStartTitle_Changed" Unchecked="ChkAutoStartTitle_Changed"
-                                      ToolTip="把本程序写入当前用户开机启动项"/>
-                        </WrapPanel>
+                            <Button x:Name="BtnMore" Style="{StaticResource TopBarIconButton}" Margin="2,0,0,0"
+                                    Click="BtnMore_Click" ToolTip="更多：我的课表 / 开学日期 / 开机自启">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="3" Height="3" Fill="{DynamicResource TitleBarInkBrush}" Margin="0,0,2,0"/>
+                                    <Ellipse Width="3" Height="3" Fill="{DynamicResource TitleBarInkBrush}" Margin="0,0,2,0"/>
+                                    <Ellipse Width="3" Height="3" Fill="{DynamicResource TitleBarInkBrush}"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <!-- r3xx（B）：「⋯」更多菜单（低频项） -->
+                        <Popup x:Name="MoreMenuPopup" Grid.Column="2" PlacementTarget="{Binding ElementName=BtnMore}"
+                               Placement="Bottom" StaysOpen="True" AllowsTransparency="True" PopupAnimation="Fade"
+                               VerticalOffset="4" HorizontalOffset="-180">
+                            <Border Background="White" BorderBrush="#D8E0EB" BorderThickness="1" CornerRadius="10"
+                                    Padding="6" Width="220" Margin="0,0,10,10">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#101828" Opacity="0.16" BlurRadius="18" ShadowDepth="4" Direction="270"/>
+                                </Border.Effect>
+                                <StackPanel>
+                                    <TextBlock x:Name="TxtCurrentMode" Foreground="{DynamicResource TitleBarMutedBrush}"
+                                               FontSize="11.5" Margin="9,4,9,4" TextTrimming="CharacterEllipsis"/>
+                                    <Button x:Name="BtnMySchedule" Content="我的课表" Visibility="Collapsed"
+                                            Style="{StaticResource TopBarMenuItem}"
+                                            ToolTip="一键回到登录账号本人的教师个人课表" Click="BtnMySchedule_Click"/>
+                                    <Border Height="1" Background="#EDF1F6" Margin="6,5,6,5"/>
+                                    <Grid Margin="0,0,0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="LblSemester" Text="开学日期" Foreground="{DynamicResource TitleBarMutedBrush}"
+                                                   VerticalAlignment="Center" FontSize="12" Margin="9,0,0,0"/>
+                                        <DatePicker x:Name="DpSemester" Grid.Column="1" Width="118" Height="28" FontSize="12"
+                                                    VerticalAlignment="Center" SelectedDateFormat="Short"
+                                                    Foreground="{DynamicResource InkBrush}"
+                                                    SelectedDateChanged="DpSemester_SelectedDateChanged"
+                                                    ToolTip="开学那天（不必是周一）：用于计算「第几周」教学周，同一周都算第 1 周。改完要发布 / 同步才到教室机。"/>
+                                    </Grid>
+                                    <CheckBox x:Name="ChkAutoStartTitle" Content="开机自启" Foreground="{DynamicResource TitleBarMutedBrush}"
+                                              VerticalAlignment="Center" Margin="9,5,9,4" FontSize="12"
+                                              Checked="ChkAutoStartTitle_Changed" Unchecked="ChkAutoStartTitle_Changed"
+                                              ToolTip="把本程序写入当前用户开机启动项"/>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
                     </Grid>
                 </Border>
 
@@ -482,76 +587,89 @@
                 <!-- 左侧一级导航。r229：底色改成「桌面」#E4E9EE，并去掉右侧那条 1px 分割线 ——
                      它和白纸之间靠明度差就够了，再描一道线就回到「格子铺」。
                      侧栏和内容区现在是一整块：导航浮在同一张桌面上，白纸压在上面。 -->
-                <Border x:Name="NavRail" Grid.Column="0" Background="Transparent" MinWidth="104">
+                <!-- r3xx（C）→ r331：侧栏常驻在布局里（不悬浮、不弹层），默认收成 56px 图标窄栏（工作台 / 课程表 /
+                     座位表 / 成绩中心 / 内容 / 消息 / 外观 / 设置），只显示图标、隐藏文字；
+                     点顶栏标题前的侧栏图标（BtnNavToggle）展开成 152px 完整导航（图标 + 文字，纸页被向右推挤），
+                     再点一次收起。收窄外壳 / 专注模式下固定为 56px 图标栏。 -->
+                <Border x:Name="NavRail" Grid.Column="0" Background="Transparent" MinWidth="56" Width="56">
                     <DockPanel>
-                        <StackPanel x:Name="NavFooterHost" DockPanel.Dock="Bottom" Margin="12,8">
-                            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                                <StackPanel>
-                                    <!-- r231：两句提示允许换行，否则它们会把「自适应」的侧栏又撑回 176 -->
-                                    <TextBlock x:Name="TxtNavUser" Text="账号 · 锁定 · 关于" Style="{StaticResource TextHint}"
-                                               TextWrapping="Wrap" MaxWidth="104"/>
-                                    <TextBlock Text="Ctrl+L 锁定展示模式" Style="{StaticResource TextHint}" Margin="0,4,0,0"
-                                               TextWrapping="Wrap" MaxWidth="104"/>
-                                </StackPanel>
+                        <StackPanel x:Name="NavFooterHost" DockPanel.Dock="Bottom" Margin="8,4,8,6"
+                                    HorizontalAlignment="Center">
+                            <Border Width="32" Height="30" Background="Transparent"
+                                    ToolTip="Ctrl+L 锁定展示模式">
+                                <Path Data="M5.2 8 V5.8 A3.8 3.8 0 0 1 12.8 5.8 V8 M3.8 8 H14.2 V15.2 H3.8 Z"
+                                      Width="15" Height="15" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.3"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                             </Border>
                         </StackPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
-                            <StackPanel x:Name="NavItemsHost" Margin="12,14,12,8">
-                                <!-- r229：删掉「班级公布栏」这个组标题 —— 它和顶栏大标题重复，
-                                     留着只是把导航往下压 30px，逼出一层「小组件」感。
-                                     r231：每项前面加 18px 线框图标（描边跟随按钮 Foreground）。 -->
-                                <Button x:Name="NavBtnToday" Tag="today"
+                            <StackPanel x:Name="NavItemsHost" Margin="8,10,8,8" HorizontalAlignment="Center">
+                                <!-- r331：收起态按钮 40×38 只显图标；展开态由 SetNavLabels(true) 把按钮拉宽到 136、
+                                     文字标签显示并左对齐。 -->
+                                <Button x:Name="NavBtnToday" Tag="today" ToolTip="工作台"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource NavIcon}"
                                               Data="M2.5 2.5 H7.5 V7.5 H2.5 Z M10.5 2.5 H15.5 V7.5 H10.5 Z M2.5 10.5 H7.5 V15.5 H2.5 Z M10.5 10.5 H15.5 V15.5 H10.5 Z"/>
-                                        <TextBlock Text="工作台" VerticalAlignment="Center"/>
+                                        <TextBlock Text="工作台" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="NavBtnWeek" Tag="week"
+                                <Button x:Name="NavBtnWeek" Tag="week" ToolTip="课程表"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource NavIcon}"
                                               Data="M2.5 4.5 H15.5 V15.5 H2.5 Z M2.5 7.5 H15.5 M6.5 7.5 V15.5 M11 7.5 V15.5 M2.5 11.5 H15.5 M6 2.5 V5 M12 2.5 V5"/>
-                                        <TextBlock Text="课程表" VerticalAlignment="Center"/>
+                                        <TextBlock Text="课程表" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="NavBtnContent" Tag="content"
+                                <!-- 方案 A：座位表 / 成绩中心从弹窗改为侧栏一级页面（按模块开关显隐；未启用时隐藏） -->
+                                <Button x:Name="NavBtnSeat" Tag="seat" ToolTip="座位表"
+                                        Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Style="{StaticResource NavIcon}"
+                                              Data="M3.5 4.5 H14.5 V9.5 H3.5 Z M5.5 9.5 V15.5 M12.5 9.5 V15.5 M5.5 13 H12.5"/>
+                                        <TextBlock Text="座位表" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="NavBtnGrades" Tag="grades" ToolTip="成绩中心"
+                                        Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Style="{StaticResource NavIcon}"
+                                              Data="M3 15.5 H16 M5 15.5 V10 M9 15.5 V4.5 M13 15.5 V8"/>
+                                        <TextBlock Text="成绩中心" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="NavBtnContent" Tag="content" ToolTip="内容"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource NavIcon}"
                                               Data="M4.5 2.5 H11 L14 5.5 V15.5 H4.5 Z M11 2.5 V5.5 H14 M7 9 H12 M7 12 H12"/>
-                                        <TextBlock Text="内容" VerticalAlignment="Center"/>
+                                        <TextBlock Text="内容" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="NavBtnMessage" Tag="message"
+                                <Button x:Name="NavBtnMessage" Tag="message" ToolTip="消息"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource NavIcon}"
                                               Data="M2.5 5.5 A2 2 0 0 1 4.5 3.5 H13.5 A2 2 0 0 1 15.5 5.5 V11 A2 2 0 0 1 13.5 13 H8 L4.5 15.5 V13 A2 2 0 0 1 2.5 11 Z"/>
-                                        <TextBlock Text="消息" VerticalAlignment="Center"/>
+                                        <TextBlock Text="消息" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
-                                <!-- r254：外观（悬浮窗布局 / 桌面背景 / 贴桌面）原来藏在「设置 → 显示设置」里一个小按钮后面，
-                                     独立成一级导航后不用再翻两层。图标：一块画布 + 右上角调色点。
-                                     r255：「设置」挪到最下 —— 侧栏从「先干活、再调显示」变成「先干活、再调外观、最后才是设置」，
-                                     和菜单「最后一项是设置」的通行习惯一致。 -->
-                                <Button x:Name="NavBtnAppearance" Tag="appearance"
+                                <Button x:Name="NavBtnAppearance" Tag="appearance" ToolTip="外观"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource NavIcon}"
                                               Data="M2.5 4.5 H13.5 V15.5 H2.5 Z M2.5 7.5 H13.5 M7.5 4.5 V15.5 M12.5 3 A1.6 1.6 0 1 1 12.49 3 Z"/>
-                                        <TextBlock Text="外观" VerticalAlignment="Center"/>
+                                        <TextBlock Text="外观" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
-                                <!-- r166：删掉「原标签页已按任务分组收纳，内容一字未改」——
-                                     那句是写给开发看的迁移说明，读者是老师，已挪进 F1 帮助 -->
-                                <Button x:Name="NavBtnSetting" Tag="setting"
+                                <Button x:Name="NavBtnSetting" Tag="setting" ToolTip="设置"
                                         Style="{StaticResource AppNavButton}" Click="NavGroup_Click">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource NavIcon}"
                                               Data="M2.5 6 H9.2 M12.8 6 H15.5 M2.5 12 H5.2 M8.8 12 H15.5 M11 4.2 A1.8 1.8 0 1 1 10.99 4.2 Z M7 10.2 A1.8 1.8 0 1 1 6.99 10.2 Z"/>
-                                        <TextBlock Text="设置" VerticalAlignment="Center"/>
+                                        <TextBlock Text="设置" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
@@ -561,8 +679,8 @@
 
                 <!-- r229：右侧是一张白纸。二级分段条和内容都印在这张纸上，纸再压在桌面上 ——
                      原来这里是「二级条白底 + 内容浅灰底」，加上顶栏和侧栏，四层白被三道 1px 线切开。 -->
-                <Grid Grid.Column="1" Margin="0,8,12,12">
-                    <Border Background="{StaticResource PaperBrush}" CornerRadius="10" ClipToBounds="True">
+                <Grid x:Name="PaperHostGrid" Grid.Column="1" Margin="0,8,12,12">
+                    <Border x:Name="PaperSurface" Background="{StaticResource PaperBrush}" CornerRadius="10" ClipToBounds="True">
                     <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -800,6 +918,62 @@
                                         <Button x:Name="BtnPickBackupDir" Grid.Column="2" Content="选择…" Margin="8,0,0,0" Style="{StaticResource AppGhostButton}" Click="BtnPickBackupDir_Click"/>
                                         <Button x:Name="BtnResetBackupDir" Grid.Column="3" Content="恢复默认" Margin="8,0,0,0" Style="{StaticResource AppGhostButton}" Click="BtnResetBackupDir_Click"/>
                                     </Grid>
+
+                                    <Border Margin="0,14,0,0" Padding="12,10" Background="#F8FAFD" BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1" CornerRadius="8">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="备份策略" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource InkBrush}"/>
+                                                    <TextBlock x:Name="TxtBackupPolicyMode" FontSize="11.5" Margin="10,2,0,0" Foreground="#667085"/>
+                                                </StackPanel>
+                                                <Button x:Name="BtnResetBackupPolicy" Grid.Column="1" Content="恢复设备默认" Style="{StaticResource AppGhostButton}" Click="BtnResetBackupPolicy_Click"/>
+                                            </Grid>
+                                            <TextBlock Text="超出份数或容量上限的旧自动快照会被静默清理；手动备份、恢复前存档、撤销引用始终受保护。"
+                                                       FontSize="11.5" Foreground="#667085" Margin="0,0,0,8"/>
+                                            <Grid Margin="0,0,0,5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="126"/>
+                                                    <ColumnDefinition Width="96"/>
+                                                    <ColumnDefinition Width="110"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="核心课表与设置" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource InkBrush}"/>
+                                                <TextBox x:Name="TxtCoreKeep" Grid.Column="1" FontSize="12.5" Padding="6,4" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="保留份数" LostFocus="BackupPolicyField_LostFocus"/>
+                                                <TextBox x:Name="TxtCoreMaxMB" Grid.Column="2" FontSize="12.5" Padding="6,4" Margin="8,0,0,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="总容量上限（MB）" LostFocus="BackupPolicyField_LostFocus"/>
+                                                <TextBlock Grid.Column="3" Text="份数 / 上限 MB · 课表、调代、设置、账号" FontSize="11" VerticalAlignment="Center" Foreground="#98A2B3" Margin="10,0,0,0"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="126"/>
+                                                    <ColumnDefinition Width="96"/>
+                                                    <ColumnDefinition Width="110"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="座位表" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource InkBrush}"/>
+                                                <TextBox x:Name="TxtSeatKeep" Grid.Column="1" FontSize="12.5" Padding="6,4" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="保留份数" LostFocus="BackupPolicyField_LostFocus"/>
+                                                <TextBox x:Name="TxtSeatMaxMB" Grid.Column="2" FontSize="12.5" Padding="6,4" Margin="8,0,0,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="总容量上限（MB）" LostFocus="BackupPolicyField_LostFocus"/>
+                                                <TextBlock Grid.Column="3" Text="内容去重 + 只存变化文件 + 定期完整快照" FontSize="11" VerticalAlignment="Center" Foreground="#98A2B3" Margin="10,0,0,0"/>
+                                            </Grid>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="126"/>
+                                                    <ColumnDefinition Width="96"/>
+                                                    <ColumnDefinition Width="110"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="成绩滚动备份" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource InkBrush}"/>
+                                                <TextBox x:Name="TxtGradeKeep" Grid.Column="1" FontSize="12.5" Padding="6,4" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="保留份数" LostFocus="BackupPolicyField_LostFocus"/>
+                                                <TextBox x:Name="TxtGradeMaxMB" Grid.Column="2" FontSize="12.5" Padding="6,4" Margin="8,0,0,0" Background="White" BorderBrush="{DynamicResource InputBorderBrush}" ToolTip="总容量上限（MB）" LostFocus="BackupPolicyField_LostFocus"/>
+                                                <TextBlock Grid.Column="3" Text="教室机默认未启用；启用后 gzip 压缩、内容相同不滚动" FontSize="11" VerticalAlignment="Center" Foreground="#98A2B3" Margin="10,0,0,0"/>
+                                            </Grid>
+                                            <CheckBox x:Name="ChkAutoPrune" Content="自动清理超出上限的旧备份（推荐开启）"
+                                                      FontSize="12.5" Margin="0,10,0,0" Click="ChkAutoPrune_Click"/>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </Border>
 
@@ -859,6 +1033,37 @@
                                             <TextBlock Text="点一下就能手写输入，可拖到任意位置，比逐个窗口找「手写输入」按钮方便。" Style="{StaticResource OptDesc}"/>
                                         </StackPanel>
                                     </CheckBox>
+                                    <!-- r335 课堂浮层：热键（主入口）+ 右下「考勤点评」把手（A 方案）；悬浮课表底部的「💺 座位 / 📊 成绩」胶囊是第三入口，在悬浮课表的「管理」里勾选。 -->
+                                    <CheckBox x:Name="ChkOverlayHotkey" Margin="2,10,0,0" Click="ChkOverlayHotkey_Click" VerticalContentAlignment="Top">
+                                        <StackPanel>
+                                            <TextBlock Text="课堂浮层热键" Style="{StaticResource OptLabel}"/>
+                                            <TextBlock Text="上课放 PPT 时按 Ctrl+Alt+S 一键呼出座位表 / 考勤 / 点评 / 成绩，再按或 Esc 回到课件；被其它软件占用时可改键。" Style="{StaticResource OptDesc}"/>
+                                        </StackPanel>
+                                    </CheckBox>
+                                    <StackPanel Orientation="Horizontal" Margin="24,6,0,0">
+                                        <TextBlock x:Name="TxtOverlayHotkey" Text="Ctrl+Alt+S" FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="#143A7A" VerticalAlignment="Center" MinWidth="104"/>
+                                        <Button x:Name="BtnOverlayHotkeyEdit" Content="改键…" Style="{StaticResource AppGhostButton}"
+                                                Margin="6,0,0,0" Click="BtnOverlayHotkeyEdit_Click" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtOverlayHotkeyState" Text="" FontSize="11.5" Foreground="#667085"
+                                                   Margin="10,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="2,10,0,0">
+                                        <TextBlock Text="右下「考勤点评」把手" Style="{StaticResource OptLabel}"/>
+                                        <TextBlock Text="屏幕右下贴边一条 44×156 的「考勤点评」把手，点一下呼出课堂浮层并默认进点评；可拖动换位。默认常驻（回桌面也显示，浮层打开时自动让位）；也可只在打开 PPT / 课件等其它窗口时显示，或关闭（仍可用热键与悬浮课表「座位 / 成绩」）。"
+                                                   Style="{StaticResource OptDesc}"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <RadioButton x:Name="RbOverlayHandleAlways" GroupName="OverlayHandleMode" Content="常驻显示（默认）"
+                                                         FontSize="13" Margin="0,0,18,0" Checked="OverlayHandleMode_Checked"
+                                                         ToolTip="即使回到桌面也一直显示；课堂浮层打开时自动让位，收起后回来"/>
+                                            <RadioButton x:Name="RbOverlayHandleExternal" GroupName="OverlayHandleMode" Content="仅打开其它窗口时显示"
+                                                         FontSize="13" Margin="0,0,18,0" Checked="OverlayHandleMode_Checked"
+                                                         ToolTip="只在 PPT / 课件等其它程序在前台时显示；回到桌面或本程序时隐藏"/>
+                                            <RadioButton x:Name="RbOverlayHandleOff" GroupName="OverlayHandleMode" Content="关闭"
+                                                         FontSize="13" Checked="OverlayHandleMode_Checked"
+                                                         ToolTip="不显示把手；仍可用 Ctrl+Alt+S 或悬浮课表「座位 / 成绩」呼出"/>
+                                        </StackPanel>
+                                    </StackPanel>
                                     <!-- 单双周：同一格单双周两门课时，只列本周那节（默认），避免一屏灰字 -->
                                     <CheckBox x:Name="ChkBothWeeks" Margin="2,10,0,0" Click="ChkBothWeeks_Click" VerticalContentAlignment="Top"
                                               ToolTip="只影响显示：调代课记录、上课提醒、课表变化检测仍按完整数据计算">
@@ -2535,6 +2740,13 @@
                             </Border>
                         </StackPanel>
                     </ScrollViewer>
+                </TabItem>
+                <!-- 方案 A：座位表 / 成绩中心一级页面（页面在首次选中时创建；侧栏按钮未启用模块时隐藏） -->
+                <TabItem x:Name="TabSeat" Header="座位表">
+                    <ContentControl x:Name="SeatPageHost"/>
+                </TabItem>
+                <TabItem x:Name="TabGrades" Header="成绩中心">
+                    <ContentControl x:Name="GradesPageHost"/>
                 </TabItem>
             </TabControl>
                     </Border>

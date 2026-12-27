@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ScheduleCore.Models;
+using ScheduleCore.Seat;
 
 namespace ScheduleCore.Services;
 
@@ -186,6 +187,22 @@ public static class BoardSyncService
         var st = LoadState();
         var o = draft;
         o.Rev = BoardSyncConsts.Rev;
+        if (o.IsSeatPlan)
+        {
+            // 座位包是整表替换：永不允许免确认直接写入，也不塞进自动落地白名单
+            o.AutoApply = false;
+            o.Op = BoardSyncConsts.OpUpsert;
+            if (string.IsNullOrWhiteSpace(o.ClassKey))
+                return (false, "座位包订单缺少目标班级（ClassKey），未发出。", null);
+            var seatPkg = SeatPackageApplier.Deserialize(o.SeatPackageJson);
+            var (seatOk, seatErr) = SeatPackageApplier.Validate(seatPkg, o.ClassKey);
+            if (seatPkg == null || !string.Equals(seatPkg.Schema, "cbseat/1", StringComparison.OrdinalIgnoreCase)
+                || seatPkg.Roster == null || seatPkg.Roster.Students == null || seatPkg.Roster.Students.Count == 0
+                || seatPkg.Seating == null || seatPkg.MemberGroups == null)
+                return (false, "座位包内容无效（需要 cbseat/1 且名单非空），未发出。", null);
+            if (!seatOk)
+                return (false, seatErr + " 未发出。", null);
+        }
         o.MsgId = BoardSyncIds.New("m");
         o.ActorId = st.ActorId;
         o.ClassFolder = BoardSyncIds.ClassFolder(o.ClassKey);
@@ -1214,6 +1231,12 @@ public static class BoardSyncService
             return (false, "这个操作不支持裁决「" + decision + "」。", null);
         if (rec.Order.IsRevoke)
             return (false, "撤回通知不需要应用。", null);
+        if (rec.Order.IsSeatPlan)
+        {
+            if (auto) return (false, "座位包整表替换必须人工确认，不允许自动落地。", null);
+            if (decision == BoardSyncConsts.DecAppend)
+                return (false, "座位包只允许「整包覆盖（替换原座位）」或「忽略」，不能追加。", null);
+        }
 
         string decisionId = BoardSyncIds.Hash(msgId + "|" + decision)[..10];
         if (rec.DecisionId == decisionId && rec.IsTerminal)
@@ -1235,7 +1258,7 @@ public static class BoardSyncService
         string baseSig = targetBaseSignature ?? o.BaseSignature;
         bool manualTarget = !string.Equals(targetId, o.ItemId, StringComparison.Ordinal);
         // 整周「替换」的对象是整张值日表，没有单一目标条目 —— 这条守卫对它不适用。
-        if (!o.IsWeeklyDuty &&
+        if (!o.IsWeeklyDuty && !o.IsSeatPlan &&
             decision is BoardSyncConsts.DecReplace or BoardSyncConsts.DecDelete &&
             !LocalHasItem(o.Entity, targetId))
         {
@@ -1609,6 +1632,23 @@ public static class BoardSyncService
                     break;
                 }
 
+                case BoardSyncConsts.EntitySeatPlan:
+                {
+                    var pkg = SeatPackageApplier.Deserialize(o.SeatPackageJson);
+                    var (ok, err, diff, backup) = SeatPackageApplier.Apply(pkg, LockedClassKey(),
+                        "座位包订单 " + o.MsgId + "（" + o.Sender + "）");
+                    if (!ok) return (false, err, null);
+                    // 备份名进回执存档，教室机可由此一步撤销（RestoreArchived）
+                    archived = backup;
+                    appliedId = "seat-" + o.MsgId;
+                    appliedFields = new Dictionary<string, string>(o.Fields)
+                    {
+                        ["seat"] = diff?.Summary ?? "座位包已应用"
+                    };
+                    dataVersion = SeatStore.LoadRoster().Students.Count + ":" + SeatStore.LoadSeating().Cells.Count;
+                    break;
+                }
+
                 default:
                     return (false, "不认识的内容类型：" + o.Entity, null);
             }
@@ -1771,6 +1811,14 @@ public static class BoardSyncService
                 { Day = x.Day, Duty = x.Duty, Names = x.Names }).ToList();
                 restoredId = restoredRows.Count > 0 ? "week-restored" : "";
                 restoredFields = BoardSyncConsts.WeekFields(restoredRows);
+            }
+            else if (o.Entity == BoardSyncConsts.EntitySeatPlan)
+            {
+                string bk = rec.ArchivedSnapshot;
+                if (!SeatStore.Restore(bk))
+                    return (false, "座位包备份「" + bk + "」已不存在，无法撤销。");
+                restoredId = "seat-restored";
+                restoredFields = new Dictionary<string, string> { ["seat"] = "已撤销到备份 " + bk };
             }
             else
             switch (o.Entity)

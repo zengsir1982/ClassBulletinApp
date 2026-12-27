@@ -1,10 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using ScheduleCore.Grades;
+using ScheduleCore.Seat;
 using Border = System.Windows.Controls.Border;
 using ComboBox = System.Windows.Controls.ComboBox;
 using DataGrid = System.Windows.Controls.DataGrid;
@@ -90,6 +91,7 @@ public class GradeRosterWindow : Window
         bar.Children.Add(Btn("重建花名册", Rebuild));
         bar.Children.Add(Btn("匹配校对…", OpenMatchReview));
         bar.Children.Add(Btn("离校清理…", OpenLeftBehind));
+        bar.Children.Add(Btn("导出名单文件 (.cbroster)", ExportRosterFile, primary: true));
         bar.Children.Add(Lbl("筛选班级", 12, false, Muted));
         _classFilter.Items.Add("（全部）");
         // 下拉：当前班级 + 曾就读班级（升学后旧年级班级也要能查到，否则会出现「七年级22班没了」的错觉）
@@ -159,6 +161,63 @@ public class GradeRosterWindow : Window
         root.Children.Add(_status);
         Content = new Border { Padding = new Thickness(22, 16, 22, 16), Child = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 6, 0) } };
         Refresh();
+    }
+
+    /// <summary>
+    /// 导出当前筛选班级的纯身份名单文件（.cbroster，cbbroster/1）：只含 StableId / 姓名 / 考号，
+    /// <b>不含任何成绩</b>；供座位表模块「导入与排座」直接读取（教师机 → 教室机 / U 盘兜底）。
+    /// </summary>
+    void ExportRosterFile()
+    {
+        string cls = "";
+        if (_classFilter.SelectedItem is ComboBoxItem ci && ci.Tag is string tag) cls = tag;
+        if (cls.Length == 0)
+        {
+            var classes = _book.Roster.Select(r => r.ClassKey).Where(c => c.Length > 0)
+                .Distinct(StringComparer.Ordinal).OrderBy(c => c, ScheduleCore.Grades.GradeConst.ClassComparer).ToList();
+            if (classes.Count == 1) cls = classes[0];
+            else
+            {
+                MessageBox.Show(this, "请先在「筛选班级」里选择一个班，再导出该班名单文件。", "导出名单文件",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+        }
+        var students = _book.Roster
+            .Where(r => r.Active && r.ClassKey == cls && !string.IsNullOrWhiteSpace(r.StableId))
+            .OrderBy(r => r.ExamNo, StringComparer.Ordinal).ThenBy(r => r.Name, StringComparer.Ordinal)
+            .Select(r => new RosterExchangeStudent { StableId = r.StableId, StudentNo = r.ExamNo, Name = r.Name })
+            .ToList();
+        if (students.Count == 0)
+        {
+            MessageBox.Show(this, $"「{cls}」在花名册里没有可导出的在读学生。", "导出名单文件",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "名单文件 (*.cbroster)|*.cbroster",
+            FileName = $"名单_{cls}_{DateTime.Today:yyyyMMdd}.cbroster"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var f = new RosterExchangeFile
+        {
+            Schema = "cbbroster/1",
+            ExportedAt = DateTime.Now,
+            Source = "grades",
+            ClassName = cls,
+            Students = students
+        };
+        if (SeatStore.WriteRosterExchange(dlg.FileName, f))
+        {
+            _status.Foreground = OkBrush;
+            _status.Text = $"已导出名单文件（只含身份字段、不含成绩）：{students.Count} 人 → {dlg.FileName}";
+        }
+        else
+        {
+            _status.Foreground = BadBrush;
+            _status.Text = "导出名单文件失败：无法写入目标路径。";
+        }
     }
 
     void Rebuild()

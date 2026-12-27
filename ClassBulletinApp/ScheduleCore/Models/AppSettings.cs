@@ -31,6 +31,12 @@ public class AppSettings
     /// </summary>
     public string BackupRootDir { get; set; } = "";
 
+    /// <summary>
+    /// 备份容量治理策略（null = 按教室机 / 教师机设备预设）。
+    /// <para>P0：份数 + 总字节双上限、座位去重、成绩压缩；手动 / 恢复前 / 撤销引用备份始终受保护。</para>
+    /// </summary>
+    public BackupPolicy? BackupPolicy { get; set; }
+
 
     /// <summary>登录用户名（默认 admin）。当 Username 与某个班级名一致时，启动后默认显示该班课表。</summary>
     public string Username { get; set; } = "admin";
@@ -302,6 +308,12 @@ public class AppSettings
     public bool DeskPinCollapseChromeSet { get; set; }
 
     /// <summary>
+    /// r3xx（C）：主导航侧栏默认是 56px 图标窄栏；true = 钉住展开（152px 浮层保持打开）。
+    /// <para>★ 默认 false：不占常态空间；悬停可临时展开，松手自动收起。</para>
+    /// </summary>
+    public bool NavRailPinned { get; set; }
+
+    /// <summary>
     /// r270：贴桌面展示态把顶栏整条让给「通知公告」跑马灯（最新两条 + 另有 N 条）。
     /// <para>关掉就退回旧形态：顶栏仍是「身份名 | 当前标签」，页面顶部由页头自己交代。</para>
     /// <para>★ 默认开：展示态那一态的顶栏本来只剩一条空白，空着不如播最新通知。</para>
@@ -370,6 +382,35 @@ public class AppSettings
 
     /// <summary>手写悬浮球左上角 Y（DIP 屏幕坐标）。</summary>
     public double? HandBallTop { get; set; }
+
+    // ── r335 课堂浮层（课堂模式座位表 / 成绩中心，盖在 PPT 上） ─────────────────────
+
+    /// <summary>
+    /// 课堂浮层的全局热键（默认 <c>Ctrl+Alt+S</c>）。存规范串，如 <c>Ctrl+Alt+S</c> / <c>Ctrl+Shift+F9</c>。
+    /// <para>★ 与播报打断 <c>Ctrl+M</c> / <c>Ctrl+Shift+M</c>、贴桌面 <c>Ctrl+Alt+E/D</c> 分开，改键时会校验冲突。</para>
+    /// </summary>
+    public string ClassroomOverlayHotkey { get; set; } = "Ctrl+Alt+S";
+
+    /// <summary>是否启用课堂浮层的全局热键（默认开）。关掉后还有右下把手与悬浮课表「座位 / 成绩」胶囊。</summary>
+    public bool ClassroomOverlayHotkeyEnabled { get; set; } = true;
+
+    /// <summary>r336 旧开关（保留兼容）：是否显示右下贴边的「课堂」把手。新配置请读写 <see cref="ClassroomHandleMode"/>。</summary>
+    public bool ShowClassroomHandle { get; set; } = true;
+
+    /// <summary>
+    /// r337 右下「课堂」把手显示方式：<c>always</c>（默认，常驻）/ <c>external</c>（仅打开其它窗口时显示）/ <c>off</c>（关闭）。
+    /// <para>空串 = 老配置没写过该键：读取时按 <see cref="ShowClassroomHandle"/> 迁移（false → off，true → always）。</para>
+    /// </summary>
+    public string ClassroomHandleMode { get; set; } = "";
+
+    /// <summary>课堂浮层把手左上角 X（DIP 屏幕坐标）。为空 = 默认位置（工作区右下贴边、底距 104）。</summary>
+    public double? OverlayHandleLeft { get; set; }
+
+    /// <summary>课堂浮层把手左上角 Y（DIP 屏幕坐标）。</summary>
+    public double? OverlayHandleTop { get; set; }
+
+    /// <summary>课堂浮层上次停留的段：seat / attendance / review / grades（热键与把手唤出时用）。</summary>
+    public string ClassroomOverlayLastTab { get; set; } = "attendance";
 
     /// <summary>当前选中的教师（用于教师个人课表）。</summary>
     public string SelectedTeacher { get; set; } = "";

@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>展示模式改造 · 个人榜与小组得分悬浮窗 效果图 v0.1</title>
+<style>
+  :root{
+    --ink:#1B2836; --body:#475467; --muted:#667085; --hint:#98A2B3; --line:#E1E6EE; --paper:#FFFFFF;
+    --surface:#F4F7FA; --edge:#DCE3ED; --seg:#E9EEF3; --primary:#1E4FA3; --primarySoft:#EEF4FF;
+    --primaryBorder:#C9D9F5; --primaryDark:#173C7C; --success:#2E7D4F; --warn:#B45309; --danger:#C0392B;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#EEF1F5;font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;color:var(--ink)}
+  .page{max-width:1180px;margin:0 auto;padding:28px 24px 40px}
+  h1{font-size:22px;font-weight:700;margin:0 0 6px}
+  .sub{font-size:13px;color:var(--muted);margin-bottom:22px}
+  .grid{display:grid;grid-template-columns:340px 340px 1fr;gap:22px;align-items:start}
+  .cap{font-size:12.5px;font-weight:600;color:var(--body);margin:0 0 8px}
+  .cap span{font-weight:400;color:var(--hint);margin-left:6px}
+  /* ---- 悬浮窗外框 ---- */
+  .float{width:304px;background:#fff;border:1px solid var(--edge);border-radius:16px;overflow:hidden;
+         box-shadow:0 10px 28px rgba(16,24,40,.14),0 2px 6px rgba(16,24,40,.06)}
+  .float.narrow{width:280px}
+  .tbar{display:flex;align-items:center;gap:6px;padding:10px 10px 8px 14px;border-bottom:1px solid var(--line);cursor:move}
+  .tbar .ttl{font-size:14px;font-weight:700;flex:1}
+  .pin,.x{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+          font-size:14px;color:var(--muted);cursor:pointer;user-select:none}
+  .pin:hover,.x:hover{background:var(--surface)}
+  .pin.on{background:var(--primarySoft);color:var(--primaryDark);border:1px solid var(--primaryBorder)}
+  .seg{display:flex;background:var(--seg);border-radius:9px;padding:3px;margin:10px 12px 6px}
+  .seg div{flex:1;text-align:center;font-size:12.5px;padding:6px 0;border-radius:7px;color:var(--body);cursor:pointer}
+  .seg div.on{background:#fff;color:var(--ink);font-weight:700;box-shadow:0 1px 2px rgba(16,24,40,.08)}
+  .meta{font-size:11px;color:var(--hint);padding:2px 14px 6px}
+  .list{padding:2px 10px 8px;display:flex;flex-direction:column;gap:5px}
+  .row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:9px;border:1px solid transparent}
+  .row:hover{background:var(--surface)}
+  .row.top1{background:#FFF8EC;border-color:#F4DFB8}
+  .row.top2{background:#F5F8FB;border-color:#E3EAF2}
+  .row.top3{background:#FCF6F2;border-color:#EEDFD3}
+  .rk{width:24px;height:24px;border-radius:12px;flex:0 0 24px;display:flex;align-items:center;justify-content:center;
+      font-size:12px;font-weight:700;color:var(--muted);background:var(--seg)}
+  .row.top1 .rk{background:#F0A92B;color:#fff}.row.top2 .rk{background:#8E9FB5;color:#fff}.row.top3 .rk{background:#C98A5B;color:#fff}
+  .who{flex:1;min-width:0}
+  .nm{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub2{font-size:10.5px;color:var(--hint);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sc{flex:0 0 auto;min-width:58px;text-align:right;font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .sc.pos{color:var(--primary)} .sc.neg{color:var(--danger)}
+  .sc small{font-size:10px;font-weight:600;color:var(--hint);margin-left:2px}
+  /* ---- 底部底坞 ---- */
+  .dock{margin:2px 8px 10px;padding:7px;border-radius:12px;background:rgba(255,255,255,.96);border:1px solid var(--edge);
+        box-shadow:0 6px 16px rgba(16,24,40,.10);display:flex;gap:7px}
+  .dock button{flex:1;height:38px;border-radius:9px;font-size:13.5px;font-weight:700;cursor:pointer;font-family:inherit;
+               border:1px solid var(--primaryBorder);background:var(--primarySoft);color:var(--primaryDark)}
+  .dock button.ghost{background:#fff;border-color:var(--edge);color:var(--body)}
+  .dock button:hover{filter:brightness(.98)}
+  .foot{font-size:10.5px;color:var(--hint);text-align:center;padding:0 10px 9px}
+  /* ---- 说明卡 ---- */
+  .notes{background:#fff;border:1px solid var(--edge);border-radius:14px;padding:16px 18px;font-size:12.5px;line-height:1.75;color:var(--body)}
+  .notes h3{font-size:13.5px;margin:0 0 6px;color:var(--ink)}
+  .notes h3:not(:first-child){margin-top:14px}
+  .notes b{color:var(--ink)}
+  .tag{display:inline-block;padding:1px 7px;border-radius:6px;background:var(--primarySoft);color:var(--primaryDark);font-size:11px;font-weight:600;margin-right:4px}
+  .anno{font-size:11px;color:var(--primaryDark);background:var(--primarySoft);border:1px dashed var(--primaryBorder);border-radius:8px;padding:5px 8px;margin-top:8px}
+  .full{margin-top:26px}
+  .statebar{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--body)}
+  .statebar span{background:#fff;border:1px solid var(--edge);border-radius:8px;padding:5px 10px}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>展示模式改造 · 个人榜与小组得分悬浮窗 <span style="font-size:13px;font-weight:400;color:var(--hint)">效果图 v0.1（讨论稿，未改代码）</span></h1>
+  <div class="sub">把现在的 760×460「课堂表扬展示」弹窗，换成一张可以一直留在讲台屏上的窄悬浮窗：左看小组得分、右/切换看个人榜；右上图钉可置顶；底部自带底坞「考勤」「随机抽人」两键，不用切回主窗。</div>
+
+  <div class="grid">
+    <!-- A 小组得分 -->
+    <div>
+      <p class="cap">A · 小组得分悬浮窗<span>宽 304 DIP（最窄 280）</span></p>
+      <div class="float">
+        <div class="tbar">
+          <div class="seg" style="margin:0;flex:1">
+            <div class="on">小组得分</div><div>个人榜</div>
+          </div>
+          <div class="pin on" title="已置顶（点击取消）">📌</div>
+          <div class="x" title="关闭">✕</div>
+        </div>
+        <div class="meta">今日 · 已记 18 条点评 · 14:32 更新</div>
+        <div class="list">
+          <div class="row top1"><div class="rk">1</div><div class="who"><div class="nm">火箭组</div><div class="sub2">表扬 6 · 提醒 1 · 王老师</div></div><div class="sc pos">+11<small>分</small></div></div>
+          <div class="row top2"><div class="rk">2</div><div class="who"><div class="nm">猎鹰队</div><div class="sub2">表扬 5 · 提醒 2</div></div><div class="sc pos">+8<small>分</small></div></div>
+          <div class="row top3"><div class="rk">3</div><div class="who"><div class="nm">星光组</div><div class="sub2">表扬 4 · 提醒 2</div></div><div class="sc pos">+6<small>分</small></div></div>
+          <div class="row"><div class="rk">4</div><div class="who"><div class="nm">向日葵组</div><div class="sub2">表扬 3 · 提醒 1</div></div><div class="sc pos">+5<small>分</small></div></div>
+          <div class="row"><div class="rk">5</div><div class="who"><div class="nm">未分组</div><div class="sub2">表扬 2 · 提醒 0</div></div><div class="sc pos">+4<small>分</small></div></div>
+          <div class="row"><div class="rk">6</div><div class="who"><div class="nm">晨曦组</div><div class="sub2">表扬 1 · 提醒 4</div></div><div class="sc neg">-2<small>分</small></div></div>
+        </div>
+        <div class="dock">
+          <button>✔ 考勤</button>
+          <button>🎲 随机抽人</button>
+        </div>
+        <div class="foot">点分数行可展开该组名单（可选）；列表可滚动</div>
+      </div>
+      <div class="anno">分数列 <b>min-width:58px、不换行、tabular-nums</b>，姓名过长只截姓名不截分数；宽 280 时分数仍完整显示。</div>
+    </div>
+
+    <!-- B 个人榜 -->
+    <div>
+      <p class="cap">B · 个人榜悬浮窗<span>同一张窗切页签，非置顶态</span></p>
+      <div class="float narrow">
+        <div class="tbar">
+          <div class="seg" style="margin:0;flex:1">
+            <div>小组得分</div><div class="on">个人榜</div>
+          </div>
+          <div class="pin" title="置顶（点击后变蓝）">📌</div>
+          <div class="x" title="关闭">✕</div>
+        </div>
+        <div class="meta">今日 · 共 21 人 · 14:32 更新</div>
+        <div class="list">
+          <div class="row top1"><div class="rk">1</div><div class="who"><div class="nm">陈楚琦</div><div class="sub2">火箭组 · 表扬 3 提醒 0</div></div><div class="sc pos">+7<small>分</small></div></div>
+          <div class="row top2"><div class="rk">2</div><div class="who"><div class="nm">农春锐</div><div class="sub2">猎鹰队 · 表扬 3 提醒 0</div></div><div class="sc pos">+7<small>分</small></div></div>
+          <div class="row top3"><div class="rk">3</div><div class="who"><div class="nm">罗海林</div><div class="sub2">星光组 · 表扬 2 提醒 0</div></div><div class="sc pos">+6<small>分</small></div></div>
+          <div class="row"><div class="rk">4</div><div class="who"><div class="nm">欧阳娜娜娜娜</div><div class="sub2">向日葵组 · 表扬 2 提醒 0</div></div><div class="sc pos">+4<small>分</small></div></div>
+          <div class="row"><div class="rk">5</div><div class="who"><div class="nm">李春晓</div><div class="sub2">晨曦组 · 表扬 2 提醒 1</div></div><div class="sc pos">+3<small>分</small></div></div>
+          <div class="row"><div class="rk">6</div><div class="who"><div class="nm">江宇茜</div><div class="sub2">未分组 · 表扬 1 提醒 0</div></div><div class="sc pos">+2<small>分</small></div></div>
+          <div class="row"><div class="rk">7</div><div class="who"><div class="nm">王溢</div><div class="sub2">火箭组 · 表扬 0 提醒 2</div></div><div class="sc neg">-4<small>分</small></div></div>
+        </div>
+        <div class="dock">
+          <button>✔ 考勤</button>
+          <button>🎲 随机抽人</button>
+        </div>
+      </div>
+      <div class="anno">长姓名「欧阳娜娜娜娜」只截断姓名；分数列固定右侧对齐；行高 40 适合讲台 1–2m 观看。</div>
+    </div>
+
+    <!-- 说明 -->
+    <div class="notes">
+      <h3>尺寸与不截断规则</h3>
+      <span class="tag">宽度</span>默认 <b>304 DIP</b>，可拖到 <b>280～360</b>；高度随内容 420～620，可拖高。<br>
+      <span class="tag">两列布局</span>姓名列 <code>*</code> + 分数列 <code>Auto（MinWidth 58）</code>——压缩空间只让姓名省略号，分数永远完整（含「+」「-」与「分」）。<br>
+      <span class="tag">字号</span>分数 19 SemiBold、姓名 13、副行 10.5；置顶时不变。
+
+      <h3>置顶</h3>
+      <span class="tag">图钉</span>标题栏右上 📌：点一下置顶（蓝底高亮、窗永远在最前），再点取消；<b>记住上次选择</b>（默认关）。置顶与老师切到 PPT / 浏览器互不影响，关窗即取消置顶。<br>
+      <span class="tag">拖动</span>标题栏可拖动，松手贴最近屏幕边；位置记忆，下次打开在原位。
+
+      <h3>底部底坞（考勤 / 随机抽人）</h3>
+      <span class="tag">考勤</span>把主窗切到「座位表 · 考勤」并置前（不关悬浮窗，标完可继续看分）。<br>
+      <span class="tag">随机抽人</span>直接打开「随机抽人」弹窗（放回 / 不放回两按钮），确认后主窗播放抽人动效；本悬浮窗同步刷新个人榜/小组得分。<br>
+      <span class="tag">位置</span>底坞嵌在悬浮窗底部（不悬浮遮挡列表），圆角 12 + 轻投影，与主窗底坞同风格。
+
+      <h3>可一起讨论的三个点</h3>
+      ① 悬浮窗内是否加第三键「表扬展示」（原 760×460 轮播）或直接把它并成第三个页签？<br>
+      ② 范围是否只做「今日」，还是加一节「本节 / 今日 / 本周」的小切换（会多一行，宽 304 仍放得下）？<br>
+      ③ 置顶默认值：建议<b>开</b>（展示本来就是给讲台看的），但记住上次手改——你觉得呢？
+    </div>
+  </div>
+
+  <div class="full">
+    <p class="cap">C · 交互状态一览<span>同一张窗的四种状态</span></p>
+    <div class="statebar">
+      <span>📌 置顶开：图钉蓝底 + 窗顶始终最前</span>
+      <span>📌 置顶关：图钉灰，点后变蓝</span>
+      <span>🎲 点「随机抽人」：打开抽人弹窗 → 主窗播动效 → 回到悬浮窗自动刷新</span>
+      <span>✔ 点「考勤」：主窗切到考勤并置前，悬浮窗保留原位</span>
+      <span>⤢ 拖标题栏：移动 + 贴边；松手记住位置</span>
+      <span>✕ 关闭：停止置顶，不动主窗状态</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

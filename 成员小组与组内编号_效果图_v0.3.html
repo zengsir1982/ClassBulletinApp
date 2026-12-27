@@ -1,0 +1,116 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>成员小组 · 组内编号（分层）效果图 v0.3</title>
+<style>
+:root{--ink:#1B2836;--body:#475467;--muted:#667085;--hint:#98A2B3;--line:#E1E6EE;--card:#F4F7FA;--card-edge:#DCE3ED;--pri:#1E4FA3;--pri-dark:#143A7A;--pri-soft:#E9EFF9;--pri-border:#C2D2E9;--warn:#B45309;--warn-soft:#FFF6E5;--warn-border:#F0DCB0;}
+*{box-sizing:border-box} html,body{margin:0;padding:0}
+body{background:#EDF0F4;color:var(--ink);font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;font-size:13px;-webkit-font-smoothing:antialiased}
+.wrap{width:1060px;margin:0 auto;padding:26px 20px 28px}
+.win{width:1020px;background:#fff;border-radius:13px;overflow:hidden;box-shadow:0 16px 40px rgba(16,24,40,.16),0 1px 0 rgba(255,255,255,.8) inset;border:1px solid rgba(20,35,60,.10)}
+.tb{height:50px;background:linear-gradient(180deg,#FDFEFF 0%,#F5F8FB 62%,#EEF3F8 100%);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding-left:18px}
+.tb-l{display:flex;align-items:center;gap:10px} .tb-mk{width:10px;height:10px;border-radius:3px;background:var(--pri)} .tb-t{font-size:16px;font-weight:600}
+.tb-x{width:42px;height:50px;display:flex;align-items:center;justify-content:center;color:#3D4A58;font-size:14px}
+.body{padding:15px 20px 14px}
+.bar{display:flex;align-items:center;gap:10px}
+.bar label{font-size:12px;color:var(--muted)}
+.combo{height:32px;min-width:230px;border:1px solid var(--card-edge);border-radius:8px;background:#fff;display:inline-flex;align-items:center;justify-content:space-between;padding:0 10px;font-size:12.5px;font-weight:600;color:var(--ink)}
+.combo i{font-style:normal;color:var(--muted);font-weight:400}
+.btn{height:30px;padding:0 11px;border-radius:8px;font-size:12.5px;font-family:inherit;border:1px solid #C7CFDA;background:#fff;color:var(--ink);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+.btn.small{height:30px;padding:0 11px;font-size:12.5px}
+.btn.primary{background:var(--pri);border-color:var(--pri);color:#fff;font-weight:600}
+.bar .sp{flex:1}
+.banner{margin-top:10px;border:1px solid var(--pri-border);background:var(--pri-soft);border-radius:10px;padding:9px 12px;display:flex;align-items:center;gap:12px;color:var(--pri-dark);font-size:12px;line-height:1.55}
+.banner b{font-weight:700}
+.sample{margin-left:auto;display:flex;align-items:center;gap:7px;flex-shrink:0}
+.sample .lbl{font-size:10.5px;color:var(--pri-dark);opacity:.8}
+.sseat{position:relative;width:112px;height:52px;background:#fff;border:1px solid var(--card-edge);border-radius:10px;box-shadow:0 1px 0 rgba(16,24,40,.02);display:flex;align-items:center;justify-content:center}
+.sseat .stag{position:absolute;top:4px;left:6px;font-size:9px;line-height:1.2;border-radius:4px;padding:1px 4px;font-weight:600;border:1px solid #C2D2E9;color:#143A7A;background:#E9EFF9}
+.sseat .sno{position:absolute;top:4px;right:7px;font-size:10px;color:#7C8BA1;font-weight:600;line-height:1}
+.sseat .snm{font-size:15px;font-weight:600;letter-spacing:.4px;color:var(--ink);white-space:nowrap}
+.groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px;margin-top:12px}
+.gcard{border:1px solid var(--line);border-radius:11px;background:#FCFDFE;padding:9px 9px 7px;display:flex;flex-direction:column}
+.ghead{display:flex;align-items:center;gap:6px;padding:0 1px 7px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.gtag{font-size:11px;line-height:1.2;border-radius:5px;padding:2px 6px;font-weight:700;border:1px solid;white-space:nowrap}
+.gcount{font-size:10.5px;color:var(--hint)}
+.gord{margin-left:auto;font-size:9.5px;color:var(--hint);white-space:nowrap}
+.mlist{display:flex;flex-direction:column;gap:3px}
+.mrow{display:flex;align-items:center;gap:7px;height:27px;border-radius:6px;padding:0 4px;background:#fff;border:1px solid #EEF2F6}
+.rno{width:28px;height:19px;border-radius:5px;background:var(--pri-soft);border:1px solid var(--pri-border);color:var(--pri-dark);font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.rname{font-size:12.5px;font-weight:600;color:var(--ink);white-space:nowrap;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.grip{color:#AEB8C6;font-size:11px;letter-spacing:-1px;flex-shrink:0;cursor:default}
+.addrow{height:25px;border:1px dashed #D5DDE7;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:10.5px;color:var(--hint);margin-top:1px}
+.ungrouped{margin-top:11px;border:1px dashed var(--card-edge);background:var(--card);border-radius:10px;padding:9px 11px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.ut{font-size:12px;font-weight:600;color:var(--body);display:flex;align-items:center;gap:6px}
+.ut .cnt{background:#EEF1F5;border:1px solid #D7DEE8;color:var(--muted);border-radius:8px;padding:1px 6px;font-size:10.5px;font-weight:600}
+.uchip{display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid var(--card-edge);border-radius:8px;padding:4px 8px;font-size:12px;font-weight:600;color:var(--ink)}
+.uchip .ugrip{color:#AEB8C6;font-size:10px;letter-spacing:-1px;font-weight:400}
+.uhint{font-size:10.5px;color:var(--hint);margin-left:auto}
+.foot{display:flex;align-items:center;justify-content:space-between;margin-top:13px;padding-top:12px;border-top:1px solid var(--line);gap:14px}
+.fhint{font-size:11.5px;color:var(--muted);line-height:1.5}
+.btns{display:flex;gap:8px;flex-shrink:0}
+.notes{margin-top:16px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:13px 18px;box-shadow:0 1px 3px rgba(16,24,40,.05)}
+.notes h2{margin:0 0 8px;font-size:14px;font-weight:600;display:flex;align-items:center;gap:10px}
+.notes h2 .badge{background:var(--pri-soft);border:1px solid var(--pri-border);color:var(--pri-dark);border-radius:6px;padding:2px 8px;font-size:12px}
+.notes ul{margin:0;padding-left:18px;color:var(--body);font-size:12.5px;line-height:1.9} .notes b{color:var(--ink)}
+</style></head><body><div class="wrap">
+<div class="win">
+  <div class="tb"><div class="tb-l"><span class="tb-mk"></span><span class="tb-t">成员小组 · 组内编号（分层）</span></div><div class="tb-x">✕</div></div>
+  <div class="body">
+    <div class="bar">
+      <label>方案</label>
+      <div class="combo"><span>位置组转存 12-24 20:39</span><i>▾</i></div>
+      <button class="btn small">从位置组转存…</button>
+      <button class="btn small">新建方案…</button>
+      <span class="sp"></span>
+      <span style="font-size:11px;color:var(--hint)">座位表右上角的号取自此处的组内顺序</span>
+    </div>
+    <div class="banner">
+      <div><b>组内编号即分层号：</b>每组按学习能力从强到弱排 <b>1号 → N号</b>（1号最强）；<b>拖动调整顺序，编号随之改写</b>；换座不影响编号。</div>
+      <div class="sample"><span class="lbl">座位卡效果</span>
+        <div class="sseat"><span class="stag">1组</span><span class="sno">1号</span><span class="snm">区锦怡</span></div>
+      </div>
+    </div>
+    <div class="groups"><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#143A7A;background:#E9EFF9;border-color:#C2D2E9">1组</span><span class="gcount">6 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">区锦怡</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">吴圣烯</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">张华坚</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">张晋涛</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">林可嘉</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">6号</span><span class="rname">林昊</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#246E70;background:#E6F3F3;border-color:#B9DCDC">2组</span><span class="gcount">6 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">侯景腾</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">农家锐</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">周义涵</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">孟灵</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">李晓烔</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">6号</span><span class="rname">李欢琪</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#B45309;background:#FFF6E5;border-color:#F0DCB0">3组</span><span class="gcount">6 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">冯壕恩</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">张书宁</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">崔淑珺</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">刘蕊汐</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">李福梽</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">6号</span><span class="rname">杨淳熙</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#6B46C1;background:#F1ECFB;border-color:#D5C7F0">4组</span><span class="gcount">6 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">吴杰轩</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">吴筱琳</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">张琼燕</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">张骏航</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">梁芷晴</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">6号</span><span class="rname">江宇茜</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#9D174D;background:#FCEEF4;border-color:#EFC6D8">5组</span><span class="gcount">6 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">温梓郡</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">潘彤彤</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">胡诗琪</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">苏俊轩</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">邓幸瑜</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">6号</span><span class="rname">钟铭轩</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#1D4ED8;background:#E8F1FE;border-color:#C4D6FA">6组</span><span class="gcount">5 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">潘陆萱</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">熊毅</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">莫宏斌</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">董彦进</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">陈梓杰</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#2E7D4F;background:#E8F3EC;border-color:#B7D6C4">7组</span><span class="gcount">5 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">王溢</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">许紫莹</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">覃福祥</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">田雅涵</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">陈锦龙</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div><div class="gcard">
+  <div class="ghead"><span class="gtag" style="color:#C2410C;background:#FFF1E6;border-color:#FAD4B8">8组</span><span class="gcount">6 人</span><span class="gord">1号最强 ↓</span></div>
+  <div class="mlist"><div class="mrow"><span class="rno">1号</span><span class="rname">罗梓涛</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">2号</span><span class="rname">罗海林</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">3号</span><span class="rname">谢浩荣</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">4号</span><span class="rname">谷梓豪</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">5号</span><span class="rname">黄乐怡</span><span class="grip">⋮⋮</span></div><div class="mrow"><span class="rno">6号</span><span class="rname">黄梓乐</span><span class="grip">⋮⋮</span></div><div class="addrow"><span>＋ 添加成员</span></div></div>
+</div></div>
+    <div class="ungrouped">
+      <div class="ut">未分组 <span class="cnt">6 人</span></div>
+      <span class="uchip"><span class="ugrip">⋮⋮</span>黄欣妍</span><span class="uchip"><span class="ugrip">⋮⋮</span>陈楚靖</span><span class="uchip"><span class="ugrip">⋮⋮</span>黄羿图</span><span class="uchip"><span class="ugrip">⋮⋮</span>麦凯铭</span><span class="uchip"><span class="ugrip">⋮⋮</span>黄湘莹</span><span class="uchip"><span class="ugrip">⋮⋮</span>黄煜</span>
+      <span class="uhint">拖到上方小组卡片即入组（自动接续该组编号）；未分组时右上角留空</span>
+    </div>
+    <div class="foot">
+      <div class="fhint">调整成员或顺序后自动保存并刷新座位卡 · 当前方案：位置组转存 12-24 20:39 · 8 组 / 46 人</div>
+      <div class="btns"><button class="btn">取消</button><button class="btn primary">完成并应用</button></div>
+    </div>
+  </div>
+</div>
+<div class="notes">
+  <h2><span class="badge">效果图 v0.3</span>成员小组 · 组内编号（分层）管理</h2>
+  <ul>
+    <li><b>编号规则：</b>合作小组内成员顺序就是分层号——第 1 个是 1号（学习能力最强），往下依次 2号、3号…；座位表每张座位卡右上角显示本组编号，<b>换座位不变、改组/调序后才变</b>。</li>
+    <li><b>怎么改：</b>在此管理页拖动成员调顺序（或拖到别组、拖出到未分组）；不用逐个手填数字；移出/加入自动连续重排，不会出现空号或重号。</li>
+    <li><b>未分组学生：</b>右上角留空、左上角灰标「未分组」；拖进任一组后立刻获得该组编号。</li>
+    <li><b>现有数据初始化：</b>效果图暂时按现有 8 个小组的成员名单原顺序编 1号~N号（只是示例顺序，不代表真实能力分层）；请你按实际学情拖拽调整即可。未分组 6 人：黄欣妍、陈楚靖、黄羿图、麦凯铭、黄湘莹、黄煜。</li>
+  </ul>
+</div>
+</div></body></html>

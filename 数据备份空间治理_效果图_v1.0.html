@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>数据备份空间治理 · v1.0 效果图</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --ink:#1B2836; --body:#475467; --muted:#667085; --hint:#98A2B3;
+    --line:#E1E6EE; --surface:#F4F7FA; --card:#FFFFFF; --edge:#DCE3ED;
+    --primary:#1E4FA3; --pdark:#143A7A; --psoft:#E9EFF9; --pborder:#C2D2E9;
+    --success:#2E7D4F; --ss:#E8F3EC; --sb:#B7D6C4;
+    --warn:#B45309; --ws:#FFF6E5; --wb:#F0DCB0;
+    --danger:#C0392B; --ds:#FDE8E8; --db:#E0A0A0;
+  }
+  body { background:#E8ECF4; color:var(--ink); font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif; -webkit-font-smoothing:antialiased; }
+  .doc { width:1406px; padding:24px 20px 30px; }
+  .doc-head { margin-bottom:20px; }
+  .kicker { font-size:12.5px; color:var(--primary); font-weight:700; letter-spacing:.4px; margin-bottom:7px; }
+  .doc-head h1 { font-size:29px; letter-spacing:.2px; margin-bottom:9px; }
+  .doc-head .sub { font-size:13.5px; color:var(--body); line-height:1.8; }
+  .doc-head .sub b { color:var(--ink); }
+  .tagline { display:flex; gap:8px; margin-top:11px; flex-wrap:wrap; }
+  .tagline span { font-size:11.5px; color:var(--muted); background:#fff; border:1px solid var(--line); padding:3px 10px; border-radius:99px; }
+  .tagline span.hot { color:var(--pdark); background:var(--psoft); border-color:var(--pborder); font-weight:700; }
+  .frame { margin-bottom:24px; }
+  .cap { display:flex; align-items:baseline; gap:9px; margin-bottom:8px; }
+  .cap .no { width:22px; height:22px; border-radius:50%; background:var(--ink); color:#fff; font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; flex:none; transform:translateY(2px); }
+  .cap .t { font-size:15px; font-weight:700; }
+  .cap .d { font-size:12px; color:var(--muted); }
+  .board { border:1px solid var(--line); border-radius:12px; background:#fff; padding:18px 20px; box-shadow:0 2px 10px rgba(15,23,42,.03); }
+
+  /* 模拟桌面 + 备份窗口 */
+  .desk { position:relative; height:640px; border-radius:12px; overflow:hidden; background:linear-gradient(135deg,#DDE6F2 0%,#EEF3FA 55%,#E2E9F5 100%); border:1px solid var(--line); }
+  .desk .wallbar { position:absolute; top:0; left:0; right:0; height:34px; background:#F7F9FC; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 18px; font-size:12px; color:var(--muted); }
+  .desk .wallbar b { color:var(--ink); font-size:12.5px; }
+  .win { position:absolute; left:173px; top:52px; width:1060px; height:560px; background:#fff; border-radius:12px; border:1px solid #CBD5E3; box-shadow:0 22px 56px rgba(15,23,42,.18); overflow:hidden; display:flex; flex-direction:column; }
+  .wintitle { height:38px; flex:none; background:#F8FAFD; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 14px 0 18px; font-size:12.5px; font-weight:700; }
+  .wintitle .ops { color:var(--hint); letter-spacing:6px; font-weight:400; font-size:14px; }
+  .winbody { flex:1; min-height:0; padding:14px 18px 10px; display:flex; flex-direction:column; gap:10px; }
+  .wrow { display:flex; align-items:baseline; justify-content:space-between; }
+  .wrow h2 { font-size:18px; }
+  .wrow .mode { font-size:11.5px; color:var(--muted); }
+  .wrow .mode b { color:var(--pdark); }
+
+  .usage { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:10px 14px 11px; }
+  .usage-top { display:flex; align-items:baseline; justify-content:space-between; margin-bottom:8px; }
+  .usage-top .l { font-size:12.5px; color:var(--body); }
+  .usage-top .l b { font-size:20px; color:var(--danger); margin:0 3px; }
+  .usage-top .l span { color:var(--hint); }
+  .usage-top .r { font-size:11.5px; color:var(--danger); background:var(--ds); border:1px solid var(--db); padding:3px 9px; border-radius:99px; font-weight:700; }
+  .bar { height:14px; border-radius:7px; background:#E3E9F2; overflow:hidden; display:flex; }
+  .bar i { display:block; height:100%; font-style:normal; }
+  .bar .b1 { width:32.8%; background:var(--primary); }
+  .bar .b2 { width:1.5%; background:var(--success); }
+  .bar .b3 { width:65.7%; background:var(--warn); }
+  .capline { display:flex; gap:14px; margin-top:7px; font-size:11px; color:var(--muted); flex-wrap:wrap; }
+  .capline span { display:inline-flex; align-items:center; gap:5px; }
+  .dot { width:8px; height:8px; border-radius:2px; display:inline-block; }
+
+  .btnrow { display:flex; align-items:center; gap:8px; }
+  .btn { height:34px; padding:0 13px; border-radius:8px; border:1px solid var(--edge); background:#fff; color:var(--body); font-size:12px; font-weight:600; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+  .btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; font-weight:700; }
+  .btn.warn { background:var(--ws); border-color:var(--wb); color:var(--warn); font-weight:700; }
+  .btn .sp { flex:1; }
+
+  .groups { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
+  .grp { border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .grph { height:36px; background:#FAFCFF; border-bottom:1px solid #EEF1F6; display:flex; align-items:center; gap:10px; padding:0 12px; }
+  .grph .nm { font-size:13px; font-weight:700; }
+  .grph .meta { font-size:11.5px; color:var(--muted); }
+  .grph .quota { margin-left:auto; display:flex; align-items:center; gap:7px; font-size:11.5px; font-weight:700; }
+  .grph .quota.over { color:var(--danger); }
+  .grph .quota.ok { color:var(--success); }
+  .qbar { width:92px; height:7px; border-radius:4px; background:#E7ECF3; overflow:hidden; }
+  .qbar i { display:block; height:100%; }
+  .qbar i.over { background:var(--danger); }
+  .qbar i.ok { background:var(--success); }
+  .rows { padding:3px 12px 5px; }
+  .bkrow { height:26px; display:flex; align-items:center; gap:10px; font-size:11.5px; color:var(--body); border-bottom:1px dashed #EEF1F6; }
+  .bkrow:last-child { border-bottom:0; color:var(--hint); font-size:11px; }
+  .bkrow .t { width:126px; font-variant-numeric:tabular-nums; font-weight:700; color:var(--ink); flex:none; }
+  .bkrow .why { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .bkrow .sz { width:74px; text-align:right; color:var(--muted); flex:none; font-variant-numeric:tabular-nums; }
+  .tag { font-size:10px; padding:2px 6px; border-radius:5px; font-weight:700; flex:none; }
+  .tag.prot { background:var(--psoft); border:1px solid var(--pborder); color:var(--pdark); }
+  .tag.ref { background:var(--ss); border:1px solid var(--sb); color:var(--success); }
+  .tag.auto { background:#F2F4F7; border:1px solid #E0E5EC; color:var(--muted); }
+  .tag.gz { background:var(--ws); border:1px solid var(--wb); color:var(--warn); }
+  .footbar { height:28px; flex:none; background:#F8FAFD; border-top:1px solid var(--line); display:flex; align-items:center; padding:0 18px; font-size:11px; color:var(--muted); }
+
+  /* 弹窗 */
+  .modalwrap { display:flex; gap:20px; align-items:stretch; }
+  .modal { width:620px; background:#fff; border:1px solid #CBD5E3; border-radius:12px; box-shadow:0 14px 40px rgba(15,23,42,.12); overflow:hidden; display:flex; flex-direction:column; }
+  .modal .mh { height:40px; background:#F8FAFD; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 16px; font-size:13.5px; font-weight:700; }
+  .modal .mb { padding:16px 18px 14px; flex:1; }
+  .big { display:flex; align-items:baseline; gap:8px; margin-bottom:12px; }
+  .big .n { font-size:34px; font-weight:700; color:var(--danger); }
+  .big .u { font-size:13px; color:var(--body); }
+  .mline { font-size:12px; color:var(--muted); margin-bottom:10px; line-height:1.7; }
+  .list { border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .lrow { height:30px; display:flex; align-items:center; gap:8px; padding:0 11px; font-size:11.5px; border-bottom:1px solid #F0F3F7; }
+  .lrow:last-child { border-bottom:0; }
+  .lrow b { color:var(--ink); }
+  .lrow .r { margin-left:auto; color:var(--body); font-variant-numeric:tabular-nums; }
+  .lrow.sum { background:var(--surface); font-weight:700; }
+  .keep { margin-top:12px; background:var(--ss); border:1px solid var(--sb); border-radius:8px; padding:10px 12px; }
+  .keep .kt { font-size:12px; font-weight:700; color:var(--success); margin-bottom:5px; }
+  .keep ul { padding-left:16px; font-size:11.5px; color:var(--body); line-height:1.8; }
+  .modal .mf { height:52px; border-top:1px solid var(--line); background:#FAFCFF; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:0 16px; }
+  .side { flex:1; background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .side h3 { font-size:14px; margin-bottom:10px; }
+  .side .note { font-size:12px; color:var(--body); line-height:1.9; }
+  .side .note b { color:var(--ink); }
+  .side .kv { display:flex; gap:8px; margin-top:10px; }
+  .side .kv span { font-size:11px; padding:3px 9px; border-radius:99px; background:var(--psoft); border:1px solid var(--pborder); color:var(--pdark); font-weight:700; }
+
+  /* P1 / P2 前后对比 */
+  .cmp { display:flex; gap:16px; }
+  .box { flex:1; border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .box.new { border-color:var(--pborder); background:#FBFDFF; }
+  .box h3 { font-size:13.5px; margin-bottom:4px; }
+  .box .desc { font-size:11.5px; color:var(--muted); margin-bottom:12px; }
+  .snaps { display:flex; gap:5px; flex-wrap:wrap; margin-bottom:10px; }
+  .snap { width:56px; border:1px solid var(--edge); border-radius:6px; padding:4px; background:#fff; }
+  .snap.full { border-color:var(--sb); background:var(--ss); }
+  .snap .sh { font-size:9.5px; color:var(--hint); text-align:center; margin-bottom:3px; font-variant-numeric:tabular-nums; }
+  .fcell { height:10px; border-radius:2px; margin-bottom:2px; font-size:0; }
+  .fcell.g { background:#E1E7F0; }
+  .fcell.b { background:var(--primary); }
+  .fcell.gr { background:var(--success); }
+  .fcell.am { background:var(--warn); }
+  .fcell.m { background:#B9C6D8; }
+  .legend { display:flex; gap:12px; font-size:10.5px; color:var(--muted); flex-wrap:wrap; }
+  .legend span { display:inline-flex; align-items:center; gap:5px; }
+  .sumline { margin-top:10px; padding-top:9px; border-top:1px dashed var(--line); font-size:12px; color:var(--body); }
+  .sumline b { color:var(--ink); }
+  .sumline .hl { color:var(--success); font-weight:700; }
+
+  .flow { display:flex; align-items:stretch; gap:14px; }
+  .fbox { flex:1; border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .fbox h3 { font-size:13px; margin-bottom:9px; }
+  .stack { display:flex; flex-direction:column; gap:5px; }
+  .srow { height:28px; border-radius:6px; display:flex; align-items:center; justify-content:space-between; padding:0 10px; font-size:11.5px; border:1px solid var(--edge); background:#fff; }
+  .srow.main { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); font-weight:700; }
+  .srow.bak { background:var(--ds); border-color:var(--db); color:var(--danger); }
+  .srow.gz { background:var(--ss); border-color:var(--sb); color:var(--success); }
+  .subnote { margin-top:9px; font-size:11px; color:var(--muted); line-height:1.7; }
+
+  /* 设置页策略 */
+  .setwin { border:1px solid var(--line); border-radius:12px; overflow:hidden; background:#fff; }
+  .sethead { height:42px; background:#F8FAFD; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 18px; }
+  .sethead b { font-size:15px; }
+  .sethead span { font-size:11.5px; color:var(--pdark); background:var(--psoft); border:1px solid var(--pborder); padding:3px 10px; border-radius:99px; font-weight:700; }
+  .setbody { padding:16px 20px 18px; }
+  .pol { display:grid; grid-template-columns:180px 1fr 1fr 1.6fr; align-items:center; gap:12px; height:48px; border-bottom:1px solid #EEF1F6; font-size:12.5px; }
+  .pol.h { height:30px; font-size:11px; color:var(--muted); background:#FAFCFF; font-weight:700; }
+  .pol b { color:var(--ink); }
+  .pol .val { font-weight:700; color:var(--pdark); font-variant-numeric:tabular-nums; }
+  .pol .hint { font-size:11px; color:var(--muted); }
+  .pol:last-of-type { border-bottom:0; }
+  .setopt { margin-top:12px; padding:10px 12px; background:var(--surface); border:1px solid var(--line); border-radius:8px; display:flex; align-items:center; justify-content:space-between; font-size:12px; }
+  .check { display:inline-flex; align-items:center; gap:7px; font-weight:700; color:var(--ink); }
+  .boxc { width:15px; height:15px; border-radius:4px; background:var(--primary); color:#fff; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; }
+  .setdir { margin-top:9px; font-size:11.5px; color:var(--muted); line-height:1.7; }
+  .setdir code { font-family:Consolas,monospace; background:#F1F4F9; padding:1px 5px; border-radius:4px; color:var(--ink); }
+
+  /* 红线卡片 */
+  .regs { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
+  .reg { border:1px solid var(--line); border-radius:10px; padding:13px 14px; background:#fff; }
+  .reg .rt { font-size:12.5px; font-weight:700; color:var(--pdark); margin-bottom:6px; }
+  .reg .rd { font-size:11.5px; color:var(--body); line-height:1.75; }
+
+  /* 插件扩展预留 */
+  .ext { display:flex; gap:16px; }
+  .extbox { flex:1; border:1px solid var(--line); border-radius:10px; padding:13px 15px; }
+  .extbox.plug { border-color:var(--pborder); background:#FBFDFF; }
+  .extbox h3 { font-size:13px; margin-bottom:8px; }
+  .iface { background:#F5F8FD; border:1px solid var(--pborder); border-radius:7px; padding:9px 11px; font-family:Consolas,monospace; font-size:11px; color:var(--pdark); line-height:1.75; margin-bottom:9px; }
+  .part { display:flex; align-items:center; gap:8px; height:26px; border-bottom:1px dashed #EEF1F6; font-size:11.5px; }
+  .part:last-child { border-bottom:0; }
+  .part .pid { width:82px; font-weight:700; color:var(--ink); }
+  .part .pdesc { flex:1; color:var(--muted); }
+  .part .pst { font-size:10px; padding:2px 6px; border-radius:5px; font-weight:700; background:#F2F4F7; color:var(--muted); border:1px solid #E0E5EC; }
+  .part .pst.on { background:var(--ss); border-color:var(--sb); color:var(--success); }
+  .steps { display:flex; flex-direction:column; gap:6px; }
+  .step { display:flex; gap:9px; align-items:flex-start; font-size:11.5px; color:var(--body); line-height:1.6; }
+  .step .sn { width:20px; height:20px; border-radius:50%; background:var(--psoft); border:1px solid var(--pborder); color:var(--pdark); font-size:10.5px; font-weight:700; display:flex; align-items:center; justify-content:center; flex:none; }
+  .step b { color:var(--ink); }
+  .extnote { margin-top:10px; padding:9px 11px; background:var(--surface); border:1px solid var(--line); border-radius:7px; font-size:11px; color:var(--muted); line-height:1.75; }
+  .extnote b { color:var(--ink); }
+</style>
+</head>
+<body>
+<div class="doc">
+  <div class="doc-head">
+    <div class="kicker">数据备份空间治理 · v1.0 效果图（讨论稿 · 未动业务代码）</div>
+    <h1>备份与恢复：容量可控 + 座位去重 + 成绩压缩</h1>
+    <div class="sub">面向教室机有限磁盘，把三套独立备份从「<b>固定份数全量滚动</b>」升级为「<b>份数 + 容量双上限、内容去重、保护标记</b>」。现有的一步撤销、座位包回执撤销、恢复前自动存档全部保留。</div>
+    <div class="tagline">
+      <span class="hot">P0 容量治理与统一清理</span>
+      <span class="hot">P1 座位只存变化文件</span>
+      <span class="hot">P2 成绩 gzip + 教室机/教师机分层</span>
+      <span>P3 启动清理 .tmp / 修复自定义备份目录恢复</span>
+      <span>全程 CB_DATA_DIR 隔离验证</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">1</div><div class="t">「备份与恢复」窗口：容量总览 + 三套备份统一视图</div><div class="d">按实测 18.4 MB 成绩库、20 份核心/座位备份绘制</div></div>
+    <div class="board">
+      <div class="desk">
+        <div class="wallbar"><b>班级公布栏 · 数据管理</b><span>教室机（轻量模式） · 账号：电教管理员</span></div>
+        <div class="win">
+          <div class="wintitle"><span>备份与恢复</span><span class="ops">— □ ×</span></div>
+          <div class="winbody">
+            <div class="wrow"><h2>数据备份</h2><div class="mode">当前：<b>教室机（轻量）</b>　策略：份数 + 容量双上限 · 自动清理开启</div></div>
+            <div class="usage">
+              <div class="usage-top">
+                <div class="l">当前总占用 <b>140.1 MB</b> <span>/ 合计上限 58 MB（核心 30 + 座位 8 + 成绩 20）</span></div>
+                <div class="r">超出 82.1 MB · 建议清理旧自动备份</div>
+              </div>
+              <div class="bar"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
+              <div class="capline">
+                <span><i class="dot" style="background:var(--primary)"></i>核心课表与设置 46.0 MB / 20 份</span>
+                <span><i class="dot" style="background:var(--success)"></i>座位表 2.1 MB / 20 份</span>
+                <span><i class="dot" style="background:var(--warn)"></i>成绩滚动备份 92.0 MB / 5 份</span>
+              </div>
+            </div>
+            <div class="btnrow">
+              <button class="btn primary">立即备份一份</button>
+              <button class="btn warn">清理旧自动备份 ▾</button>
+              <button class="btn">恢复到选中备份</button>
+              <button class="btn">打开备份文件夹</button>
+              <span class="sp"></span>
+              <button class="btn">关闭</button>
+            </div>
+            <div class="groups">
+              <div class="grp">
+                <div class="grph"><span class="nm">核心课表与设置</span><span class="meta">schedule / teacher_schedule / settings / users …（13 个文件）</span>
+                  <span class="quota over">46.0 MB / 30 MB<div class="qbar"><i class="over" style="width:100%"></i></div></span></div>
+                <div class="rows">
+                  <div class="bkrow"><span class="t">12-26 18:20</span><span class="why">手动备份</span><span class="tag prot">受保护</span><span class="sz">2.3 MB</span></div>
+                  <div class="bkrow"><span class="t">12-26 17:05</span><span class="why">导入数据包前自动存档</span><span class="tag auto">自动</span><span class="sz">2.3 MB</span></div>
+                  <div class="bkrow"><span class="t">… 其余 18 份（超出 10 份 / 30 MB 部分可在清理时删除）</span><span class="sz"></span></div>
+                </div>
+              </div>
+              <div class="grp">
+                <div class="grph"><span class="nm">座位表</span><span class="meta">seat\backups · 已按内容去重，每份仅存变化文件</span>
+                  <span class="quota ok">2.1 MB / 8 MB<div class="qbar"><i class="ok" style="width:26%"></i></div></span></div>
+                <div class="rows">
+                  <div class="bkrow"><span class="t">12-26 18:32</span><span class="why">两人对调前（仅 seating.json）</span><span class="tag ref">撤销引用</span><span class="sz">12 KB</span></div>
+                  <div class="bkrow"><span class="t">12-26 18:30</span><span class="why">网格与加座设置前（仅 seating.json）</span><span class="tag auto">自动</span><span class="sz">12 KB</span></div>
+                  <div class="bkrow"><span class="t">12-24 20:50</span><span class="why">完整快照（7 个文件 · 定期 / 导入前）</span><span class="tag prot">受保护</span><span class="sz">93 KB</span></div>
+                </div>
+              </div>
+              <div class="grp">
+                <div class="grph"><span class="nm">成绩滚动备份</span><span class="tag auto">模块启用时显示</span><span class="meta">grades.bak-1..N · 教室机仅留 1~2 份 gzip</span>
+                  <span class="quota over">92.0 MB / 20 MB<div class="qbar"><i class="over" style="width:100%"></i></div></span></div>
+                <div class="rows">
+                  <div class="bkrow"><span class="t">当前 5 份</span><span class="why">grades.bak-1..5 全量明文，每份 18.4 MB</span><span class="tag gz">待压缩</span><span class="sz">92.0 MB</span></div>
+                  <div class="bkrow"><span class="t">改造后</span><span class="why">grades.bak-1.gz（1~2 份，内容相同不滚动）</span><span class="tag gz">gzip</span><span class="sz">≈ 3.0 MB/份</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="footbar">自动清理只删除超出份数 / 容量上限的旧自动快照；手动备份、恢复前存档、一步撤销与座位包回执引用的备份始终受保护。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">2</div><div class="t">「清理旧自动备份」二次确认</div><div class="d">清理前清楚列出将删份数、释放空间与保留规则</div></div>
+    <div class="board">
+      <div class="modalwrap">
+        <div class="modal">
+          <div class="mh"><span>清理旧自动备份</span><span style="color:var(--hint);font-weight:400;font-size:14px">×</span></div>
+          <div class="mb">
+            <div class="big"><span class="n">24 份</span><span class="u">旧自动快照，预计释放 <b style="color:var(--danger)">97.7 MB</b>，清理后约 42.5 MB</span></div>
+            <div class="list">
+              <div class="lrow"><b>核心课表与设置</b><span class="tag auto">20 → 10 份</span><span class="r">释放 23.0 MB</span></div>
+              <div class="lrow"><b>座位表</b><span class="tag auto">20 → 10 份</span><span class="r">释放 1.1 MB</span></div>
+              <div class="lrow"><b>成绩滚动备份</b><span class="tag auto">5 → 1 份</span><span class="r">释放 73.6 MB</span></div>
+              <div class="lrow sum"><b>合计</b><span>删除 24 份</span><span class="r">释放 97.7 MB</span></div>
+            </div>
+            <div class="keep">
+              <div class="kt">以下内容不会清理</div>
+              <ul>
+                <li>每个分类最新的 1 份自动快照</li>
+                <li>全部「手动备份」及「恢复备份前自动存档」</li>
+                <li>座位一步撤销、座位包撤销回执引用的备份</li>
+                <li>任何超出保护清单的删除都需要再次确认</li>
+              </ul>
+            </div>
+          </div>
+          <div class="mf"><button class="btn">取消</button><button class="btn primary">确认清理</button></div>
+        </div>
+        <div class="side">
+          <h3>为什么是「份数 + 容量」双上限</h3>
+          <div class="note">
+            旧逻辑只有 <code>BackupKeep = 20</code> 一个维度，数据变大后 20 份就跟着膨胀；纯按天数又会在教室机长期不开机时失效。<br><br>
+            双上限保证 <b>无论单份文件涨到多大，磁盘占用都有确定天花板</b>；保护标记保证「省空间」不会以牺牲误操作退路为代价。
+          </div>
+          <div class="kv"><span>教室机预设</span><span>教师机预设</span><span>手动备份不自动删</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">3</div><div class="t">P1 · 座位备份按内容去重：只存真正会变的文件</div><div class="d">实测 20 份里 6 个文件哈希完全相同，唯独 seating.json 每次不同</div></div>
+    <div class="board">
+      <div class="cmp">
+        <div class="box">
+          <h3>现状：每次覆盖都全量复制 7 个文件</h3>
+          <div class="desc">连续拖拽 / 对调在 10 秒内产生多份几乎相同的快照</div>
+          <div class="snaps">
+            <div class="snap"><div class="sh">18:32:11</div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell b"></div><div class="fcell g"></div><div class="fcell g"></div></div>
+            <div class="snap"><div class="sh">18:32:18</div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell b"></div><div class="fcell g"></div><div class="fcell g"></div></div>
+            <div class="snap"><div class="sh">18:33:06</div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell b"></div><div class="fcell g"></div><div class="fcell g"></div></div>
+            <div class="snap"><div class="sh">18:33:08</div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell b"></div><div class="fcell g"></div><div class="fcell g"></div></div>
+            <div class="snap"><div class="sh">18:33:16</div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell b"></div><div class="fcell g"></div><div class="fcell g"></div></div>
+            <div class="snap"><div class="sh">… ×20</div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell g"></div><div class="fcell b"></div><div class="fcell g"></div><div class="fcell g"></div></div>
+          </div>
+          <div class="legend"><span><i class="dot" style="background:var(--primary)"></i>本次实际变化</span><span><i class="dot" style="background:#E1E7F0"></i>与上一份完全相同（重复复制）</span></div>
+          <div class="sumline">20 份 × 66~93 KB ≈ <b>2.1 MB</b>；其中 <b>47 KB 的 roster.json 重复 20 次</b></div>
+        </div>
+        <div class="box new">
+          <h3>改造后：只存变化文件 + _manifest.txt + 定期全量</h3>
+          <div class="desc">内容与最近一份一致则直接复用目录名，不新建快照</div>
+          <div class="snaps">
+            <div class="snap full"><div class="sh">完整</div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div></div>
+            <div class="snap"><div class="sh">18:32:11</div><div class="fcell b"></div><div class="fcell m"></div></div>
+            <div class="snap"><div class="sh">18:32:18</div><div class="fcell b"></div><div class="fcell m"></div></div>
+            <div class="snap"><div class="sh">18:33:06</div><div class="fcell b"></div><div class="fcell m"></div></div>
+            <div class="snap"><div class="sh">完整</div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div><div class="fcell gr"></div></div>
+            <div class="snap"><div class="sh">… ×20</div><div class="fcell b"></div><div class="fcell m"></div></div>
+          </div>
+          <div class="legend"><span><i class="dot" style="background:var(--primary)"></i>seating.json</span><span><i class="dot" style="background:#B9C6D8"></i>_manifest.txt</span><span><i class="dot" style="background:var(--success)"></i>完整 7 文件快照（导入前 / 定期 / 手动）</span></div>
+          <div class="sumline">预计 <span class="hl">≈ 0.3 MB</span>；<b>一步撤销按 _manifest.txt 只回滚变化文件，_lastBackup 与回执仍按目录名恢复</b></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">4</div><div class="t">P2 · 成绩滚动备份：gzip 压缩 + 教室机 / 教师机分层</div><div class="d">主文件与编辑流程不变，只对备份副本做压缩与份数分层</div></div>
+    <div class="board">
+      <div class="flow">
+        <div class="fbox">
+          <h3>现状：每次 Save() 滚 5 份明文全量</h3>
+          <div class="stack">
+            <div class="srow main"><span>grades.json（主文件）</span><b>18.4 MB</b></div>
+            <div class="srow bak"><span>grades.bak-1</span><b>18.4 MB</b></div>
+            <div class="srow bak"><span>grades.bak-2</span><b>18.4 MB</b></div>
+            <div class="srow bak"><span>grades.bak-3</span><b>18.4 MB</b></div>
+            <div class="srow bak"><span>grades.bak-4</span><b>18.4 MB</b></div>
+            <div class="srow bak"><span>grades.bak-5</span><b>18.4 MB</b></div>
+          </div>
+          <div class="subnote">合计 <b>110.4 MB</b>；内容未变也会滚一份，教室机无需 5 个历史版本。</div>
+        </div>
+        <div class="fbox">
+          <h3>改造后：内容比对 + gzip + 分层保留</h3>
+          <div class="stack">
+            <div class="srow main"><span>grades.json（主文件，不变）</span><b>18.4 MB</b></div>
+            <div class="srow gz"><span>grades.bak-1.gz（教室机 1~2 份）</span><b>≈ 3.0 MB</b></div>
+            <div class="srow gz"><span>grades.bak-2.gz（教师机 3~5 份）</span><b>≈ 3.0 MB</b></div>
+            <div class="srow"><span>内容哈希与主文件相同 → 不滚动</span><b>0 字节</b></div>
+          </div>
+          <div class="subnote">教室机合计 <b>≈ 24.4 MB</b>（教师机 3~5 份 ≈ 27~33 MB）；<code>Load</code> 读坏主文件时按序回退 <code>.gz</code>。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">5</div><div class="t">设置页 · 备份策略配置区</div><div class="d">默认按教室机 / 教师机两套预设，管理员可在设置中微调</div></div>
+    <div class="board">
+      <div class="setwin">
+        <div class="sethead"><b>数据管理 → 备份策略</b><span>当前设备：教室机（轻量）</span></div>
+        <div class="setbody">
+          <div class="pol h"><span>备份分类</span><span>保留份数</span><span>总容量上限</span><span>策略说明</span></div>
+          <div class="pol"><b>核心课表与设置</b><span class="val">10 份</span><span class="val">30 MB</span><span class="hint">覆盖型操作前全量快照；教师机预设 20 份 / 60 MB</span></div>
+          <div class="pol"><b>座位表</b><span class="val">10 份</span><span class="val">8 MB</span><span class="hint">内容去重 + 只存变化文件 + 定期完整快照；撤销引用受保护</span></div>
+          <div class="pol"><b>成绩滚动备份</b><span class="val">1~2 份</span><span class="val">20 MB</span><span class="hint">教室机默认未启用成绩中心，启用后按 gzip 压缩、内容相同不滚动；教师机预设 3~5 份 / 100 MB</span></div>
+          <div class="setopt">
+            <span class="check"><i class="boxc">✓</i>自动清理超出上限的旧备份（推荐开启）</span>
+            <span style="font-size:11.5px;color:var(--muted)">仅影响自动快照，手动备份与受保护备份永不自动删除</span>
+          </div>
+          <div class="setdir">自定义备份目录：<code>D:\ClassBulletin\backup</code>　·　P3 顺手修复：设置文件损坏时也从该自定义目录回退恢复（原实现只读默认目录）。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">6</div><div class="t">安全红线与可回退路径</div><div class="d">省空间不以牺牲数据安全网为代价</div></div>
+    <div class="board">
+      <div class="regs">
+        <div class="reg"><div class="rt">① 覆盖前必留退路</div><div class="rd">座位包导入、清台账、覆盖型写盘前仍必须先备份成功，失败即中止业务（沿用现有契约）。</div></div>
+        <div class="reg"><div class="rt">② 撤销引用受保护</div><div class="rd">一步撤销、座位包回执撤销、恢复前自动存档、全部手动备份，均不参与自动容量清理。</div></div>
+        <div class="reg"><div class="rt">③ 清理只碰旧自动快照</div><div class="rd">按「份数上限 + 总字节上限」从旧到新删，并保留每类最新一份；清理前二次确认列出释放量。</div></div>
+        <div class="reg"><div class="rt">④ 一键回退</div><div class="rd">分项提交、不升版不发布；旧备份目录格式兼容，未改动期间可 <code>git checkout --</code> 退回。</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="cap"><div class="no">7</div><div class="t">面向独立插件开发与安装的扩展预留</div><div class="d">现在不实现插件系统，但备份清单、清理器与界面不写死三套</div></div>
+    <div class="board">
+      <div class="ext">
+        <div class="extbox plug">
+          <h3>备份参与者注册（IBackupParticipant）</h3>
+          <div class="iface">OwnerId · DisplayName · DataFiles[] · BackupDir<br>Restore(names) · GetPolicy() · ProtectedNames()</div>
+          <div class="part"><span class="pid">core</span><span class="pdesc">课表 / 设置 / 用户 · 13 个 JSON</span><span class="pst on">内建</span></div>
+          <div class="part"><span class="pid">seat</span><span class="pdesc">座位目录 · 内容去重 + 定期全量</span><span class="pst on">内建</span></div>
+          <div class="part"><span class="pid">grades</span><span class="pdesc">grades.json · gzip 滚动</span><span class="pst on">内建</span></div>
+          <div class="part"><span class="pid">plugin.*</span><span class="pdesc">未来插件：自动登记 data/ 与配额</span><span class="pst">预留</span></div>
+          <div class="extnote"><b>统一出口</b>：<code>BackupPruner</code> 与「备份与恢复」分类卡遍历注册表生成，插件装上即自动纳入总览、上限与清理；卸载后历史备份中的插件文件恢复时安全跳过。</div>
+        </div>
+        <div class="extbox">
+          <h3>插件安装 / 升级 / 卸载的备份时序</h3>
+          <div class="steps">
+            <div class="step"><span class="sn">1</span><div><b>安装或升级前</b>：执行受保护自动存档（标记 <code>plugin-install</code>，不被容量清理误删），失败则中止安装。</div></div>
+            <div class="step"><span class="sn">2</span><div><b>运行中</b>：插件数据写入独立 <code>data\&lt;pluginId&gt;\</code>，不混入核心 13 文件清单；备份清单带 <code>pluginId / pluginVersion / schemaVersion</code>。</div></div>
+            <div class="step"><span class="sn">3</span><div><b>卸载时</b>：默认保留插件数据与备份一段时间（可手动清理），不自动删；重新装上同版本可直接续用。</div></div>
+            <div class="step"><span class="sn">4</span><div><b>空间隔离</b>：插件池独立上限（如 20 MB）+ 单插件上限（如 5 MB）；插件只能清理自己 owner 的备份与 <code>.tmp</code>，不能碰核心或其它插件。</div></div>
+          </div>
+          <div class="extnote"><b>兼容性</b>：无插件时注册表只有三项内建，界面不显示空插件卡，行为与 v1.0 完全一致；新增插件无需改动 <code>Store.BackupNow</code> 的文件清单。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

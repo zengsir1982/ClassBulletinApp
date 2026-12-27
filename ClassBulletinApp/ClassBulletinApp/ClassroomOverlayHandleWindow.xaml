@@ -1,0 +1,49 @@
+﻿<Window x:Class="ClassBulletinApp.ClassroomOverlayHandleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="考勤点评" Width="44" Height="156"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        ShowActivated="False" WindowStartupLocation="Manual" UseLayoutRounding="True"
+        FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI">
+    <!-- r340 课堂浮层右下贴边把手：44×156，「考勤点评」四字同字号同色，只在别的程序（课件）在前台时出现。
+         左键点一下 = 开 / 收浮层并默认进点评；按住可拖到别处（松手贴最近一侧）；右键可隐藏 / 打开显示设置。 -->
+    <Grid x:Name="Root" Background="Transparent"
+          MouseLeftButtonDown="Root_MouseLeftButtonDown"
+          MouseMove="Root_MouseMove"
+          MouseLeftButtonUp="Root_MouseLeftButtonUp"
+          MouseEnter="Root_MouseEnter"
+          MouseLeave="Root_MouseLeave">
+        <Grid.ContextMenu>
+            <ContextMenu Opened="Menu_Opened">
+                <MenuItem Header="打开课堂浮层（Ctrl+Alt+S）" Click="MenuOpen_Click"/>
+                <Separator/>
+                <MenuItem x:Name="MenuModeAlways" Header="常驻显示" IsCheckable="True" Click="MenuModeAlways_Click"
+                          ToolTip="回到桌面也一直显示；课堂浮层打开时自动让位"/>
+                <MenuItem x:Name="MenuModeExternal" Header="仅打开其它窗口时显示" IsCheckable="True" Click="MenuModeExternal_Click"
+                          ToolTip="只在 PPT / 课件等其它程序在前台时显示"/>
+                <MenuItem x:Name="MenuModeOff" Header="关闭把手" IsCheckable="True" Click="MenuModeOff_Click"
+                          ToolTip="不显示把手；仍可用 Ctrl+Alt+S 或悬浮课表「座位 / 成绩」呼出"/>
+                <Separator/>
+                <MenuItem Header="打开显示设置…" Click="MenuSettings_Click"/>
+            </ContextMenu>
+        </Grid.ContextMenu>
+
+        <Border x:Name="Body" CornerRadius="12,0,0,12" Background="#F5FFFFFF" BorderBrush="#C5D0DE" BorderThickness="1,1,0,1"
+                Opacity="0.72">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,8,0" IsHitTestVisible="False">
+                <StackPanel Orientation="Vertical" Margin="0,0,4,0" VerticalAlignment="Center">
+                    <TextBlock Text="•" FontSize="11" Foreground="#A8B4C4" HorizontalAlignment="Center" LineHeight="9"/>
+                    <TextBlock Text="•" FontSize="11" Foreground="#A8B4C4" HorizontalAlignment="Center" LineHeight="9"/>
+                    <TextBlock Text="•" FontSize="11" Foreground="#A8B4C4" HorizontalAlignment="Center" LineHeight="9"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <TextBlock Text="考" FontSize="21" FontWeight="SemiBold" Foreground="#1B2836" HorizontalAlignment="Center" LineHeight="26"/>
+                    <TextBlock Text="勤" FontSize="21" FontWeight="SemiBold" Foreground="#1B2836" HorizontalAlignment="Center" LineHeight="26"/>
+                    <TextBlock Text="点" FontSize="21" FontWeight="SemiBold" Foreground="#1B2836" HorizontalAlignment="Center" LineHeight="26"/>
+                    <TextBlock Text="评" FontSize="21" FontWeight="SemiBold" Foreground="#1B2836" HorizontalAlignment="Center" LineHeight="26"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

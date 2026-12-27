@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -2096,34 +2096,41 @@ public static class GradeTests
                && BuiltInModules.Find(BuiltInModules.Board)!.DataDirectory.Contains("DoodleBoards")
                && BuiltInModules.Find(BuiltInModules.Board)!.DataDirectory.Contains("doodle/"),
             "清单里有「黑板（涂鸦板）」，标明数据目录 DoodleBoards / doodle/*.isf");
-        Assert(BuiltInModules.Optional.Count() == 2,
-            $"可选模块清单 = 成绩中心 + 黑板（实际 {BuiltInModules.Optional.Count()} 项，核心常驻不在可选里）");
+        Assert(BuiltInModules.Find(BuiltInModules.Seat)?.Name.Contains("座位表") == true
+               && BuiltInModules.Find(BuiltInModules.Seat)!.DataDirectory.Contains("seat/")
+               && BuiltInModules.Find(BuiltInModules.Seat)!.DefaultEnabled,
+            "v0.6 清单新增「座位表（考勤 / 点评）」模块 seat，标明数据目录 seat/、默认开启");
+        Assert(BuiltInModules.Optional.Count() == 3,
+            $"可选模块清单 = 成绩中心 + 黑板 + 座位表（实际 {BuiltInModules.Optional.Count()} 项，核心常驻不在可选里）");
         var st0 = new AppSettings();
         Assert(BuiltInModules.IsEnabled(st0, "core") && BuiltInModules.IsEnabled(st0, BuiltInModules.Grades)
-               && BuiltInModules.IsEnabled(st0, BuiltInModules.Board),
-            "默认配置下核心、成绩中心、黑板都启用（老配置零改动）");
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Board) && BuiltInModules.IsEnabled(st0, BuiltInModules.Seat),
+            "默认配置下核心、成绩中心、黑板、座位表都启用（老配置零改动）");
         Assert(!BuiltInModules.SetEnabled(st0, "core", false) && BuiltInModules.IsEnabled(st0, "core"),
             "核心模块不可关闭");
         Assert(BuiltInModules.SetEnabled(st0, BuiltInModules.Grades, false)
                && !BuiltInModules.IsEnabled(st0, BuiltInModules.Grades)
-               && BuiltInModules.IsEnabled(st0, BuiltInModules.Board),
-            "运行时可单独关闭成绩中心（黑板不受影响）");
-        Assert(BuiltInModules.ToSeed(st0) == "board"
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Board)
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Seat),
+            "运行时可单独关闭成绩中心（黑板 / 座位表不受影响）");
+        Assert(BuiltInModules.ToSeed(st0) == "board,seat"
                && BuiltInModules.ParseSeed("grades")[BuiltInModules.Grades]
-               && !BuiltInModules.ParseSeed("grades")[BuiltInModules.Board],
-            "安装种子序列化 / 解析：关成绩中心后为 board；grades 种子只开成绩中心、关黑板");
+               && !BuiltInModules.ParseSeed("grades")[BuiltInModules.Board]
+               && !BuiltInModules.ParseSeed("grades")[BuiltInModules.Seat],
+            "安装种子序列化 / 解析：关成绩中心后为 board,seat；grades 种子只开成绩中心、关黑板与座位表");
         Assert(BuiltInModules.SetEnabled(st0, BuiltInModules.Grades, true)
-               && BuiltInModules.ToSeed(st0) == "grades,board",
-            "重新启用成绩中心后种子 = grades,board（顺序固定）");
-        Assert(BuiltInModules.ParseSeed("grades,board").Values.All(v => v)
+               && BuiltInModules.ToSeed(st0) == "grades,board,seat",
+            "重新启用成绩中心后种子 = grades,board,seat（顺序固定）");
+        Assert(BuiltInModules.ParseSeed("grades,board,seat").Values.All(v => v)
                && BuiltInModules.ParseSeed("").Values.All(v => !v)
                && BuiltInModules.ParseSeed(null).Values.All(v => !v),
-            "空 / 缺省种子 = 全部可选模块关闭；grades,board = 全开");
+            "空 / 缺省种子 = 全部可选模块关闭；grades,board,seat = 全开");
         Assert(BuiltInModules.SetEnabled(st0, BuiltInModules.Board, false)
                && !BuiltInModules.IsEnabled(st0, BuiltInModules.Board)
                && BuiltInModules.IsEnabled(st0, BuiltInModules.Grades)
-               && BuiltInModules.ToSeed(st0) == "grades",
-            "运行时可单独关闭黑板（成绩中心不受影响，种子只剩 grades；配置与笔迹不删）");
+               && BuiltInModules.IsEnabled(st0, BuiltInModules.Seat)
+               && BuiltInModules.ToSeed(st0) == "grades,seat",
+            "运行时可单独关闭黑板（成绩中心 / 座位表不受影响，种子只剩 grades,seat；配置与笔迹不删）");
         Assert(BuiltInModules.Normalize(new Dictionary<string, bool> { ["grades"] = true, ["bogus"] = false })["board"]
                && BuiltInModules.Find("bogus") == null,
             "Normalize 剔除未知键并补齐黑板默认值");

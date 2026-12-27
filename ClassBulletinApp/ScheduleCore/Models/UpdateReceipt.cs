@@ -33,6 +33,15 @@ public class UpdateReceipt
     /// <summary>管理员在发布端给这台机器起的名字（不随包下发，只存在发布机本地）。</summary>
     public string Alias { get; set; } = "";
 
+    /// <summary>
+    /// 教室机本机绑定的权威班级键（仅用于展示与核对，不参与订单匹配）。
+    /// 订单匹配仍只认 BoardSyncClassKey，防止伪造回执串班。
+    /// </summary>
+    public string ClassKey { get; set; } = "";
+
+    /// <summary>本机绑定班级的显示名，方便管理员看「哪些班级已上线」。</summary>
+    public string ClassName { get; set; } = "";
+
     // ---- 回的是哪个包 ----
     /// <summary>本次检查读到的 <c>manifest.DataSha256</c>；发布端拿它和当前包比，判断「落后 / 最新」。</summary>
     public string TargetSha { get; set; } = "";
@@ -85,4 +94,27 @@ public class UpdateReceiptAliases
 {
     public int Schema { get; set; } = 1;
     public System.Collections.Generic.Dictionary<string, string> Names { get; set; } = new();
+}
+
+/// <summary>
+/// 发布机本地「失联教室机归档」记录：只记忽略标记与留痕，<b>不删除</b> status/u-*.json。
+/// <para>该 ActorId 一有新回执（ReceiptId 变化 / Seq 前进）即自动取消归档复活。</para>
+/// </summary>
+public class UpdateReceiptArchiveEntry
+{
+    public string ActorId { get; set; } = "";
+    /// <summary>归档时看到的那份回执的 ReceiptId；新回执 ReceiptId 不同即自动复活。</summary>
+    public string ReceiptId { get; set; } = "";
+    /// <summary>归档时看到的那份回执的 Seq。</summary>
+    public long Seq { get; set; }
+    public DateTime ArchivedAt { get; set; }
+    public string ArchivedBy { get; set; } = "";
+    public string Note { get; set; } = "";
+}
+
+/// <summary>发布机本地归档表（不随包下发）。</summary>
+public class UpdateReceiptArchives
+{
+    public int Schema { get; set; } = 1;
+    public System.Collections.Generic.Dictionary<string, UpdateReceiptArchiveEntry> Entries { get; set; } = new();
 }

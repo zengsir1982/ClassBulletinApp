@@ -46,6 +46,12 @@ if (args.Length > 1 && args[1] == "grades")
     return;
 }
 
+if (args.Length > 1 && args[1] == "seat")
+{
+    SeatTests.Run();
+    return;
+}
+
 var path = args.Length > 0 ? args[0] :
     @"F:\study\班级公布栏\全校班级临时总课表.xlsx";
 

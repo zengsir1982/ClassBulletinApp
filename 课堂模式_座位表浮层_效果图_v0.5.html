@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>课堂浮层 &amp; 控制面板重排 · v0.5 效果图</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --ink:#1B2836; --body:#475467; --muted:#667085; --hint:#98A2B3;
+    --line:#E1E6EE; --surface:#F4F7FA; --card:#FFFFFF; --edge:#DCE3ED;
+    --primary:#1E4FA3; --pdark:#143A7A; --psoft:#E9EFF9; --pborder:#C2D2E9;
+    --success:#2E7D4F; --ss:#E8F3EC; --sb:#B7D6C4;
+    --warn:#B45309; --ws:#FFF6E5; --wb:#F0DCB0;
+    --danger:#C0392B; --ds:#FDE8E8; --db:#E0A0A0;
+  }
+  body { background:#E8ECF4; color:var(--ink); font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif; -webkit-font-smoothing:antialiased; }
+  .doc { width:1406px; padding:24px 20px 28px; }
+  .doc-head { margin-bottom:20px; }
+  .kicker { font-size:12.5px; color:var(--primary); font-weight:700; letter-spacing:.4px; margin-bottom:7px; }
+  .doc-head h1 { font-size:29px; letter-spacing:.2px; margin-bottom:9px; }
+  .doc-head .sub { font-size:13.5px; color:var(--body); line-height:1.8; }
+  .doc-head .sub b { color:var(--ink); }
+  .tagline { display:flex; gap:8px; margin-top:11px; flex-wrap:wrap; }
+  .tagline span { font-size:11.5px; color:var(--muted); background:#fff; border:1px solid var(--line); padding:3px 10px; border-radius:99px; }
+  .tagline span.hot { color:var(--pdark); background:var(--psoft); border-color:var(--pborder); font-weight:700; }
+  .frame { margin-bottom:24px; }
+  .cap { display:flex; align-items:baseline; gap:9px; margin-bottom:8px; }
+  .cap .no { width:22px; height:22px; border-radius:50%; background:var(--ink); color:#fff; font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; flex:none; transform:translateY(2px); }
+  .cap .t { font-size:15px; font-weight:700; }
+  .cap .d { font-size:12px; color:var(--muted); }
+  .screen { position:relative; width:1366px; height:768px; overflow:hidden; border-radius:10px; background:#0B1220; box-shadow:0 10px 30px rgba(15,23,42,.16); }
+
+  /* PPT 课件背景 */
+  .slide { position:absolute; inset:0; overflow:hidden; background:linear-gradient(130deg,#FFFDF7 0%,#FFFFFF 46%,#F2F8FF 100%); }
+  .slide .b1 { position:absolute; right:-120px; top:-130px; width:430px; height:430px; border-radius:50%; background:radial-gradient(circle at 35% 35%, #D8E8FB, #EAF3FD 62%, rgba(234,243,253,0) 72%); }
+  .slide .b2 { position:absolute; left:-90px; bottom:-150px; width:360px; height:360px; border-radius:50%; background:radial-gradient(circle at 60% 40%, #FFF0D2, #FFF8EB 62%, rgba(255,248,235,0) 72%); }
+  .slide .bar { position:absolute; left:86px; top:78px; width:54px; height:6px; border-radius:3px; background:#E9A23B; }
+  .slide .tag { position:absolute; left:86px; top:102px; font-size:19px; color:#7A8AA3; letter-spacing:3px; }
+  .slide h1 { position:absolute; left:84px; top:146px; font-size:74px; letter-spacing:2px; color:#1B2836; font-weight:700; }
+  .slide .sub2 { position:absolute; left:90px; top:258px; font-size:27px; color:#4B5B72; letter-spacing:1px; }
+  .slide .figs { position:absolute; left:92px; top:356px; display:flex; align-items:center; gap:54px; }
+  .pie { position:relative; width:236px; height:236px; border-radius:50%; background:conic-gradient(from -90deg, #2C6DB3 0deg 90deg, #E9F1FB 90deg 360deg); border:3px solid #C6D6EB; box-shadow:0 14px 34px rgba(30,79,163,.14); }
+  .pie::before, .pie::after { content:""; position:absolute; background:#fff; }
+  .pie::before { left:50%; top:0; bottom:0; width:3px; transform:translateX(-1.5px); }
+  .pie::after { top:50%; left:0; right:0; height:3px; transform:translateY(-1.5px); }
+  .frac { display:flex; flex-direction:column; align-items:center; color:#1E4FA3; font-weight:700; width:150px; }
+  .frac .n { font-size:86px; line-height:1; }
+  .frac .l { width:104px; height:6px; border-radius:3px; background:#1E4FA3; margin:10px 0 8px; }
+  .frac .d { font-size:86px; line-height:1; }
+  .slide .note2 { position:absolute; left:94px; top:634px; font-size:24px; color:#52637B; letter-spacing:.5px; }
+  .slide .note2 b { color:#1E4FA3; }
+  .slide .foot2 { position:absolute; right:74px; bottom:52px; font-size:19px; color:#95A2B5; letter-spacing:2px; }
+  .slide .mini2 { position:absolute; left:90px; bottom:52px; font-size:18px; color:#A0ACBE; letter-spacing:2px; }
+  .dim { position:absolute; inset:0; background:rgba(9,16,30,.56); }
+
+  /* 浮层外壳 */
+  .panel { position:absolute; inset:20px; background:var(--surface); border-radius:16px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 34px 90px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.35); }
+  .phead { height:64px; flex:none; background:#fff; border-bottom:1px solid var(--line); display:grid; grid-template-columns:1fr auto 1fr; align-items:center; padding:0 16px 0 20px; }
+  .hl { display:flex; align-items:center; gap:10px; min-width:0; }
+  .cls { font-size:17px; font-weight:700; letter-spacing:.2px; white-space:nowrap; }
+  .vsep { width:1px; height:18px; background:var(--line); }
+  .period { font-size:13px; font-weight:700; color:var(--pdark); background:var(--psoft); border:1px solid var(--pborder); border-radius:99px; padding:4px 11px; white-space:nowrap; }
+  .date { font-size:12.5px; color:var(--hint); white-space:nowrap; }
+
+  /* 顶栏居中三键（考勤 / 点评 / 专注） */
+  .seg3 { display:flex; background:#E7ECF2; border-radius:13px; padding:4px; gap:3px; }
+  .seg3 span { height:44px; min-width:108px; padding:0 22px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:15.5px; font-weight:500; color:var(--muted); white-space:nowrap; letter-spacing:.5px; }
+  .seg3 span.on { background:#fff; color:var(--pdark); font-weight:700; box-shadow:0 2px 6px rgba(15,23,42,.14), 0 0 0 1px rgba(27,40,54,.06); }
+  .seg3 span .ic { margin-right:6px; font-size:13px; opacity:.75; font-weight:700; }
+
+  .hr { display:flex; align-items:center; justify-content:flex-end; gap:10px; }
+  .rec { height:36px; padding:0 13px; border-radius:10px; background:#F5F8FD; border:1px solid var(--pborder); color:var(--pdark); font-size:12.5px; font-weight:700; display:flex; align-items:center; white-space:nowrap; }
+  .rec em { font-style:normal; font-weight:500; color:#51688E; margin-right:5px; }
+  .back { height:42px; padding:0 15px; border-radius:10px; background:var(--ink); color:#fff; display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:700; white-space:nowrap; box-shadow:0 2px 6px rgba(15,23,42,.22); }
+  .back kbd { font-family:inherit; font-size:10.5px; font-weight:700; color:#C9D3E0; border:1px solid rgba(255,255,255,.32); border-radius:4px; padding:1px 5px; line-height:1.3; }
+
+  .pbody { flex:1; min-height:0; display:flex; }
+  .main { flex:1; min-width:0; display:flex; flex-direction:column; padding:12px 16px 0; }
+  .frontrow { position:relative; height:46px; flex:none; margin-bottom:10px; display:flex; align-items:center; justify-content:center; }
+  .podium { width:238px; height:36px; border-radius:9px; background:#fff; border:1px solid var(--pborder); color:var(--pdark); font-size:15px; font-weight:700; display:flex; align-items:center; justify-content:center; letter-spacing:6px; box-shadow:0 2px 6px rgba(15,23,42,.04); }
+  .facehint { position:absolute; right:4px; top:50%; transform:translateY(-50%); font-size:12px; color:var(--hint); }
+  .facehint.l { left:4px; }
+
+  /* 座位网格 */
+  .grid { flex:1; min-height:0; display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(6,1fr) 0.9fr; gap:8px; padding-bottom:12px; }
+  .card { position:relative; background:#fff; border:1px solid var(--edge); border-radius:10px; padding:6px 8px 6px; display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:4px; }
+  .gtag { font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid transparent; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:90px; line-height:1.45; }
+  .tier { font-size:10px; color:#7C8BA1; font-weight:700; flex:none; }
+  .nm { font-size:17px; font-weight:600; text-align:center; margin-top:5px; letter-spacing:.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .stt { font-size:11px; font-weight:700; text-align:center; margin-top:auto; padding-bottom:1px; }
+  .stt.ok { color:var(--success); }
+  .stt.late { color:var(--warn); background:var(--ws); border:1px solid var(--wb); border-radius:7px; padding:1px 2px; margin:auto 12px 0; }
+  .stt.leave { color:var(--pdark); background:var(--psoft); border:1px solid var(--pborder); border-radius:7px; padding:1px 2px; margin:auto 12px 0; }
+  .stt.absent { color:var(--danger); background:var(--ds); border:1px solid var(--db); border-radius:7px; padding:1px 2px; margin:auto 12px 0; }
+  #gridAtt .card { padding:4px 7px 4px; }
+  #gridAtt .nm { font-size:15px; margin-top:1px; letter-spacing:.3px; }
+  #gridAtt .gtag { font-size:9px; padding:1px 4px; }
+  #gridAtt .tier { font-size:9.5px; }
+  #gridAtt .stt { font-size:10.5px; padding-bottom:0; line-height:1.25; }
+  #gridAtt .stt.late, #gridAtt .stt.leave, #gridAtt .stt.absent { margin:auto 14px 0; padding:0 2px; }
+  .card.late { background:var(--ws); border-color:var(--wb); }
+  .card.leave { background:var(--psoft); border-color:var(--pborder); }
+  .card.absent { background:var(--ds); border-color:var(--db); }
+  .card.empty { border:1px dashed #CDD6E2; background:#F8FAFD; color:var(--hint); align-items:center; justify-content:center; }
+  .card.empty .plus { font-size:16px; color:#C3CCD8; line-height:1.1; }
+  .card.empty .et { font-size:12px; margin-top:1px; }
+  .card.ghost { border:0; background:transparent; }
+  .g0 { color:#1E4FA3; background:#E9EFF9; border-color:#C2D2E9; }
+  .g1 { color:#246E70; background:#E6F3F3; border-color:#B9DCDC; }
+  .g2 { color:#B45309; background:#FFF6E5; border-color:#F0DCB0; }
+  .g3 { color:#6B46C1; background:#F1ECFB; border-color:#D5C7F0; }
+  .g4 { color:#9D174D; background:#FCEEF4; border-color:#EFC6D8; }
+  .g5 { color:#475467; background:#EEF1F5; border-color:#D7DEE8; }
+  .g6 { color:#2E7D4F; background:#E8F3EC; border-color:#B7D6C4; }
+  .g7 { color:#B8552A; background:#FDF0EA; border-color:#F0CBB8; }
+
+  /* 点评态卡片 */
+  .card.sel { border:2px solid var(--primary); background:#F4F8FF; padding:5px 7px 5px; }
+  .card.sel .nm { margin-top:9px; }
+  .num { position:absolute; top:5px; left:50%; transform:translateX(-50%); width:22px; height:22px; border-radius:50%; background:var(--primary); color:#fff; font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; box-shadow:0 2px 5px rgba(30,79,163,.28); }
+  .drawn { position:absolute; top:5px; left:50%; transform:translateX(-50%); font-size:9px; font-weight:700; color:#7B8798; background:#EEF1F6; border:1px solid #DBE1EA; border-radius:5px; padding:1px 6px; white-space:nowrap; }
+  .card.dimc { background:#F7F9FC; border-color:#DDE4EE; }
+  .card.dimc .nm { color:#8B97A8; }
+
+  /* 专注态大卡片 */
+  .grid.focusgrid { grid-template-rows:repeat(6,1fr) 0.85fr; gap:10px; padding-bottom:14px; }
+  .card.big { padding:8px 10px; border-radius:12px; }
+  .card.big .nm { font-size:21px; margin-top:6px; letter-spacing:1px; }
+  .card.big .gtag { font-size:11px; padding:2px 7px; border-radius:5px; max-width:110px; }
+  .card.big .tier { font-size:11.5px; }
+  .corner { position:absolute; font-size:12px; font-weight:700; border-radius:6px; padding:2px 6px; line-height:1.35; white-space:nowrap; }
+  .corner.pr { left:8px; top:7px; color:#1E4FA3; background:#E9EFF9; border:1px solid #C2D2E9; }
+  .corner.rm { right:8px; top:7px; color:#B45309; background:#FFF6E5; border:1px solid #F0DCB0; }
+  .corner.bl { left:8px; bottom:7px; border-radius:99px; font-size:10.5px; padding:2px 8px; }
+  .corner.br { right:8px; bottom:7px; color:#5B6B80; background:#F2F5F9; border:1px solid #D9E0EA; font-size:11px; }
+
+  /* 底坞 */
+  .dock { flex:none; margin:0 12px 12px; background:#fff; border:1px solid #E7ECF3; border-radius:14px; box-shadow:0 8px 22px rgba(15,23,42,.06); padding:5px 14px 9px; display:flex; flex-direction:column; gap:5px; }
+  .dstatus { height:22px; display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--hint); }
+  .dstatus .l { display:flex; align-items:center; gap:8px; color:var(--muted); }
+  .dstatus .l b { color:var(--ink); font-weight:700; }
+  .dstatus i { width:7px; height:7px; border-radius:50%; display:inline-block; }
+  .dacts { height:46px; display:flex; align-items:center; gap:8px; }
+  .dacts .sp { flex:1; }
+  .dbtn { height:42px; padding:0 15px; border-radius:10px; font-size:14px; font-weight:600; display:inline-flex; align-items:center; gap:6px; border:1px solid var(--edge); background:#fff; color:var(--body); white-space:nowrap; }
+  .dbtn.primary { background:var(--primary); border-color:var(--primary); color:#fff; font-weight:700; box-shadow:0 2px 6px rgba(30,79,163,.25); }
+  .dbtn.soft { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); font-weight:700; }
+  .dbtn.ghost { background:transparent; border-color:transparent; color:var(--muted); font-weight:500; }
+  .dbtn.date { padding-left:12px; color:var(--ink); }
+  .dbtn.date .dotb { width:8px; height:8px; border-radius:2px; background:var(--primary); margin-right:2px; }
+  .pens { height:42px; display:flex; align-items:center; border:1px solid var(--edge); border-radius:10px; padding:3px 4px; gap:3px; background:#fff; }
+  .pens .cap2 { font-size:11.5px; color:var(--hint); padding:0 4px 0 6px; }
+  .pen { height:32px; padding:0 11px; border-radius:8px; font-size:13px; font-weight:600; display:flex; align-items:center; gap:6px; color:var(--body); }
+  .pen i { width:7px; height:7px; border-radius:50%; display:block; }
+  .pen.on { background:var(--psoft); color:var(--pdark); font-weight:700; border:1px solid var(--pborder); }
+
+  /* 点评右栏 */
+  .rp { width:356px; flex:none; padding:10px 12px 10px 4px; display:flex; min-height:0; }
+  .rpcard { flex:1; min-height:0; background:#fff; border:1px solid var(--line); border-radius:13px; padding:10px 12px 9px; display:flex; flex-direction:column; gap:8px; overflow:hidden; }
+  .rptabs { display:flex; background:#F1F4F9; border-radius:9px; padding:3px; gap:2px; flex:none; }
+  .rptab { flex:1; height:34px; display:flex; align-items:center; justify-content:center; font-size:13px; color:var(--muted); border-radius:7px; }
+  .rptab.on { background:#fff; color:var(--pdark); font-weight:700; box-shadow:0 1px 4px rgba(15,23,42,.12); border:1px solid rgba(27,40,54,.06); }
+  .rpline { display:flex; align-items:center; justify-content:space-between; flex:none; }
+  .rpline .bt { font-size:13.5px; font-weight:700; }
+  .rpline .bt b { color:var(--primary); }
+  .rpline .sd { font-size:11.5px; color:var(--hint); }
+  .eval { background:#F7F9FC; border:1px solid #E4E9F1; border-radius:11px; padding:9px 10px; display:flex; flex-direction:column; gap:6px; flex:none; }
+  .eval .eh { display:flex; justify-content:space-between; align-items:center; }
+  .eval .eh .t { font-size:13px; font-weight:700; }
+  .eval .eh .c { font-size:11.5px; font-weight:700; color:var(--pdark); background:var(--psoft); border:1px solid var(--pborder); border-radius:99px; padding:2px 8px; }
+  .eval .ed { font-size:11px; color:var(--muted); line-height:1.55; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  .chip { height:32px; padding:0 11px; border-radius:8px; border:1px solid var(--edge); background:#fff; display:flex; align-items:center; font-size:12.5px; color:var(--body); white-space:nowrap; }
+  .chip.on { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); font-weight:700; }
+  .kindrow { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .kind { height:40px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:13.5px; font-weight:700; border:1px solid var(--edge); background:#fff; color:var(--body); }
+  .kind.p { background:#E8F3EC; border-color:#B7D6C4; color:#1F6B43; }
+  .kind.r { color:#8A5B12; background:#FFFBF3; border-color:#F0DCB0; }
+  .ptsrow { display:flex; align-items:center; gap:8px; justify-content:center; }
+  .pbtn { width:38px; height:38px; border-radius:9px; border:1px solid var(--edge); background:#fff; display:flex; align-items:center; justify-content:center; font-size:20px; color:var(--muted); font-weight:500; }
+  .pnum { font-size:16px; font-weight:700; color:var(--pdark); min-width:86px; text-align:center; }
+  .savebtn { height:48px; border-radius:12px; background:var(--primary); color:#fff; font-size:15px; font-weight:700; display:flex; align-items:center; justify-content:center; letter-spacing:.3px; box-shadow:0 3px 8px rgba(30,79,163,.26); flex:none; }
+  .picklist { display:flex; flex-direction:column; gap:6px; overflow:hidden; }
+  .pickrow { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:9px; padding:7px 9px; font-size:12.5px; color:var(--body); white-space:nowrap; }
+  .pickrow .chk { width:18px; height:18px; border-radius:5px; background:var(--primary); color:#fff; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; flex:none; }
+  .pickrow b { color:var(--ink); }
+  .pickrow .no2 { color:var(--hint); margin-left:auto; font-size:11px; }
+  .rptip { font-size:11px; color:var(--hint); margin-top:auto; flex:none; }
+
+  /* 图下说明卡 */
+  .notes { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:12px; width:1366px; }
+  .note { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px 15px; box-shadow:0 8px 20px rgba(15,23,42,.05); }
+  .note .nt { display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:700; margin-bottom:5px; }
+  .note .nt .bd { height:22px; padding:0 8px; border-radius:6px; background:var(--psoft); color:var(--pdark); border:1px solid var(--pborder); font-size:11px; display:inline-flex; align-items:center; font-weight:700; }
+  .note p { font-size:12px; color:var(--body); line-height:1.75; }
+  .note p b { color:var(--ink); }
+  .note.warn { background:#FFFBF3; border-color:#EBD3A6; }
+  .note.warn .nt .bd { background:#FFF0D2; border-color:#E8C27A; color:#8A5B12; }
+
+  /* 通用板子 */
+  .board { width:1366px; background:#fff; border:1px solid var(--line); border-radius:14px; box-shadow:0 10px 26px rgba(15,23,42,.06); padding:20px 22px; display:grid; gap:22px; }
+  .board h3 { font-size:15px; font-weight:700; margin-bottom:4px; }
+  .board .bd-sub { font-size:12px; color:var(--muted); line-height:1.7; margin-bottom:11px; }
+  .bullets { display:flex; flex-direction:column; gap:7px; }
+  .bullets li { list-style:none; display:flex; gap:8px; font-size:12.5px; color:var(--body); line-height:1.68; }
+  .bullets li::before { content:"·"; color:var(--primary); font-weight:800; flex:none; }
+  .bullets li b { color:var(--ink); }
+  .kbd { font-family:inherit; font-size:11px; font-weight:700; background:var(--psoft); border:1px solid var(--pborder); color:var(--pdark); border-radius:5px; padding:1px 6px; white-space:nowrap; }
+
+  /* 把手板 */
+  .handle-board { grid-template-columns: 470px 1fr; }
+  .specimens { display:flex; gap:18px; align-items:flex-end; }
+  .spec { flex:1; background:#F6F8FB; border:1px solid var(--line); border-radius:12px; padding:12px 12px 11px; display:flex; flex-direction:column; align-items:center; gap:9px; }
+  .spec .lb { font-size:12px; font-weight:700; color:var(--body); }
+  .spec .lb em { font-style:normal; color:var(--hint); font-weight:400; margin-left:4px; }
+  .spec .sz { font-size:11px; color:var(--hint); text-align:center; line-height:1.6; }
+  .deskmini { width:100%; height:214px; border-radius:10px; background:linear-gradient(135deg,#EEF3FA,#F9FBFE); border:1px solid #E3E9F2; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:flex-end; }
+  .deskmini .pptmini { position:absolute; left:12px; top:12px; right:54px; bottom:12px; background:#fff; border:1px solid var(--edge); border-radius:6px; padding:10px; }
+  .deskmini .pptmini i { display:block; height:5px; border-radius:3px; background:#E9EEF6; margin-bottom:6px; }
+  .deskmini .pptmini i.w1 { width:40%; background:#D5E3F6; }
+  .deskmini .pptmini i.w2 { width:74%; background:#EDF1F7; }
+  .deskmini .pptmini i.w3 { width:58%; background:#EDF1F7; }
+  .deskmini .pptmini i.w4 { width:66%; background:#F1F4F9; }
+  .handle { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#F5FFFFFF; border:1px solid #C5D0DE; box-shadow:0 2px 6px rgba(15,23,42,.10); }
+  .handle.old { width:44px; height:164px; border-radius:16px 0 0 16px; border-right:0; opacity:.88; }
+  .handle.old span { font-weight:700; line-height:1.28; }
+  .handle.old .a { font-size:17px; color:var(--ink); }
+  .handle.old .b { font-size:17px; color:var(--ink); margin-top:1px; }
+  .handle.old .l { width:15px; height:2px; background:#9FD5CB; border-radius:1px; margin:7px 0 6px; }
+  .handle.old .c { font-size:11.5px; color:var(--muted); font-weight:400; }
+  .handle.new { width:66px; height:228px; border-radius:20px 0 0 20px; border-right:0; }
+  .handle.new .grip { position:absolute; left:5px; top:50%; transform:translateY(-50%); display:flex; flex-direction:column; gap:4px; }
+  .handle.new .grip i { width:4px; height:4px; border-radius:50%; background:#C7D0DD; display:block; }
+  .handle.new .chars { display:flex; flex-direction:column; align-items:center; gap:7px; }
+  .handle.new .chars span { font-size:28px; font-weight:600; color:var(--ink); line-height:1.08; letter-spacing:0; }
+  .spec.dimmed { opacity:.55; filter:saturate(.8); }
+  .hgrid { display:grid; grid-template-columns:1fr 1fr; gap:10px 18px; }
+  .hcard { background:#F8FAFD; border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .hcard .ht { font-size:12.5px; font-weight:700; margin-bottom:3px; display:flex; align-items:center; gap:6px; }
+  .hcard .ht .n { width:18px; height:18px; border-radius:50%; background:var(--ink); color:#fff; font-size:10.5px; display:inline-flex; align-items:center; justify-content:center; font-weight:700; }
+  .hcard p { font-size:11.5px; color:var(--body); line-height:1.68; }
+  .hcard p b { color:var(--ink); }
+  .ergo { margin-top:12px; background:#F8FBFF; border:1px solid var(--pborder); border-radius:12px; padding:12px 14px; display:grid; grid-template-columns:240px 1fr; gap:18px; align-items:center; }
+  .ruler { position:relative; height:172px; border-left:1px solid #C8D3E2; margin-left:6px; }
+  .ruler .band { position:absolute; left:0; right:0; display:flex; align-items:center; gap:8px; font-size:10.5px; color:var(--muted); }
+  .ruler .band i { display:block; width:14px; height:1px; background:#B7C3D4; }
+  .ruler .band.top { top:4px; height:42px; background:rgba(233,239,249,.5); border-bottom:1px dashed #C2D2E9; }
+  .ruler .band.mid { top:48px; height:62px; background:rgba(255,246,229,.55); border-bottom:1px dashed #E8C98B; }
+  .ruler .band.bot { top:112px; height:56px; background:rgba(232,243,236,.65); }
+  .ruler .band b { color:var(--ink); }
+  .ergo .etxt h4 { font-size:13px; margin-bottom:4px; }
+  .ergo .etxt p { font-size:11.5px; color:var(--body); line-height:1.72; }
+  .ergo .etxt p b { color:var(--ink); }
+
+  /* 导出讲台板 */
+  .export-board { grid-template-columns: 690px 1fr; }
+  .xltitle { font-size:13.5px; font-weight:700; text-align:center; padding-bottom:4px; }
+  .xlsub { font-size:10.5px; color:var(--muted); text-align:center; padding-bottom:8px; }
+  .xltable { border-collapse:separate; border-spacing:5px; table-layout:fixed; width:100%; }
+  .xltable td { width:74px; height:50px; border-radius:8px; text-align:center; vertical-align:middle; font-size:11px; line-height:1.3; border:1.5px solid var(--line); background:#fff; color:var(--ink); padding:2px; }
+  .xltable td b { font-size:12px; font-weight:700; display:block; }
+  .xltable td.pod { background:#EEF4FC; border-color:var(--pborder); color:var(--pdark); font-size:14px; font-weight:700; letter-spacing:4px; }
+  .xltable td.side { background:#EEF4FC; border-color:var(--pborder); }
+  .xltable td.side.empty { color:var(--hint); font-weight:400; font-size:10px; }
+  .xltable td.blank { background:#FAFBFD; border-color:#EDF1F6; }
+  .xltable td.blank2 { background:transparent; border-color:transparent; }
+  .xltable td.band { background:#FFF8EA; border-color:#E6D2AB; }
+  .xltable td.band.empty { color:var(--hint); font-weight:400; font-size:10px; }
+  .xllegend { display:flex; gap:14px; margin-top:10px; font-size:11px; color:var(--muted); flex-wrap:wrap; }
+  .xllegend span { display:inline-flex; align-items:center; gap:5px; }
+  .xllegend i { width:14px; height:14px; border-radius:4px; display:inline-block; border:1px solid var(--line); }
+  .xllegend i.p { background:#EEF4FC; border-color:var(--pborder); }
+  .xllegend i.g { background:#FAFBFD; border-color:#EDF1F6; }
+  .xllegend i.y { background:#FFF8EA; border-color:#E6D2AB; }
+  .xruler { display:grid; grid-template-columns:repeat(8,1fr); margin:4px 5px 0; }
+  .xruler span { text-align:center; font-size:10px; color:var(--hint); white-space:nowrap; }
+  .xruler span.w2 { grid-column:span 2; color:var(--pdark); font-weight:700; }
+  .xlbeforeafter { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .xba { border:1px solid var(--line); border-radius:10px; padding:9px 11px; background:#F8FAFD; font-size:11.5px; color:var(--body); line-height:1.65; }
+  .xba b { color:var(--ink); }
+  .xba.bad { background:#FFF8F6; border-color:#EDD3CC; }
+  .xba.good { background:#F5FAF7; border-color:#CBE3D2; }
+
+  .doc-foot { font-size:11.5px; color:var(--muted); line-height:1.82; border-top:1px solid #D5DCE8; padding-top:11px; width:1366px; }
+  .doc-foot b { color:var(--body); }
+
+  /* ============ v0.5 新增：控制面板（主窗） ============ */
+  .mwtop { height:42px; flex:none; background:#fff; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 14px 0 18px; font-size:12.5px; }
+  .mwtop .brand { font-weight:700; font-size:13.5px; color:var(--ink); }
+  .mwtop .mwtr { display:flex; align-items:center; gap:12px; color:var(--muted); }
+  .mwtop .mwtr .who { color:var(--ink); font-weight:600; }
+  .mwtop .mwtr .winop { color:#7C8BA1; letter-spacing:6px; }
+  .mwbody { flex:1; min-height:0; display:flex; }
+  .rail { width:56px; flex:none; background:#fff; border-right:1px solid var(--line); display:flex; flex-direction:column; align-items:center; padding-top:10px; gap:14px; }
+  .rail span { width:28px; height:28px; border-radius:8px; display:flex; align-items:center; justify-content:center; font-size:14px; color:#6C7B91; }
+  .rail span.on { background:var(--psoft); color:var(--pdark); font-weight:700; }
+  .rail .bot { margin-top:auto; margin-bottom:12px; }
+  .pagecard { flex:1; min-width:0; margin:8px 12px 8px 12px; background:#fff; border:1px solid var(--line); border-radius:12px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 2px 10px rgba(15,23,42,.03); }
+  .phead2 { height:38px; flex:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:0 12px 0 14px; border-bottom:1px solid #EEF1F6; }
+  .phtitle { display:flex; align-items:center; gap:8px; white-space:nowrap; font-size:13px; }
+  .phtitle b { font-size:14.5px; color:var(--ink); }
+  .phtitle .v { color:#D0D8E4; }
+  .phtitle .cls { color:var(--muted); font-size:12px; }
+  .qinfo { width:15px; height:15px; border-radius:50%; border:1px solid #D5DDE8; color:#98A2B3; font-size:10px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .phright { display:flex; align-items:center; gap:7px; min-width:0; }
+  .stats2 { display:flex; align-items:center; gap:5px; font-size:11.5px; color:var(--body); white-space:nowrap; }
+  .stats2 .d { width:6px; height:6px; border-radius:50%; display:inline-block; }
+  .stats2 b { color:var(--ink); }
+  .stats2 .qm { width:16px; height:16px; border-radius:50%; border:1px solid #B9C6D8; background:#F4F7FB; color:var(--pdark); font-size:10.5px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; margin-left:3px; }
+  .phbtn { height:30px; padding:0 10px; border-radius:8px; border:1px solid var(--edge); background:#fff; color:var(--body); font-size:11.5px; font-weight:600; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+  .phbtn.datebtn { background:var(--psoft); border-color:var(--pborder); color:var(--ink); font-weight:700; }
+  .phbtn.datebtn .sq { width:7px; height:7px; border-radius:2px; background:var(--primary); }
+  .phbtn.soft { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); font-weight:700; }
+  .mwstage { flex:1; min-height:0; display:flex; }
+  .seatzone { flex:1; min-width:0; display:flex; flex-direction:column; padding:8px 12px 4px; }
+  .mgrid { flex:1; min-height:0; display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(6,1fr) .9fr; gap:6px; }
+  .mcard { position:relative; background:#fff; border:1px solid var(--edge); border-radius:8px; padding:3px 6px 3px; display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .mcard .top { display:flex; align-items:center; justify-content:space-between; gap:3px; }
+  .mcard .gtag { font-size:8.5px; padding:0 4px; line-height:1.4; }
+  .mcard .tier { font-size:9px; }
+  .mcard .nm { font-size:13px; font-weight:600; text-align:center; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mcard .stt { font-size:9.5px; font-weight:700; text-align:center; margin-top:auto; line-height:1.2; }
+  .mcard.late { background:var(--ws); border-color:var(--wb); }
+  .mcard.leave { background:var(--psoft); border-color:var(--pborder); }
+  .mcard.absent { background:var(--ds); border-color:var(--db); }
+  .mcard.sel { border:1.5px solid var(--primary); background:#F4F8FF; }
+  .mcard.dimc { background:#F7F9FC; border-color:#DDE4EE; }
+  .mcard.dimc .nm { color:#8B97A8; }
+  .mcard.empty { border:1px dashed #CDD6E2; background:#F8FAFD; color:var(--hint); align-items:center; justify-content:center; }
+  .mcard.ghost { border:0; background:transparent; }
+  .mcard .num { position:absolute; top:2px; left:50%; transform:translateX(-50%); width:17px; height:17px; font-size:10px; }
+  .mcard .drawn { position:absolute; top:2px; left:50%; transform:translateX(-50%); font-size:8px; padding:0 5px; }
+  .dock2 { flex:none; margin:2px 12px 12px; background:#fff; border:1px solid #E7ECF3; border-radius:12px; padding:4px 10px 8px; display:flex; flex-direction:column; gap:3px; }
+  .dstat2 { height:20px; display:flex; align-items:center; justify-content:space-between; font-size:10.5px; color:var(--hint); }
+  .dacts2 { height:42px; display:flex; align-items:center; gap:6px; }
+  .segmini { display:flex; background:#F1F4F9; border-radius:8px; padding:2px; gap:2px; }
+  .segmini span { height:32px; min-width:48px; padding:0 10px; border-radius:6px; display:inline-flex; align-items:center; justify-content:center; font-size:11.5px; color:var(--muted); }
+  .segmini span.on { background:#fff; color:var(--pdark); font-weight:700; box-shadow:0 1px 4px rgba(15,23,42,.1); }
+  .mini { height:34px; padding:0 10px; border-radius:8px; border:1px solid var(--edge); background:#fff; color:var(--body); font-size:11.5px; font-weight:600; display:inline-flex; align-items:center; white-space:nowrap; }
+  .mini.soft { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); font-weight:700; }
+  .mini.primary { background:var(--primary); border-color:var(--primary); color:#fff; font-weight:700; }
+  .penmini { height:34px; display:flex; align-items:center; gap:3px; border:1px solid var(--edge); border-radius:8px; padding:2px 4px; background:#fff; }
+  .penmini .cap2 { font-size:10.5px; color:var(--hint); padding:0 4px; }
+  .penmini .pen { height:26px; padding:0 8px; font-size:11px; border-radius:6px; }
+  .chiprec { height:34px; padding:0 11px; border-radius:8px; background:#F4F8FD; border:1px solid var(--pborder); color:var(--pdark); font-size:11px; font-weight:700; display:inline-flex; align-items:center; white-space:nowrap; }
+  .chiprec em { font-style:normal; color:#667085; font-weight:500; margin-right:5px; }
+  .mwrp { width:300px; flex:none; padding:8px 10px 8px 4px; }
+  .mwrp .eval .eh .c { font-size:10px; padding:2px 6px; white-space:nowrap; }
+
+  /* ============ v0.5 新增：悬浮窗（顶栏右侧聚合 + 底坞左右归位） ============ */
+  .ovpanel { position:absolute; inset:20px; background:var(--surface); border-radius:16px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 34px 90px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.35); }
+  .pheadov { height:64px; flex:none; background:#fff; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 16px 0 20px; }
+  .ovright { display:flex; align-items:center; gap:8px; min-width:0; }
+  .ovstat { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--body); white-space:nowrap; padding-right:8px; border-right:1px solid var(--line); }
+  .ovstat .d { width:7px; height:7px; border-radius:50%; display:inline-block; }
+  .ovstat b { color:var(--ink); }
+  .ovstat .qm { width:16px; height:16px; border-radius:50%; border:1px solid #B9C6D8; background:#F4F7FB; color:var(--pdark); font-size:10.5px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; margin-left:2px; }
+  .ovbtn { height:38px; padding:0 12px; border-radius:10px; border:1px solid var(--edge); background:#fff; color:var(--body); font-size:12.5px; font-weight:600; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+  .ovbtn.datebtn { background:var(--psoft); border-color:var(--pborder); color:var(--ink); font-weight:700; }
+  .ovbtn.datebtn .sq { width:7px; height:7px; border-radius:2px; background:var(--primary); }
+  .ovbtn.soft { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); font-weight:700; }
+  .ovdock { flex:none; margin:0 12px 12px; background:#fff; border:1px solid #E7ECF3; border-radius:14px; box-shadow:0 8px 22px rgba(15,23,42,.06); padding:8px 12px; height:64px; display:flex; align-items:center; gap:10px; }
+  .sw2 { display:flex; background:#E7ECF2; border-radius:11px; padding:4px; gap:3px; flex:none; }
+  .sw2 span { height:44px; min-width:78px; padding:0 18px; border-radius:8px; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:600; color:var(--muted); white-space:nowrap; }
+  .sw2 span.on { background:#fff; color:var(--pdark); font-weight:700; box-shadow:0 2px 6px rgba(15,23,42,.14), 0 0 0 1px rgba(27,40,54,.06); }
+  .ovmid { flex:1; min-width:0; display:flex; align-items:center; gap:8px; justify-content:center; }
+  .ovright2 { display:flex; align-items:center; gap:9px; flex:none; }
+  .ovrec { height:42px; padding:0 13px; border-radius:10px; background:#F5F8FD; border:1px solid var(--pborder); color:var(--pdark); font-size:12.5px; font-weight:700; display:flex; align-items:center; white-space:nowrap; }
+  .ovrec em { font-style:normal; font-weight:500; color:#51688E; margin-right:5px; }
+  .ovback { height:44px; padding:0 16px; border-radius:10px; background:var(--ink); color:#fff; display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:700; white-space:nowrap; box-shadow:0 2px 6px rgba(15,23,42,.22); }
+  .ovback kbd { font-family:inherit; font-size:10.5px; font-weight:700; color:#C9D3E0; border:1px solid rgba(255,255,255,.32); border-radius:4px; padding:1px 5px; line-height:1.3; }
+  .hideTag { display:inline-flex; align-items:center; gap:4px; font-size:10px; color:#98A2B3; border:1px dashed #C7D1E0; border-radius:6px; padding:2px 6px; }
+  .hideTag s { text-decoration:line-through; }
+  .hintpair { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:12px; }
+  .hintbox { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px 15px; }
+  .hintbox h4 { font-size:13.5px; margin-bottom:6px; }
+  .hintbox p { font-size:12px; color:var(--muted); line-height:1.7; }
+  .hintbox b { color:var(--ink); }
+  .hintbox.p WARN { background:#FFFBF2; border-color:#F0DCB0; }
+  .kbd2 { font-family:inherit; font-size:11px; background:#F1F4F9; border:1px solid #D6DEE9; border-radius:5px; padding:1px 5px; color:var(--ink); font-weight:700; }
+  .rolebox { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; }
+  .rolecard { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:#F8FAFD; }
+  .rolecard.no { background:#FFF7F6; border-color:#F0D3CC; }
+  .rolecard .rt { font-size:12.5px; font-weight:700; margin-bottom:5px; }
+  .rolecard .rd { font-size:11.5px; color:var(--muted); line-height:1.6; }
+  .railbox { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:10px; }
+  .rz { border:1px solid; border-radius:10px; padding:9px 11px; font-size:11.5px; line-height:1.6; }
+  .rz b { display:block; font-size:12.5px; margin-bottom:2px; }
+  .rz.r1 { background:#EEF4FC; border-color:#C2D2E9; color:#143A7A; }
+  .rz.r2 { background:#FFF9EE; border-color:#F0DCB0; color:#8A5B12; }
+  .rz.r3 { background:#EEF8F1; border-color:#B7D6C4; color:#1F6B43; }
+</style>
+</head>
+
+<body>
+<div class="doc">
+  <div class="doc-head">
+    <div class="kicker">班级公布栏 · 修改 3 / v0.5 讨论稿（只出效果图与说明，未改业务代码）</div>
+    <h1>考勤 / 点评两键归底角 · 页头与顶栏右侧聚合 · 把手统一「课堂一点」</h1>
+    <div class="sub">
+      按 7 条修改重排：<b>①</b> 悬浮窗只留考勤 / 点评两键、隐藏两键上方浅色说明；<b>②</b> 控制面板考勤页的「日期节次 / 考勤历史 / 导出」上移页头最右；
+      <b>③</b> 控制面板点评页的「点评设置 / 展示模式」上移页头最右、统计后的括号说明改小问号；
+      <b>④</b> 导出座位表讲台正中 2 格 + 把手「课堂一点」四字统一并默认进点评；<b>⑤</b>「成绩」只留悬浮课表胶囊（电教管理员不可见）；
+      <b>⑥⑦</b> 悬浮窗两键移左下、记录人与返回课件移右下，统计与当前页操作依次排顶栏右侧。
+    </div>
+    <div class="tagline"><span>1366×768 基准</span><span>控制面板 2 页</span><span>悬浮窗 2 页</span><span>触摸目标 ≥ 42px</span><span class="hot">v0.5 讨论稿 · 未动代码</span></div>
+  </div>
+
+  <!-- ① 控制面板 考勤页 -->
+  <div class="frame">
+    <div class="cap"><span class="no">1</span><span class="t">控制面板 · 考勤页：日期节次 / 考勤历史 / 导出 紧跟统计，移到「座位表 | 班级」同一行最右</span><span class="d">底坞不再重复这三个控件；统计信息保持与标题同行右对齐</span></div>
+    <div class="screen">
+      <div class="mwtop">
+        <span class="brand">班级公布栏 · 座位表</span>
+        <div class="mwtr"><span>教师 <span class="who">白蝉 ▾</span></span><span>改看其他表</span><span class="winop">— □ ×</span></div>
+      </div>
+      <div class="mwbody">
+        <div class="rail"><span class="on">▦</span><span>▤</span><span>◫</span><span>✎</span><span>◷</span><span>▧</span><span>☰</span><span class="bot">⚙</span></div>
+        <div class="pagecard">
+          <div class="phead2">
+            <div class="phtitle"><b>座位表</b><span class="v">|</span><span class="cls">八年级(22)班</span><span class="qinfo">i</span></div>
+            <div class="phright">
+              <div class="stats2"><span class="d" style="background:#2E7D4F"></span>出勤 <b>52</b><span class="d" style="background:#D99A2B"></span>迟到 <b>0</b><span class="d" style="background:#1E4FA3"></span>请假 <b>0</b><span class="d" style="background:#C0392B"></span>缺勤 <b>0</b> · 已排 <b>49</b> 人 · 未排 <b>3</b> 人</div>
+              <span class="phbtn datebtn"><span class="sq"></span>12月26日 周六 · 第 6 节（数学）▾</span>
+              <span class="phbtn">考勤历史</span>
+              <span class="phbtn">导出 ▾</span>
+            </div>
+          </div>
+          <div class="mwstage">
+            <div class="seatzone">
+              <div class="frontrow" style="height:40px;margin-bottom:6px"><span class="facehint l">↑ 学生面向讲台</span><div class="podium" style="width:210px;height:32px;font-size:14px">讲　台</div></div>
+              <div class="mgrid" id="mwAtt"></div>
+            </div>
+          </div>
+          <div class="dock2">
+            <div class="dstat2"><span>网格 8 列 × 7 排 · 位置小组 2 列 × 3 行 · 组内编号 1号~6号</span><span>记录只存本机，不随数据包下发</span></div>
+            <div class="dacts2">
+              <span class="segmini"><span>座位</span><span class="on">考勤</span><span>点评</span></span>
+              <span class="mini soft">⛶ 专注</span>
+              <span class="mini soft">全部到齐</span>
+              <span class="penmini"><span class="cap2">标记笔</span><span class="pen on"><i style="background:#2E9B5B"></i>出勤</span><span class="pen"><i style="background:#E9A23B"></i>迟到</span><span class="pen"><i style="background:#1E4FA3"></i>请假</span><span class="pen"><i style="background:#C0392B"></i>缺勤</span><span class="pen">循环</span></span>
+              <span class="mini">复制上一节</span>
+              <span style="flex:1"></span>
+              <span class="chiprec"><em>记录人</em>电教管理员 ▾</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><div class="nt"><span class="bd">② 上移 3 个控件</span>与统计同一行</div><p>考勤日期与节次（月日周几 · 第 N 节学科）、考勤历史、导出 ▾ 依次排在页头最右；底坞只留 <b>全部到齐 / 标记笔 / 复制上一节 / 记录人</b>。</p></div>
+      <div class="note"><div class="nt"><span class="bd">宽度核算</span>1366 够放</div><p>标题约占 210px，统计 + 3 个控件约占 690px，中间还有约 430px 余量；窗口收窄到 <b>&lt;1200</b> 时把日期 / 历史 / 导出收进「更多 ▾」，不挤班级名。</p></div>
+      <div class="note warn"><div class="nt"><span class="bd">建议</span>状态文案别丢</div><p>「记录只存本机，不随数据包下发」仍在底坞状态行；如后续要更干净，可把它并入日期按钮的 ToolTip（见文末建议）。</p></div>
+    </div>
+  </div>
+
+  <!-- ② 控制面板 点评页 -->
+  <div class="frame">
+    <div class="cap"><span class="no">2</span><span class="t">控制面板 · 点评页：点评设置 / 展示模式上移页头最右，统计后括号说明改小问号 ?</span><span class="d">小问号悬停显示完整说明；右栏「点评卡片 / 小组得分 / 个人榜」与底坞抽人操作不变</span></div>
+    <div class="screen">
+      <div class="mwtop">
+        <span class="brand">班级公布栏 · 座位表</span>
+        <div class="mwtr"><span>教师 <span class="who">白蝉 ▾</span></span><span>改看其他表</span><span class="winop">— □ ×</span></div>
+      </div>
+      <div class="mwbody">
+        <div class="rail"><span class="on">▦</span><span>▤</span><span>◫</span><span>✎</span><span>◷</span><span>▧</span><span>☰</span><span class="bot">⚙</span></div>
+        <div class="pagecard">
+          <div class="phead2">
+            <div class="phtitle"><b>座位表</b><span class="v">|</span><span class="cls">八年级(22)班</span><span class="qinfo">i</span></div>
+            <div class="phright">
+              <div class="stats2"><span class="d" style="background:#2E7D4F"></span>表扬 <b>0</b><span class="d" style="background:#D99A2B"></span>提醒 <b>0</b> · 本批 <b>3</b> 人<span class="qm" title="顶部居中序号 1/2/3 为点评顺序 · 灰底「已抽」为本轮此前抽过">?</span></div>
+              <span class="phbtn">点评设置</span>
+              <span class="phbtn soft">展示模式</span>
+            </div>
+          </div>
+          <div class="mwstage">
+            <div class="seatzone">
+              <div class="frontrow" style="height:40px;margin-bottom:6px"><span class="facehint l">↑ 学生面向讲台</span><div class="podium" style="width:210px;height:32px;font-size:14px">讲　台</div></div>
+              <div class="mgrid" id="mwRev"></div>
+            </div>
+            <div class="mwrp">
+              <div class="rpcard">
+                <div class="rptabs"><span class="rptab on">点评卡片</span><span class="rptab">小组得分</span><span class="rptab">个人榜</span></div>
+                <div class="rpline"><span class="bt">本批 <b>3</b> 人 <span class="sd">点其他座位可继续加入</span></span></div>
+                <div class="eval">
+                  <div class="eh"><span class="t">统一评价（勾选的人一起记）</span><span class="c">已选 3 / 3 人</span></div>
+                  <div class="chips"><span class="chip on">主动发言</span><span class="chip">思路清晰</span><span class="chip">专注认真</span><span class="chip">进步明显</span><span class="chip">作业优秀</span></div>
+                </div>
+                <div class="kindrow"><div class="kind p">表扬</div><div class="kind r">提醒</div></div>
+                <div class="ptsrow"><span class="pbtn">−</span><span class="pnum">每人 +1 分</span><span class="pbtn">＋</span></div>
+                <div class="savebtn" style="height:42px;font-size:13.5px">记表扬 +1 分（已选 3 人）</div>
+                <div class="picklist">
+                  <div class="pickrow"><span class="chk">✓</span><b>1　农家锐</b>· 2组·2号</div>
+                  <div class="pickrow"><span class="chk">✓</span><b>2　侯景腾</b>· 2组·1号</div>
+                  <div class="pickrow"><span class="chk">✓</span><b>3　陈楚靖</b>· 未分组</div>
+                </div>
+                <div class="rptip">随机抽人按「本轮不重复」；手选不计入本轮。</div>
+              </div>
+            </div>
+          </div>
+          <div class="dock2">
+            <div class="dstat2"><span>网格 8 列 × 7 排 · 位置小组 2 列 × 3 行 · 组内编号 1号~6号</span><span>左上表扬 + / 右上提醒 - / 左下小组 / 右下编号</span></div>
+            <div class="dacts2">
+              <span class="segmini"><span>座位</span><span>考勤</span><span class="on">点评</span></span>
+              <span class="mini soft">⛶ 专注</span>
+              <span class="mini primary">随机抽人 · 3 人</span>
+              <span class="mini">范围：全班（排除请假 / 缺勤）▾</span>
+              <span class="mini">本轮进度 3 / 45</span>
+              <span class="mini">重置本轮</span>
+              <span style="flex:1"></span>
+              <span class="chiprec"><em>记录人</em>电教管理员 ▾</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><div class="nt"><span class="bd">③ 上移 2 个按钮</span>紧跟统计</div><p>「点评设置」「展示模式」从底坞移到页头最右；底坞只留 <b>随机抽人 / 范围 / 本轮进度 / 重置本轮 / 记录人</b>。</p></div>
+      <div class="note warn"><div class="nt"><span class="bd">小问号 ?</span>说明收进悬停</div><p>原「（顶部居中序号 1/2/3 为点评顺序 · 灰底『已抽』为本轮此前抽过）」改为 16px 圆形 <b>?</b>，悬停 ToolTip 看全文；座位态那句「（虚线 = 空位，空白格 = 无座位）」建议同款处理。</p></div>
+      <div class="note"><div class="nt"><span class="bd">展示模式 ≠ 专注</span>保持独立</div><p>「展示模式」开的是今日表扬轮播窗；「⛶ 专注」是座位卡放大只读态，两者不合并。</p></div>
+    </div>
+  </div>
+
+  <!-- ③ 悬浮窗 考勤页 -->
+  <div class="frame">
+    <div class="cap"><span class="no">3</span><span class="t">悬浮窗 · 考勤页：统计 / 日期节次 / 导出排顶栏右侧；两键左下、记录人与返回课件右下</span><span class="d">两键上方原来的浅色说明行（「记录只存本机…」「已自动保存…」）已隐藏，底坞缩成一行</span></div>
+    <div class="screen">
+      <div class="slide">
+        <div class="b1"></div><div class="b2"></div>
+        <div class="bar"></div><div class="tag">数学 · 三年级</div>
+        <h1>分数的初步认识</h1>
+        <div class="sub2">第 3 课时 · 认识几分之一</div>
+        <div class="figs"><div class="pie"></div><div class="frac"><div class="n">1</div><div class="l"></div><div class="d">4</div></div></div>
+        <div class="note2">把一个圆平均分成 4 份，其中的 1 份就是它的<b>四分之一</b>。</div>
+        <div class="mini2">三年级上册 · 第八单元</div><div class="foot2">12 / 24</div>
+      </div>
+      <div class="dim"></div>
+      <div class="ovpanel">
+        <div class="pheadov">
+          <div class="hl"><span class="cls">八年级(2)班</span><span class="vsep"></span><span class="period">第 6 节 · 数学</span><span class="date">12月26日 周六</span></div>
+          <div class="ovright">
+            <span class="ovstat"><span class="d" style="background:#2E7D4F"></span>出勤 <b>52</b><span class="d" style="background:#D99A2B"></span>迟到 <b>0</b><span class="d" style="background:#1E4FA3"></span>请假 <b>0</b><span class="d" style="background:#C0392B"></span>缺勤 <b>0</b> · 已排 <b>49</b> 人 · 未排 <b>3</b> 人</span>
+            <span class="ovbtn datebtn"><span class="sq"></span>12月26日 周六 · 第 6 节（数学）▾</span>
+            <span class="ovbtn">导出 ▾</span>
+          </div>
+        </div>
+        <div class="pbody">
+          <div class="main" style="padding-bottom:0">
+            <div class="frontrow"><span class="facehint l">↑ 学生面向讲台</span><div class="podium">讲　台</div></div>
+            <div class="grid" id="ovAtt" style="padding-bottom:4px"></div>
+          </div>
+        </div>
+        <div class="ovdock">
+          <div class="sw2"><span class="on">考勤</span><span>点评</span></div>
+          <div class="ovmid">
+            <span class="dbtn soft" style="height:42px">全部到齐</span>
+            <span class="pens">
+              <span class="cap2">标记笔</span>
+              <span class="pen on"><i style="background:#2E9B5B"></i>出勤</span>
+              <span class="pen"><i style="background:#E9A23B"></i>迟到</span>
+              <span class="pen"><i style="background:#1E4FA3"></i>请假</span>
+              <span class="pen"><i style="background:#C0392B"></i>缺勤</span>
+              <span class="pen">循环</span>
+            </span>
+            <span class="dbtn ghost" style="height:42px">复制上一节</span>
+          </div>
+          <div class="ovright2">
+            <span class="ovrec"><em>记录人</em>电教管理员 ▾</span>
+            <span class="ovback">← 返回课件<kbd>Esc</kbd></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><div class="nt"><span class="bd">⑥ 顶栏右侧顺序</span>统计 → 日期节次 → 导出</div><p>班级与节次留左；记录人 / 返回课件不再占顶栏，右侧全给考勤当前页需要的信息与操作。</p></div>
+      <div class="note warn"><div class="nt"><span class="bd">① 浅色说明行隐藏</span>底坞一行化</div><p>原两键上方的浅灰说明（「记录只存本机，不随数据包下发」「已自动保存 16:42」）不再显示，两键 44px 高直接落在左下角；建议把这句移到日期按钮 ToolTip。</p></div>
+      <div class="note"><div class="nt"><span class="bd">返回课件在最右</span>深色高对比</div><p>两键在左下、记录人与返回课件在右下，都落在大屏下部 <b>0.9–1.3m</b> 触达区；深色「← 返回课件」最醒目，Esc 与热键不变。</p></div>
+    </div>
+  </div>
+
+  <!-- ④ 悬浮窗 点评页 -->
+  <div class="frame">
+    <div class="cap"><span class="no">4</span><span class="t">悬浮窗 · 点评页：统计 / 点评设置 / 展示模式排顶栏右侧；两键左下、记录人与返回课件右下</span><span class="d">统计后的括号说明同样用小问号 ? 代替；右栏点评面板保留，底坞一行化</span></div>
+    <div class="screen">
+      <div class="slide">
+        <div class="b1"></div><div class="b2"></div>
+        <div class="bar"></div><div class="tag">数学 · 三年级</div>
+        <h1>分数的初步认识</h1>
+        <div class="sub2">第 3 课时 · 认识几分之一</div>
+        <div class="figs"><div class="pie"></div><div class="frac"><div class="n">1</div><div class="l"></div><div class="d">4</div></div></div>
+        <div class="note2">把一个圆平均分成 4 份，其中的 1 份就是它的<b>四分之一</b>。</div>
+        <div class="mini2">三年级上册 · 第八单元</div><div class="foot2">12 / 24</div>
+      </div>
+      <div class="dim"></div>
+      <div class="ovpanel">
+        <div class="pheadov">
+          <div class="hl"><span class="cls">八年级(2)班</span><span class="vsep"></span><span class="period">第 6 节 · 数学</span><span class="date">12月26日 周六</span></div>
+          <div class="ovright">
+            <span class="ovstat"><span class="d" style="background:#2E7D4F"></span>表扬 <b>0</b><span class="d" style="background:#D99A2B"></span>提醒 <b>0</b> · 本批 <b>3</b> 人<span class="qm" title="顶部居中序号 1/2/3 为点评顺序 · 灰底「已抽」为本轮此前抽过">?</span></span>
+            <span class="ovbtn">点评设置</span>
+            <span class="ovbtn soft">展示模式</span>
+          </div>
+        </div>
+        <div class="pbody">
+          <div class="main" style="padding-bottom:0">
+            <div class="frontrow"><span class="facehint l">↑ 学生面向讲台</span><div class="podium">讲　台</div></div>
+            <div class="grid" id="ovRev" style="padding-bottom:4px"></div>
+          </div>
+          <div class="rp">
+            <div class="rpcard">
+              <div class="rptabs"><span class="rptab on">点评卡片</span><span class="rptab">小组得分</span><span class="rptab">个人榜</span></div>
+              <div class="rpline"><span class="bt">本批 <b>3</b> 人 <span class="sd">点其他座位可继续加入</span></span></div>
+              <div class="eval">
+                <div class="eh"><span class="t">统一评价（勾选的人一起记）</span><span class="c">已选 3 / 3 人</span></div>
+                <div class="chips"><span class="chip on">主动发言</span><span class="chip">思路清晰</span><span class="chip">专注认真</span><span class="chip">进步明显</span><span class="chip">作业优秀</span></div>
+              </div>
+              <div class="kindrow"><div class="kind p">表扬</div><div class="kind r">提醒</div></div>
+              <div class="ptsrow"><span class="pbtn">−</span><span class="pnum">每人 +1 分</span><span class="pbtn">＋</span></div>
+              <div class="savebtn">记表扬 +1 分（已选 3 人）</div>
+              <div class="picklist">
+                <div class="pickrow"><span class="chk">✓</span><b>1　农家锐</b>· 座号 1 · 2组·2号<span class="no2">展开</span></div>
+                <div class="pickrow"><span class="chk">✓</span><b>2　侯景腾</b>· 座号 2 · 2组·1号<span class="no2">展开</span></div>
+                <div class="pickrow"><span class="chk">✓</span><b>3　陈楚靖</b>· 座号 3 · 未分组<span class="no2">展开</span></div>
+              </div>
+              <div class="rptip">随机抽人按「本轮不重复」；手选学生不计入本轮已抽。</div>
+            </div>
+          </div>
+        </div>
+        <div class="ovdock">
+          <div class="sw2"><span>考勤</span><span class="on">点评</span></div>
+          <div class="ovmid">
+            <span class="dbtn primary" style="height:42px">随机抽人 · 3 人</span>
+            <span class="dbtn ghost" style="height:42px">范围：全班（排除请假 / 缺勤）▾</span>
+            <span class="dbtn ghost" style="height:42px">本轮进度 3 / 45</span>
+            <span class="dbtn ghost" style="height:42px">重置本轮</span>
+          </div>
+          <div class="ovright2">
+            <span class="ovrec"><em>记录人</em>电教管理员 ▾</span>
+            <span class="ovback">← 返回课件<kbd>Esc</kbd></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><div class="nt"><span class="bd">⑦ 顶栏右侧顺序</span>统计 → 点评设置 → 展示模式</div><p>左仍是班级 + 节次；「记录人 / 返回课件」移到底坞右下，与考勤页保持同一位置，切页时手不用换地方。</p></div>
+      <div class="note warn"><div class="nt"><span class="bd">① 浅色说明行隐藏</span>说明收进 ?</div><p>原「表扬 0 · 提醒 0 · 本批 3 人（顶部居中序号…）」这行浅色文字不再单独占底坞，保留统计数字并把括号说明收进顶栏小问号。</p></div>
+      <div class="note"><div class="nt"><span class="bd">无「座位表」分段</span>编辑回控制面板</div><p>浮层不再有座位表 / 成绩分段，也不放专注按钮；改座位、加座、编组都在控制面板「座位表」页完成。</p></div>
+    </div>
+  </div>
+
+  <!-- ⑤ 把手 + 成绩入口权限 -->
+  <div class="frame">
+    <div class="cap"><span class="no">5</span><span class="t">把手「课堂一点」四字统一 + 默认进点评；「成绩」入口只留悬浮课表胶囊</span><span class="d">沿用现有角色权限口径：电教管理员属于学生角色，成绩入口不可见</span></div>
+    <div class="board">
+      <div style="display:grid;grid-template-columns:1fr 1.15fr;gap:26px">
+        <div>
+          <h3>把手对照（放大 1.5× 示意，实际 44×156）</h3>
+          <div style="display:flex;gap:34px;align-items:flex-end;margin:12px 0 4px">
+            <div style="text-align:center"><div style="height:246px;display:flex;align-items:flex-end">
+              <div style="background:#F5FFFFFF;border:1px solid #C5D0DE;border-radius:12px 0 0 12px;width:48px;height:186px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;opacity:.72">
+                <span style="font-size:17px;font-weight:700;color:#1B2836">课</span><span style="font-size:17px;font-weight:700;color:#1B2836">堂</span>
+                <span style="width:12px;height:2px;background:#9FD5CB"></span>
+                <span style="font-size:11.5px;color:#667085">点</span>
+              </div>
+            </div><div class="cap2" style="font-size:11px;color:var(--hint);margin-top:6px">旧版 32×124 · 大小不一</div></div>
+            <div style="text-align:center"><div style="height:246px;display:flex;align-items:flex-end">
+              <div style="background:#F5FFFFFF;border:1px solid #C5D0DE;border-radius:12px 0 0 12px;width:66px;height:234px;display:flex;align-items:center;justify-content:flex-end;padding-right:8px;opacity:.72;box-shadow:0 6px 16px rgba(15,23,42,.08)">
+                <div style="display:flex;flex-direction:column;gap:4px;padding:4px 2px 4px 0;color:#A8B4C4;font-size:11px;line-height:.9">•••</div>
+                <div style="display:flex;flex-direction:column;gap:4px;color:#1B2836;font-size:21px;font-weight:600;line-height:1.18;text-align:center">
+                  <span>课</span><span>堂</span><span>一</span><span>点</span>
+                </div>
+              </div>
+            </div><div class="cap2" style="font-size:11px;color:var(--hint);margin-top:6px">新版 44×156 · 四字同字形 21px</div></div>
+          </div>
+          <div class="hintbox" style="margin-top:6px"><h4>点击行为</h4><p>点「课堂一点」→ 直接进浮层 <b>点评</b> 页（底坞左下「点评」高亮）；再点收起。「座位」入口与 <span class="kbd2">Ctrl+Alt+S</span> 建议首次默认点评、之后记住上次停留的考勤 / 点评。</p></div>
+        </div>
+        <div>
+          <h3>「成绩」入口权限（按推荐：只留悬浮课表胶囊）</h3>
+          <div class="rolebox">
+            <div class="rolecard"><div class="rt">教师 / 管理员 → 可见</div><div class="rd">悬浮课表「📊 成绩」胶囊显示；点一下呼出同一个课堂浮层，直接停在<b>成绩中心</b>（成绩态顶栏无考勤/点评两键与底坞，只有「返回课件」）。</div></div>
+            <div class="rolecard no"><div class="rt">电教管理员（学生）/ 游客 → 隐藏</div><div class="rd">「📊 成绩」胶囊<b>不显示</b>，热键 / 把手也不给成绩入口；沿用现有 <span class="kbd2">IsAllowed(GradesPage)</span> 判定，切账号即时生效。</div></div>
+          </div>
+          <div class="hintbox WARN" style="margin-top:10px"><h4>为什么不放进浮层两键条</h4><p>两键只做课堂高频的「考勤 / 点评」切换；成绩查询是低频且受角色限制的操作，放在悬浮课表胶囊即可，既不会让学生误点，也不挤占大屏顶栏与底坞。</p></div>
+          <div class="railbox">
+            <div class="rz r1"><b>顶栏观看区 1.9–2.3m</b>班级 / 节次 + 统计 + 当前页操作，老师站讲台可见</div>
+            <div class="rz r2"><b>座位卡区 1.3–1.9m</b>姓名 17px、角标清晰，后排看得清</div>
+            <div class="rz r3"><b>操作热区 0.9–1.3m</b>两键 / 记录人 / 返回课件 / 高频按钮全在底坞 ≥42px</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ⑥ 导出座位表讲台新板（复用 v0.4 确认方案） -->
+  <div class="frame">
+    <div class="cap"><span class="no">6</span><span class="t">④ 导出座位表讲台新板：只占正中 2 格，左右格放讲台侧加座（按推荐方案）</span><span class="d">总列数不变、不再往两侧补扩展列；讲台合并正中两格，两侧剩余格浅灰留白</span></div>
+    <div class="board export-board">
+      <div>
+        <div class="xltitle">八年级(2)班 · 座位表</div>
+        <div class="xlsub">导出时间 2026-12-26 16:42　·　总网格 8 列 × 7 排（主阵列 8 × 6）　·　讲台在上方，学生面向讲台（↑）</div>
+        <table class="xltable">
+          <tr>
+            <td class="blank"></td>
+            <td class="side empty">空位</td>
+            <td class="side"><b>周九</b>未分组</td>
+            <td class="pod" colspan="2">讲　台</td>
+            <td class="side"><b>吴十</b>未分组</td>
+            <td class="blank"></td>
+            <td class="blank"></td>
+          </tr>
+          <tr>
+            <td><b>农家锐</b>2组 · 2号</td><td><b>侯景腾</b>2组 · 1号</td><td><b>陈楚靖</b>未分组</td><td><b>罗海林</b>8组 · 2号</td>
+            <td><b>刘蕊汐</b>3组 · 4号</td><td><b>冯壕恩</b>3组 · 1号</td><td><b>吴杰轩</b>4组 · 1号</td><td><b>吴筱琳</b>4组 · 2号</td>
+          </tr>
+          <tr>
+            <td><b>孟灵</b>2组 · 4号</td><td><b>周义涵</b>2组 · 3号</td><td><b>谢浩荣</b>8组 · 3号</td><td><b>谷梓豪</b>8组 · 4号</td>
+            <td><b>崔淑珺</b>3组 · 3号</td><td><b>张书宁</b>3组 · 2号</td><td><b>张琼燕</b>4组 · 3号</td><td><b>张骏航</b>4组 · 4号</td>
+          </tr>
+          <tr>
+            <td class="blank2"></td><td class="blank2"></td><td class="blank2"></td><td class="blank2"></td>
+            <td class="blank2"></td><td class="blank2"></td><td class="blank2"></td><td class="blank2"></td>
+          </tr>
+          <tr>
+            <td class="band"><b>黄煜</b>未分组</td>
+            <td class="band empty">空位</td><td class="band empty">空位</td><td class="band empty">空位</td>
+            <td class="band empty">空位</td><td class="band empty">空位</td><td class="blank2"></td><td class="blank2"></td>
+          </tr>
+        </table>
+        <div class="xruler"><span>第1列</span><span>第2列</span><span>第3列</span><span class="w2">第4·5列（正中两格）</span><span>第6列</span><span>第7列</span><span>第8列</span></div>
+        <div class="xllegend">
+          <span><i class="p"></i>浅蓝 = 讲台侧加座（有学生 / 空位）</span>
+          <span><i class="g"></i>浅灰空白 = 该格不作座位，仅保持列位对齐</span>
+          <span><i class="y"></i>浅黄 = 后排加座带（原位，不变）</span>
+        </div>
+      </div>
+      <div>
+        <h3>规则</h3>
+        <ul class="bullets">
+          <li><b>讲台固定占正中两格</b>：合并 2 列显示「讲　台」。偶数总列 = 正中两格；奇数总列取正中偏左两格（总列数 8 → 第 4、5 列；7 → 第 3、4 列）。</li>
+          <li><b>总列数 = 总网格 Cols，不再新增扩展列</b>：讲台侧加座每侧最多 2 个，总网格最小 6 列，正中两格后左右各至少剩 2 格，永远放得下。</li>
+          <li><b>讲台左 / 右侧加座紧贴讲台排</b>：从讲台往左 / 右排，第 1 位最靠讲台；有学生写「姓名 + 组 · N号」，空位写「空位」。</li>
+          <li><b>没被占用的两边格子留浅灰空白</b>（与未标注加座带同款，不填字、不占座）。</li>
+          <li><b>其它照旧</b>：主阵列姓名 + 组名·编号、后排 / 外侧加座带原位浅黄、未排座学生与图例仍在表尾附注。</li>
+        </ul>
+        <div class="xlbeforeafter">
+          <div class="xba bad"><b>改之前（r339）：</b>讲台横跨整排主阵列；讲台侧加座不够放时左右补列，网格被推宽、讲台不居中。</div>
+          <div class="xba good"><b>改之后（v0.5）：</b>讲台永远正中 2 格，左右是讲台侧加座；网格列就是总列数，打印 / 编辑都更直观。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="doc-foot">
+    <b>说明：</b>本页为 v0.5 方案讨论稿，<b>未改业务代码</b>（工作区仍停在 r339）。待你确认后按以上 7 条实施。<br>
+    <b>我的 4 点补充建议（可讨论）：</b>
+    1) 小问号 <b>?</b> 统一做成 16px 圆形描边按钮，Tooltip 显示完整说明，避免丢信息；控制面板座位态与悬浮窗点评态都用同款。
+    2) 悬浮窗隐藏浅色说明行后，把「记录只存本机，不随数据包下发」「已自动保存 HH:mm」移到考勤日期按钮 ToolTip，把抽人本轮说明移到「?」，不在界面上堆字。
+    3) 顶栏 / 页头右侧三控件在 1366 宽下都排得下；当宽度 &lt;1200 时收进「更多 ▾」，优先保证班级名与统计完整。
+    4) 右下「记录人」在左、「← 返回课件」在最右并保留深色高对比；成绩权限已由 <span class="kbd2">IsAllowed(GradesPage)</span> 覆盖电教管理员（学生）与游客，本次只需删除浮层顶栏成绩分段，不用另改权限代码。
+  </div>
+</div>
+
+<script>
+  const names = [
+    "农家锐","侯景腾","陈楚靖","罗海林","刘蕊汐","冯壕恩","吴杰轩","吴筱琳",
+    "孟灵","周义涵","谢浩荣","谷梓豪","崔淑珺","张书宁","张琼燕","张骏航",
+    "李欢琪","李晓烔","黄乐怡","黄梓乐","李福梽","许紫莹","黄欣妍","江宇茜",
+    "潘彤彤","温梓郡","潘陆萱","熊毅","王溢","杨淳熙","区锦怡","吴圣烯",
+    "苏俊轩","胡诗琪","莫宏斌","董彦进","覃福祥","田雅涵","张华坚","张晋涛",
+    "钟铭轩","梁芷晴","陈梓杰","罗梓涛","陈锦龙","邓幸瑜","林可嘉","林昊"
+  ];
+  const groups = ["火箭组","2组","3组","8组","4组","5组","6组","7组"];
+  const attMap = { 11:"late", 22:"leave", 35:"absent" };
+  const attText = { late:"迟到", leave:"请假", absent:"缺勤" };
+
+  function gtag(i, small) { return '<span class="gtag g' + (Math.floor(i / 6) % 8) + '">' + groups[Math.floor(i / 6) % 8] + '</span>'; }
+  function tier(i) { return '<span class="tier">' + ((i % 6) + 1) + '号</span>'; }
+  function emptyTail(n, cls) {
+    let s = "";
+    for (let k = 0; k < n; k++) s += '<div class="' + cls + ' empty"><span class="plus">＋</span><span class="et">空位</span></div>';
+    return s;
+  }
+
+  function buildAtt(id, cardCls) {
+    const el = document.getElementById(id); if (!el) return;
+    let h = "";
+    names.forEach((nm, i) => {
+      const st = attMap[i] || "present";
+      const cls = cardCls + (st === "present" ? "" : " " + st);
+      h += '<div class="' + cls + '"><div class="top">' + gtag(i) + tier(i) + '</div>' +
+           '<div class="nm">' + nm + '</div>' +
+           '<div class="stt ' + (st === "present" ? "ok" : st) + '">' + (st === "present" ? "✓ 出勤" : attText[st]) + '</div></div>';
+    });
+    h += '<div class="' + cardCls + '"><div class="top"><span class="gtag g5">未分组</span></div><div class="nm">黄煜</div><div class="stt ok">✓ 出勤</div></div>';
+    h += emptyTail(5, cardCls);
+    h += '<div class="' + cardCls + ' ghost"></div><div class="' + cardCls + ' ghost"></div>';
+    el.innerHTML = h;
+  }
+
+  function buildRev(id, cardCls) {
+    const el = document.getElementById(id); if (!el) return;
+    let h = "";
+    names.forEach((nm, i) => {
+      let cls = cardCls, extra = "";
+      if (i < 3) { cls += " sel"; extra = '<span class="num">' + (i + 1) + '</span>'; }
+      else if (i === 23 || i === 24) { cls += " dimc"; extra = '<span class="drawn">已抽</span>'; }
+      h += '<div class="' + cls + '">' + extra + '<div class="top">' + gtag(i) + tier(i) + '</div><div class="nm">' + nm + '</div></div>';
+    });
+    h += '<div class="' + cardCls + '"><div class="top"><span class="gtag g5">未分组</span></div><div class="nm">黄煜</div></div>';
+    h += emptyTail(5, cardCls);
+    h += '<div class="' + cardCls + ' ghost"></div><div class="' + cardCls + ' ghost"></div>';
+    el.innerHTML = h;
+  }
+
+  buildAtt("mwAtt", "mcard");
+  buildRev("mwRev", "mcard");
+  buildAtt("ovAtt", "card");
+  buildRev("ovRev", "card");
+</script>
+</body>
+</html>

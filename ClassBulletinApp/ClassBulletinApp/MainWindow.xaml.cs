@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
@@ -51,14 +51,23 @@ public partial class MainWindow : Window
     // ★ 必须逐条记住被藏控件的原始可见性再还原：有的控件本来就是 Collapsed
     //   （如「我的课表」只在教师模式出现），一律写回 Visible 会把它们弄出来。
     private bool _chromeCollapsed;
-    private double _chromePreTitleMinH = 52;
-    private double _chromePreNavMinW = 104;
+    private double _chromePreTitleMinH = 42;
+    private double _chromePreNavMinW = 56;
     private Thickness _chromePreStatusPad = new Thickness(16, 8, 16, 8);
     private double _chromePreStatusFont = 14;
     private TextWrapping _chromePreStatusWrap = TextWrapping.Wrap;
     private readonly Dictionary<FrameworkElement, Visibility> _chromeHides = new();
+
+    // r331：侧栏改回常驻不悬浮 —— 默认 56px 图标窄栏（文字隐藏），由顶栏 BtnNavToggle 切换展开（152px 图标 + 文字）/ 收起。
+    private bool _navExpanded;
+    private const double NavRailCollapsedWidth = 56;
+    private const double NavRailExpandedWidth = 152;
+    // r3xx（D）：座位页专注 / 展示模式（收起顶栏、侧栏、底栏，只留页面自己的 36px 浮条）。
+    private bool _focusMode;
+    private Thickness _focusPrePaperMargin;
+    private Brush? _focusPrePaperBg;
     private static readonly string[] NavButtonNames =
-        { "NavBtnToday", "NavBtnWeek", "NavBtnContent", "NavBtnMessage", "NavBtnAppearance", "NavBtnSetting" };
+        { "NavBtnToday", "NavBtnWeek", "NavBtnSeat", "NavBtnGrades", "NavBtnContent", "NavBtnMessage", "NavBtnAppearance", "NavBtnSetting" };
     private bool _exiting;
 
     /// <summary>P1 新导航：诊断 / 托盘是否显式指定过起始页。没指定才默认落到「今日」。</summary>
@@ -130,6 +139,24 @@ public partial class MainWindow : Window
         InitializeComponent();
         ApplyShellChromeMode();
         FitToWorkArea();
+
+        // r331：侧栏默认 56px 图标窄栏（只剩图标、收起文字），只由顶栏图标展开 / 收起；不悬浮、不悬停弹出。
+        try
+        {
+            SetNavLabels(false);
+            PreviewMouseDown += (_, e) =>
+            {
+                if (MoreMenuPopup?.IsOpen == true && !MoreMenuPopup.IsMouseOver && !BtnMore.IsMouseOver)
+                    MoreMenuPopup.IsOpen = false;
+            };
+            Deactivated += (_, _) =>
+            {
+                if (MoreMenuPopup?.IsOpen == true) MoreMenuPopup.IsOpen = false;
+            };
+            UpdateNavToggleUi();
+            PreviewKeyDown += Window_FocusPreviewKeyDown;
+        }
+        catch { }
 
         // r264：状态栏右端那颗「停止播报」小胶囊（没有播报时自己收起，不占位）。
         // ★ 它是「贴桌面沉底 + 通知条已关」那种形态下的最后一处入口：顶部播报条刻意不悬浮，
@@ -308,7 +335,14 @@ public partial class MainWindow : Window
         AppEvents.QuickOpenInfoLedger += OnQuickOpenInfoLedger;
         AppEvents.QuickOpenNotice += OnQuickOpenNotice;
         AppEvents.QuickOpenBoard += OnQuickOpenBoard;
+        // r335 课堂浮层：悬浮课表两个胶囊 → 主窗复核权限 / 模块 → 交 ClassroomOverlayService
+        AppEvents.QuickOpenSeatPage += OnQuickOpenSeatPage;
+        AppEvents.QuickOpenGradesPage += OnQuickOpenGradesPage;
         AppEvents.QuickActionsChanged += OnQuickActionsChanged;
+        // r335 课堂浮层：收起后让主窗的座位 / 成绩页面重载（浮层里可能改过考勤 / 点评 / 分数）；
+        // 设置变化（把手右键隐藏、改键）时同步设置页控件。
+        ClassroomOverlayService.Hidden += OnClassroomOverlayHidden;
+        ClassroomOverlayService.SettingsChanged += OnClassroomOverlaySettingsChanged;
         AppEvents.QuickToolsStateQuery += OnQuickToolsStateQuery;
         AppEvents.QuickCheckUpdate += OnQuickCheckUpdate;
         // r270：通知一改（发布 / 同步 / 删除），贴桌面顶栏那条公告要立刻跟着变
@@ -401,8 +435,8 @@ public partial class MainWindow : Window
             if (!double.IsFinite(wa.Width) || wa.Width < 100) return;
 
             // 下限先自适应：1080p@150% → 1280×672 的工作区，1180×700 根本装不下
-            MinWidth = Math.Min(1180, Math.Max(880, wa.Width - 24));
-            MinHeight = Math.Min(700, Math.Max(520, wa.Height - 24));
+            MinWidth = Math.Min(1024, Math.Max(880, wa.Width - 24));
+            MinHeight = Math.Min(640, Math.Max(520, wa.Height - 24));
 
             if (Width > wa.Width - 24) Width = Math.Max(MinWidth, wa.Width - 24);
             if (Height > wa.Height - 24) Height = Math.Max(MinHeight, wa.Height - 24);
@@ -628,12 +662,32 @@ public partial class MainWindow : Window
     /// <summary>
     /// v1.7：按内置可选模块开关显隐本窗口里的入口。
     /// <para>★ 只改 Visibility，不删任何数据；「设置 → 模块管理」保存后经 <see cref="OnQuickActionsChanged"/> 立即生效。</para>
+    /// <para>★ r336：成绩中心不只是模块开关，还按身份收紧 —— 学生账号（含电教管理员）与游客一律不给入口，
+    /// 与课堂浮层 / 悬浮课表胶囊共用 <see cref="QuickActionCatalog.IsAllowed"/> 这一处判定。</para>
     /// </summary>
-    private void ApplyModuleVisibility()
+    internal void ApplyModuleVisibility()
     {
         bool boardOn = BoardModuleOn();
         if (BoardCard != null) BoardCard.Visibility = boardOn ? Visibility.Visible : Visibility.Collapsed;
+        var st = Store.LoadSettings();
+        bool seatOn = BuiltInModules.IsEnabled(st, BuiltInModules.Seat);
+        bool gradesOn = GradesAccessOn();
+        if (NavBtnSeat != null) NavBtnSeat.Visibility = seatOn ? Visibility.Visible : Visibility.Collapsed;
+        if (NavBtnGrades != null) NavBtnGrades.Visibility = gradesOn ? Visibility.Visible : Visibility.Collapsed;
+        // 关闭模块 / 换到学生或游客账号后若正停在该页面，回工作台（只隐藏入口，绝不删数据）
+        if (!seatOn && MainTabs != null && MainTabs.SelectedIndex == 15) ApplyNavGroup(0, true);
+        if (!gradesOn && MainTabs != null && MainTabs.SelectedIndex == 16) ApplyNavGroup(0, true);
     }
+
+    /// <summary>r336：本机当前身份能不能进成绩中心 = 非学生、非游客、且成绩模块启用（与胶囊 / 浮层同一口径）。</summary>
+    private static bool GradesAccessOn()
+        => QuickActionCatalog.IsAllowed(QuickActionCatalog.GradesPage);
+
+    private static bool SeatModuleOn()
+        => BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Seat);
+
+    private static bool GradesModuleOn()
+        => BuiltInModules.IsEnabled(Store.LoadSettings(), BuiltInModules.Grades);
 
     /// <summary>
     /// 模块开关 / 快捷入口显隐变更（模块管理保存、应用快捷方式保存）后同步主窗口：
@@ -680,6 +734,39 @@ public partial class MainWindow : Window
             RefreshDoodleTrayMenu();
         }
         catch (Exception ex) { TxtStatus.Text = "切换黑板失败：" + ex.Message; }
+    }
+
+    // ---------- r335 课堂浮层：悬浮课表「座位 / 成绩」胶囊路由 ----------
+    // 悬浮课表里的两个胶囊只发事件，存不存在、能不能开由这里兜底：
+    // 权限 / 模块开关走 ClassroomOverlayService 的统一入口（与热键、右下把手同一套判断），
+    // 失败只写状态栏，不抛、不弹窗。
+
+    /// <summary>悬浮课表「座位」胶囊：呼出课堂浮层并停在座位表（上次的子模式优先，默认考勤）。</summary>
+    private void OnQuickOpenSeatPage()
+    {
+        string why = ClassroomOverlayService.Show("seat");
+        if (why.Length == 0) return;
+        TxtStatus.Text = why;
+    }
+
+    /// <summary>悬浮课表「成绩」胶囊：呼出同一个课堂浮层并切到成绩中心。</summary>
+    private void OnQuickOpenGradesPage()
+    {
+        string why = ClassroomOverlayService.Show("grades");
+        if (why.Length == 0) return;
+        TxtStatus.Text = why;
+    }
+
+    /// <summary>课堂浮层收起后：主窗里若已建好的座位 / 成绩页面重载一次，免得显示浮层改动前的旧数据。</summary>
+    private void OnClassroomOverlayHidden()
+    {
+        try { if (SeatPageHost?.Content is SeatPage sp) sp.ReloadFromDisk(); } catch { }
+        try { if (GradesPageHost?.Content is GradesPage gp) gp.OnEntered(); } catch { }
+    }
+
+    private void OnClassroomOverlaySettingsChanged()
+    {
+        try { SyncOverlaySettingsUi(); } catch { }
     }
 
     /// <summary>悬浮课表请求「通知 / 黑板」当前状态：回执一次，让底部胶囊点亮正确的高亮。</summary>
@@ -1784,6 +1871,22 @@ public partial class MainWindow : Window
             // ★ 不挂 DeskPinService 那套：它跟随贴桌面态反复注册 / 注销，会与这里互相覆盖。
             src?.AddHook(VoiceHotkeyMessageHook);
             if (src != null) VoiceHotkey.Attach(src.Handle);
+            // r335 课堂浮层：Ctrl+Alt+S 挂在主窗句柄上（常驻注册；与 VoiceHotkey 的 id 分开）
+            src?.AddHook(ClassroomOverlayHotkeyHook);
+            if (src != null)
+            {
+                ClassroomOverlayHotkey.Attach(src.Handle);
+                // 热键被别的软件占用时明确说一声（状态栏 + 设置页状态文字），不能悄悄失灵
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (ClassroomOverlayHotkey.DiagError.Length > 0)
+                            TxtStatus.Text = "课堂浮层热键暂不可用：" + ClassroomOverlayHotkey.DiagError;
+                    }
+                    catch { }
+                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
         }
         catch { /* 拿不到句柄就退回系统默认边界，最坏是最大化时差几个像素 */ }
 
@@ -2531,6 +2634,7 @@ public partial class MainWindow : Window
                         && (ShouldCollapseOnDeskPin(BoardSyncService.IsClassroomMachine, Store.LoadSettings())
                             || DeskPinShellIsTight());   // r268（B）：空间不够时也自动收窄
 
+            if (want && _focusMode) SetFocusMode(false);
             if (want != _chromeCollapsed)
             {
                 ApplyCompactChrome(want);
@@ -2570,6 +2674,7 @@ public partial class MainWindow : Window
             TitleBar.MinHeight = 40;
             HideForCompact(TitleBarCaptionButtons);
             HideForCompact(TitleBarContextPanel);
+            if (MoreMenuPopup != null) MoreMenuPopup.IsOpen = false;
             BtnMinimize.Height = 40;
             BtnMaximize.Height = 40;
             BtnClose.Height = 40;
@@ -2584,8 +2689,9 @@ public partial class MainWindow : Window
             HideForCompact(DpSemester);
             HideForCompact(ChkAutoStartTitle);
 
-            // 侧栏：图标化
-            NavRail.MinWidth = 56;
+            // 侧栏：r331 默认 56px 图标窄栏；收窄态强制收起（只剩图标）、隐藏底部提示
+            NavRail.MinWidth = NavRailCollapsedWidth;
+            _navExpanded = false;
             if (NavItemsHost != null) NavItemsHost.Margin = new Thickness(8, 10, 8, 8);
             if (NavFooterHost != null) NavFooterHost.Visibility = Visibility.Collapsed;
             SetNavLabels(false);
@@ -2610,9 +2716,10 @@ public partial class MainWindow : Window
             _chromeHides.Clear();
 
             NavRail.MinWidth = _chromePreNavMinW;
-            if (NavItemsHost != null) NavItemsHost.Margin = new Thickness(12, 14, 12, 8);
+            _navExpanded = false;
+            if (NavItemsHost != null) NavItemsHost.Margin = new Thickness(8, 10, 8, 8);
             if (NavFooterHost != null) NavFooterHost.Visibility = Visibility.Visible;
-            SetNavLabels(true);
+            SetNavLabels(false);
 
             SubNavStrip.Visibility = Visibility.Visible;
 
@@ -2630,27 +2737,236 @@ public partial class MainWindow : Window
         el.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>r250：一级导航的文字标签。只剩图标时把按钮内边距收掉并居中，否则图标会被文字宽度带偏。</summary>
+    /// <summary>
+    /// r331：侧栏展开 / 收起（常驻布局栏，不悬浮）。
+    /// 收起 = 56px 图标窄栏（只剩图标、文字隐藏）；展开 = 152px 完整导航（图标 + 文字，纸页向右推挤）。
+    /// 收窄外壳 / 专注模式下恒为收起态。
+    /// </summary>
     private void SetNavLabels(bool visible)
     {
+        bool show = visible && !_chromeCollapsed && !_focusMode;
+        _navExpanded = show;
+        if (NavRail != null)
+        {
+            NavRail.MinWidth = NavRailCollapsedWidth;
+            NavRail.Width = show ? NavRailExpandedWidth : NavRailCollapsedWidth;
+        }
+        if (NavItemsHost != null) NavItemsHost.Margin = new Thickness(8, 10, 8, 8);
         foreach (var name in NavButtonNames)
         {
             if (FindName(name) is not System.Windows.Controls.Button b) continue;
             if (b.Content is System.Windows.Controls.Panel panel)
                 foreach (var child in panel.Children)
                     if (child is System.Windows.Controls.TextBlock tb)
-                        tb.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (visible)
+                    {
+                        tb.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                        tb.Margin = new Thickness(8, 0, 0, 0);
+                    }
+            b.Width = show ? NavRailExpandedWidth - 16 : 40;
+            b.Padding = show ? new Thickness(12, 0, 0, 0) : new Thickness(0);
+            b.HorizontalContentAlignment = show
+                ? System.Windows.HorizontalAlignment.Left
+                : System.Windows.HorizontalAlignment.Center;
+        }
+        UpdateNavToggleUi();
+    }
+
+    // =====================================================================
+    // r331：侧栏展开 / 收起（只由顶栏图标 BtnNavToggle 控制）
+    // =====================================================================
+    private void UpdateNavToggleUi()
+    {
+        if (BtnNavToggle == null) return;
+        bool open = _navExpanded;
+        BtnNavToggle.ToolTip = open ? "收起侧栏" : "展开侧栏";
+        BtnNavToggle.Background = open
+            ? (TryFindResource("PrimarySoftBrush") as Brush ?? System.Windows.Media.Brushes.Transparent)
+            : System.Windows.Media.Brushes.Transparent;
+    }
+
+    private void BtnNavToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_chromeCollapsed || _focusMode) return;
+        SetNavExpanded(!_navExpanded);
+    }
+
+    private void SetNavExpanded(bool on)
+    {
+        if (on && (_chromeCollapsed || _focusMode)) return;
+        SetNavLabels(on);
+    }
+
+    // =====================================================================
+    // r3xx（B）：「⋯」更多菜单
+    // =====================================================================
+    private void BtnMore_Click(object sender, RoutedEventArgs e)
+    {
+        if (MoreMenuPopup == null) return;
+        if (MoreMenuPopup.IsOpen)
+        {
+            MoreMenuPopup.IsOpen = false;
+            return;
+        }
+        LoadTitleBarSettings();
+        MoreMenuPopup.IsOpen = true;
+    }
+
+    // =====================================================================
+    // r3xx（D）：座位页专注 / 展示模式（收起顶栏、侧栏、底栏；纸页铺满窗口）
+    // =====================================================================
+    internal bool DiagFocusMode => _focusMode;
+    internal bool DiagFocusChromeHidden
+        => _focusMode
+           && TitleBarHost?.Visibility == Visibility.Collapsed
+           && NavRail?.Visibility == Visibility.Collapsed
+           && StatusBarHost?.Visibility == Visibility.Collapsed;
+    internal bool DiagFocusChromeRestored
+        => !_focusMode
+           && TitleBarHost?.Visibility == Visibility.Visible
+           && NavRail?.Visibility == Visibility.Visible
+           && StatusBarHost?.Visibility == Visibility.Visible;
+
+    internal void ToggleFocusMode() => SetFocusMode(!_focusMode);
+
+    internal void SetFocusMode(bool on)
+    {
+        if (on && (MainTabs?.SelectedIndex != 15 || _chromeCollapsed))
+        {
+            on = false;
+            if (!_focusMode) return;
+        }
+        if (_focusMode == on)
+        {
+            (SeatPageHost?.Content as SeatPage)?.SetFocusChrome(on);
+            return;
+        }
+        _focusMode = on;
+        if (on)
+        {
+            if (MoreMenuPopup != null) MoreMenuPopup.IsOpen = false;
+            SetNavLabels(false);
+            _focusPrePaperMargin = PaperHostGrid.Margin;
+            _focusPrePaperBg = PaperSurface.Background;
+            TitleBarHost.Visibility = Visibility.Collapsed;
+            NavRail.Visibility = Visibility.Collapsed;
+            StatusBarHost.Visibility = Visibility.Collapsed;
+            SubNavStrip.Visibility = Visibility.Collapsed;
+            PaperHostGrid.Margin = new Thickness(0, 8, 12, 10);
+            PaperSurface.Background = System.Windows.Media.Brushes.Transparent;
+            if (MainTabs != null) MainTabs.Margin = new Thickness(0);
+        }
+        else
+        {
+            TitleBarHost.Visibility = Visibility.Visible;
+            NavRail.Visibility = Visibility.Visible;
+            StatusBarHost.Visibility = Visibility.Visible;
+            PaperHostGrid.Margin = _focusPrePaperMargin;
+            if (_focusPrePaperBg != null) PaperSurface.Background = _focusPrePaperBg;
+            if (MainTabs != null) MainTabs.Margin = new Thickness(10);
+            ApplySubNavHighlight(GroupOfTab(MainTabs?.SelectedIndex ?? 15));
+        }
+        (SeatPageHost?.Content as SeatPage)?.SetFocusChrome(on);
+        TxtStatus.Text = on ? "专注 / 展示模式：按 Esc 或 F11 退出" : "已退出专注模式";
+    }
+
+    private void Window_FocusPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        try
+        {
+            if (e.Key == System.Windows.Input.Key.F11 && MainTabs?.SelectedIndex == 15 && !_chromeCollapsed)
             {
-                b.ClearValue(System.Windows.Controls.Control.PaddingProperty);
-                b.ClearValue(System.Windows.Controls.Control.HorizontalContentAlignmentProperty);
+                ToggleFocusMode();
+                e.Handled = true;
+                return;
             }
-            else
+            if (e.Key == System.Windows.Input.Key.Escape && _focusMode)
             {
-                b.Padding = new Thickness(0);
-                b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Center;
+                SetFocusMode(false);
+                e.Handled = true;
             }
         }
+        catch { }
+    }
+
+    internal void DiagSetFocusMode(bool on) => SetFocusMode(on);
+
+    /// <summary>r331：侧栏是否展开（兼容旧诊断名 DiagNavOverlayOpen）。</summary>
+    internal bool DiagNavOverlayOpen => _navExpanded;
+    internal bool DiagNavToggleOpen => _navExpanded;
+    internal bool DiagNavExpanded => _navExpanded;
+    internal double DiagNavRailWidth => NavRail?.Width ?? 0;
+    internal int DiagSelectedTab => MainTabs?.SelectedIndex ?? -1;
+    internal void DiagShowNavOverlay() => SetNavExpanded(true);
+    internal void DiagNavToggleClick() => BtnNavToggle_Click(BtnNavToggle, new RoutedEventArgs());
+    internal void DiagClickRailNav(string tag)
+    {
+        foreach (var name in NavButtonNames)
+            if (FindName(name) is Button b && (b.Tag as string) == tag)
+            {
+                NavGroup_Click(b, new RoutedEventArgs());
+                return;
+            }
+    }
+    internal void DiagClickOverlayNav(int group)
+    {
+        ApplyNavGroup(group, true);
+        if (group == 0) RefreshTodayPage();
+    }
+    internal int DiagNavOverlayItemCount => NavButtonNames.Length;
+    internal bool DiagNavOverlayLabelsAllVisible
+    {
+        get
+        {
+            if (!_navExpanded) return false;
+            foreach (var name in NavButtonNames)
+            {
+                if (FindName(name) is not Button b || b.Visibility != Visibility.Visible) continue;
+                if (b.Content is not System.Windows.Controls.Panel p) return false;
+                bool hasText = false;
+                foreach (var ch in p.Children)
+                    if (ch is System.Windows.Controls.TextBlock tb)
+                    {
+                        if (tb.Visibility != Visibility.Visible || string.IsNullOrWhiteSpace(tb.Text)) return false;
+                        hasText = true;
+                    }
+                if (!hasText) return false;
+            }
+            return true;
+        }
+    }
+    internal bool DiagNavOverlayActiveGroupOk
+    {
+        get
+        {
+            int g = GroupOfTab(MainTabs?.SelectedIndex ?? 0);
+            var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnSeat, NavBtnGrades, NavBtnContent, NavBtnMessage, NavBtnAppearance, NavBtnSetting };
+            if (g < 0 || g >= buttons.Length) return false;
+            var b = buttons[g];
+            return b != null && !ReferenceEquals(b.Background, Brushes.Transparent)
+                   && (b.FontWeight == FontWeights.Medium || b.FontWeight == FontWeights.SemiBold);
+        }
+    }
+    internal bool DiagMoreMenuContains(string name)
+    {
+        if (MoreMenuPopup?.Child is not DependencyObject root) return false;
+        if (FindName(name) is not DependencyObject target) return false;
+        for (DependencyObject? cur = target; cur != null; cur = LogicalTreeHelper.GetParent(cur))
+            if (ReferenceEquals(cur, root)) return true;
+        return false;
+    }
+    internal bool DiagMoreMenuOpen => MoreMenuPopup?.IsOpen == true;
+    internal double DiagPaperOpacityState => PaperSurface?.Background == null ? 0 : 1;
+    internal void DiagEnterSeat() { if (MainTabs != null) MainTabs.SelectedIndex = 15; EnsureSeatPage(); }
+    /// <summary>r337：诊断 / 截图 —— 进入座位页并切点评模式的指定页签（cards / scores / students）。</summary>
+    internal void DiagOpenSeatReviewTab(string tab)
+    {
+        DiagEnterSeat();
+        if (SeatPageHost?.Content is SeatPage sp) sp.DiagEnterReview(tab);
+    }
+    /// <summary>r337：截图「显示设置 · 课堂浮层」时滚到该段。</summary>
+    internal void DiagScrollToOverlaySettings()
+    {
+        try { ChkOverlayHotkey?.BringIntoView(); } catch { }
     }
 
     // ---------- r258：贴桌面「操作坞」——右下角那一整套东西整体可拖动 ----------
@@ -3184,6 +3500,28 @@ public partial class MainWindow : Window
         return IntPtr.Zero;
     }
 
+    /// <summary>
+    /// r335 课堂浮层热键 <c>Ctrl+Alt+S</c> 的消息入口（<c>WM_HOTKEY</c>）。
+    /// <para>开着 → 收起（还焦点回课件）；关着 → 打开上次停留的段（首次默认考勤）。
+    /// 与播报热键共用主窗钩子但 id 独立，互不干扰。</para>
+    /// </summary>
+    private IntPtr ClassroomOverlayHotkeyHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != ClassroomOverlayHotkey.WM_HOTKEY) return IntPtr.Zero;
+        if (!ClassroomOverlayHotkey.Handle(wParam)) return IntPtr.Zero;
+
+        handled = true;
+        try
+        {
+            ClassroomOverlayService.OnHotkey();
+        }
+        catch (Exception ex)
+        {
+            try { TxtStatus.Text = "课堂浮层热键处理失败：" + ex.Message; } catch { }
+        }
+        return IntPtr.Zero;
+    }
+
     /// <summary>已经提示过「热键被占用」（只在第一次提示，别每句播报都刷一遍状态栏）。</summary>
     private bool _voiceHotkeyWarned;
 
@@ -3331,11 +3669,16 @@ public partial class MainWindow : Window
             UpdateModeIndicator();
             ReloadReminderUi();
             LoadTitleBarSettings();
+            // r335 课堂浮层：设置页里的热键 / 把手勾选与状态回显
+            SyncOverlaySettingsUi();
         }
         catch (Exception ex)
         {
             TxtStatus.Text = "加载数据出错：" + ex.Message;
         }
+
+        // r335 课堂浮层右下「考勤点评」把手：进入事件循环后开始 400ms 轮询前台窗口（诊断模式内部自动不启动）
+        try { ClassroomOverlayHandle.Sync(); } catch { }
 
         // 课表数据 / 显示对象变化时（含悬浮窗与周视图的双击切换），同步顶栏下拉与模式提示
         AppEvents.ScheduleChanged += SyncTargetUi;
@@ -4565,6 +4908,9 @@ public partial class MainWindow : Window
                 string? me = ResolveOwnTeacherName(UserSession.Current, Store.LoadTeacherSchedule(), classroom);
                 BtnMySchedule.Visibility = string.IsNullOrWhiteSpace(me) ? Visibility.Collapsed : Visibility.Visible;
             }
+            // r3xx（B）：「⋯」更多菜单在教室机上同样收起 —— 顶栏保持干净（透明通知条背景）。
+            if (BtnMore != null) BtnMore.Visibility = classroom ? Visibility.Collapsed : Visibility.Visible;
+            if (classroom && MoreMenuPopup?.IsOpen == true) MoreMenuPopup.IsOpen = false;
         }
         catch (Exception ex) { DiagModeIndicatorError = ex.GetType().Name + ": " + ex.Message; }
     }
@@ -5515,10 +5861,10 @@ public partial class MainWindow : Window
     /// <summary>跳到外观组某一页：10 课表悬浮窗 / 11 通知悬浮窗 / 12 桌面背景 / 13 贴桌面。</summary>
     private void OpenAppearancePage(int index)
     {
-        ApplyNavGroup(4, false);
+        ApplyNavGroup(6, false);
         if (MainTabs != null)
             MainTabs.SelectedIndex = Math.Clamp(index, 0, MainTabs.Items.Count - 1);
-        ApplySubNavHighlight(4);
+        ApplySubNavHighlight(6);
     }
 
     /// <summary>按当前设置把四页的控件填一遍（进入外观组时调）。</summary>
@@ -7119,6 +7465,8 @@ public partial class MainWindow : Window
         }
 
         ApplyPermissions();
+        // r336：换了账号后成绩中心入口要立刻按新身份重算（学生 / 游客隐入口，正在成绩页则退回工作台）
+        ApplyModuleVisibility();
         // 换了账号就按新账号的所属班级切一次（教室机上换人值班的常见场景）
         ApplyOwnClassDefault();
         // r157：老师换账号后默认看自己的课表（人主动登录，教室机上也允许切；管理员会自己跳过）
@@ -7171,11 +7519,43 @@ public partial class MainWindow : Window
     private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.OriginalSource, MainTabs)) return;
+        int idx = MainTabs.SelectedIndex;
+        if (_focusMode && idx != 15) SetFocusMode(false);
+        if (MoreMenuPopup?.IsOpen == true) MoreMenuPopup.IsOpen = false;
+        // 模块已关闭 / 学生或游客账号时拒绝进入座位表 / 成绩中心页（只隐入口不删数据），异步退回工作台
+        if ((idx == 15 && !SeatModuleOn()) || (idx == 16 && !GradesAccessOn()))
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (MainTabs != null && ((MainTabs.SelectedIndex == 15 && !SeatModuleOn()) || (MainTabs.SelectedIndex == 16 && !GradesAccessOn())))
+                    ApplyNavGroup(0, true);
+            }), System.Windows.Threading.DispatcherPriority.Background);
+            return;
+        }
+        // 方案 A：座位表 / 成绩中心页面生命周期（离开保存、进入刷新；首次选中才创建页面）
+        if (_navTabIndex == 15 && idx != 15) (SeatPageHost?.Content as SeatPage)?.OnLeaving();
+        if (idx == 15) { EnsureSeatPage(); (SeatPageHost?.Content as SeatPage)?.OnEntered(); }
+        if (idx == 16) { EnsureGradesPage(); (GradesPageHost?.Content as GradesPage)?.OnEntered(); }
+        _navTabIndex = idx;
         if (TabAbout != null && ReferenceEquals(MainTabs.SelectedItem, TabAbout)) RefreshAboutTab();
         RefreshStaleSettingsPages();
         // r254：外观四页进入时按当前设置重灌一遍 —— 这些值可能被托盘菜单、便签编辑窗或别的机器改过
-        if (MainTabs.SelectedIndex >= 10) LpLoadAll();
-        SyncNavFromTab(MainTabs.SelectedIndex);
+        if (idx >= 10 && idx <= 14) LpLoadAll();
+        SyncNavFromTab(idx);
+    }
+
+    int _navTabIndex = -1;
+    SeatPage? SeatPageInstance => SeatPageHost?.Content as SeatPage;
+    GradesPage? GradesPageInstance => GradesPageHost?.Content as GradesPage;
+
+    void EnsureSeatPage()
+    {
+        if (SeatPageHost != null && SeatPageHost.Content == null) SeatPageHost.Content = new SeatPage();
+    }
+
+    void EnsureGradesPage()
+    {
+        if (GradesPageHost != null && GradesPageHost.Content == null) GradesPageHost.Content = new GradesPage();
     }
 
     /// <summary>
@@ -7205,12 +7585,14 @@ public partial class MainWindow : Window
 
     private static int GroupOfTab(int index) => index switch
     {
-        9 => 0,        // 今日
+        9 => 0,        // 工作台（今日）
         0 => 1,        // 课程表
-        4 or 5 => 2,   // 内容：通知公告 / 便签管理
-        6 => 3,        // 消息：信息管理（同步设置 + 发布入口）
-        >= 10 => 4,    // 外观（r254，r255 提到第 5 组）：界面主题 / 课表悬浮窗 / 通知悬浮窗 / 桌面背景 / 贴桌面（10~14）
-        _ => 5,        // 设置（r255 挪到最后）：1 数据 / 2 显示 / 3 提醒 / 7 用户 / 8 关于
+        15 => 2,       // 座位表（方案 A 一级页面）
+        16 => 3,       // 成绩中心（方案 A 一级页面）
+        4 or 5 => 4,   // 内容：通知公告 / 便签管理
+        6 => 5,        // 消息：信息管理（同步设置 + 发布入口）
+        >= 10 and <= 14 => 6, // 外观：界面主题 / 课表悬浮窗 / 通知悬浮窗 / 桌面背景 / 贴桌面（10~14）
+        _ => 7,        // 设置：1 数据 / 2 显示 / 3 提醒 / 7 用户 / 8 关于
     };
 
     private void SyncNavFromTab(int index)
@@ -7743,10 +8125,16 @@ public partial class MainWindow : Window
     /// <para>★ v1.2 多班：班级<b>只在任教班里挑</b>，默认「最近有考试的任教班」；老师点过卡上 chips
     /// 就记在 <c>WorkbenchGradeCardClass</c>，下次打开优先它。</para>
     /// </summary>
+    /// <summary>r336：诊断直接调同一取数入口，验学生 / 游客拿不到成绩卡（老师能拿到）。</summary>
+    internal static WorkspaceCards.GradeCardInfo? DiagLoadGradeCardForWorkbench(IReadOnlyDictionary<string, bool> modules)
+        => LoadGradeCardForWorkbench(modules);
+
     private static WorkspaceCards.GradeCardInfo? LoadGradeCardForWorkbench(IReadOnlyDictionary<string, bool> modules)
     {
         try
         {
+            // r336：学生（含电教管理员）/ 游客不读成绩册，工作台也不出「成绩速览」卡
+            if (!GradesAccessOn()) return null;
             if (modules == null || !modules.TryGetValue(WorkspaceModuleKeys.Grades, out bool on) || !on) return null;
             if (!ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades)) return null;
             string subj = UserSession.Subject;
@@ -7979,21 +8367,26 @@ public partial class MainWindow : Window
                 OpenMyTodos();
                 return;
             }
-            // v0.7 成绩中心：只在本机读写 grades.json（教师机），学生账号不开放
+            // v0.7 成绩中心：只在本机读写 grades.json（教师机）；r336 起学生 / 游客统一拒绝（与胶囊、浮层同一口径）
             if (action == "grades")
             {
-                if (string.Equals(UserSession.Role, UserRole.Student, StringComparison.OrdinalIgnoreCase))
+                if (!GradesAccessOn())
                 {
-                    TxtStatus.Text = "学生账号不开放成绩中心。";
+                    TxtStatus.Text = QuickActionCatalog.DenyReason(QuickActionCatalog.GradesPage);
                     return;
                 }
-                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Grades))
+                ApplyNavGroup(3, true);
+                return;
+            }
+            // v0.6 座位表 / 考勤 / 点评：本机模块，关闭只隐藏入口不删 seat 数据
+            if (action == "seat")
+            {
+                if (!ScheduleCore.Models.BuiltInModules.IsEnabled(Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Seat))
                 {
-                    TxtStatus.Text = "成绩中心模块未启用，可在「设置模块 → 模块管理」里打开。";
+                    TxtStatus.Text = "座位表模块未启用，可在「设置模块 → 模块管理」里打开。";
                     return;
                 }
-                var gdlg = new GradesWindow { Owner = this };
-                gdlg.ShowDialog();
+                ApplyNavGroup(2, true);
                 return;
             }
             // v1.7：设置 → 模块管理（所有教师可改，学生账号不开放）
@@ -8131,7 +8524,7 @@ public partial class MainWindow : Window
             if (action == "snapshot" || action.StartsWith("snapshot|", StringComparison.Ordinal))
             {
                 // 教室机没有「看另一间教室的现场」这回事：双击本班作业行直接去内容页维护板书
-                if (WorkbenchRoot.ClassroomMode) { ApplyNavGroup(2, true); return; }
+                if (WorkbenchRoot.ClassroomMode) { ApplyNavGroup(4, true); return; }
                 ShowClassroomSnapshot(action.Length > "snapshot|".Length
                     ? action.Substring("snapshot|".Length)
                     : WorkbenchRoot.SelectedClassKey);
@@ -8201,7 +8594,7 @@ public partial class MainWindow : Window
             {
                 int idx = int.Parse(action);
                 // 一级导航分组：0 今日 / 1 周课表 / 2 内容 / 3 消息 / 4 设置
-                int group = idx switch { 4 or 5 => 2, 6 => 3, 1 or 7 => 4, _ => 3 };
+                int group = idx switch { 4 or 5 => 4, 6 => 5, 1 or 7 => 7, _ => 7 };
                 ApplyNavGroup(group, false);
                 if (MainTabs != null) MainTabs.SelectedIndex = idx;
                 ApplySubNavHighlight(group);
@@ -9118,16 +9511,18 @@ public partial class MainWindow : Window
     /// <summary>切换一级导航组：更新高亮与二级分段条，可选切到该组默认页。</summary>
     private void ApplyNavGroup(int group, bool selectDefaultTab)
     {
-        group = Math.Clamp(group, 0, 5);
+        group = Math.Clamp(group, 0, 7);
+        if (group == 2 && !SeatModuleOn()) group = 0;
+        if (group == 3 && !GradesAccessOn()) group = 0;
         // r229：顶栏大标题 = 当前一级模块名。原来这行字是侧栏里的「班级公布栏」，
         // 和顶栏重复，挪上来之后侧栏那行删掉了，标题跟着导航一起换。
         // r230：顶栏写「班级公布栏 | 当前标签」，只认一级导航名。
         // 工作台的「某某老师工作台」是页内大标题，由 RefreshTodayPage 算，两者不再互相借用。
         if (TxtPageTitle != null)
-            TxtPageTitle.Text = new[] { "工作台", "课程表", "内容", "消息", "外观", "设置" }[group];
+            TxtPageTitle.Text = new[] { "工作台", "课程表", "座位表", "成绩中心", "内容", "消息", "外观", "设置" }[group];
         // r255：外观与设置互换 —— 侧栏最后一项固定是「设置」，和菜单习惯一致。
-        var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnContent, NavBtnMessage, NavBtnAppearance, NavBtnSetting };
-        var subs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavAppearance, SubNavSetting };
+        var buttons = new[] { NavBtnToday, NavBtnWeek, NavBtnSeat, NavBtnGrades, NavBtnContent, NavBtnMessage, NavBtnAppearance, NavBtnSetting };
+        var subs = new StackPanel?[] { SubNavToday, SubNavWeek, null, null, SubNavContent, SubNavMessage, SubNavAppearance, SubNavSetting };
         // r229：侧栏底色变成「桌面」以后，选中项再用浅蓝填充会像一块贴纸；
         // 改成白块 —— 和右边的白纸是同一支笔，只是"谁能点"用白块表达。
         var activeBg = System.Windows.Media.Brushes.White;
@@ -9147,11 +9542,12 @@ public partial class MainWindow : Window
         {
             // r254：外观组默认落在「界面主题」（索引 10）—— 点开「外观」先看见配色，是要改的东西里最常见的
             // r255：外观/设置对调后顺序变成 { 工作台, 课表, 内容, 消息, 外观, 设置 }
-            int[] def = { 9, 0, 5, 6, 10, 2 };
+            int[] def = { 9, 0, 15, 16, 5, 6, 10, 2 };
             MainTabs.SelectedIndex = Math.Clamp(def[group], 0, MainTabs.Items.Count - 1);
         }
         // r167：必须在 SelectedIndex 定下来之后再算高亮，否则读到的是上一页
         ApplySubNavHighlight(group);
+        // r331：侧栏常驻展开 / 收起只由顶栏图标控制，切页不改侧栏展开状态
     }
 
     /// <summary>
@@ -9168,7 +9564,7 @@ public partial class MainWindow : Window
         {
             // 今日组没有二级页：整条收起，内容区直接顶到顶栏下面（不留下一条空槽）
             if (SubNavStrip != null)
-                SubNavStrip.Visibility = group == 0 ? Visibility.Collapsed : Visibility.Visible;
+                SubNavStrip.Visibility = group is 0 or 2 or 3 ? Visibility.Collapsed : Visibility.Visible;
 
             // 组内提示：原来只有课程表有一句，且塞在槽里会把槽撑宽，现在挪到槽外
             string hint = group switch
@@ -9183,7 +9579,7 @@ public partial class MainWindow : Window
             }
 
             // r255：外观与设置对调，这里的顺序必须跟 ApplyNavGroup 的 buttons / subs 完全一致
-            var segs = new[] { SubNavToday, SubNavWeek, SubNavContent, SubNavMessage, SubNavAppearance, SubNavSetting };
+            var segs = new StackPanel?[] { SubNavToday, SubNavWeek, null, null, SubNavContent, SubNavMessage, SubNavAppearance, SubNavSetting };
             if (group < 0 || group >= segs.Length || segs[group] == null) return;
 
             int idx = MainTabs?.SelectedIndex ?? -1;
@@ -9223,8 +9619,8 @@ public partial class MainWindow : Window
             // ★ r256：外观与设置对调后，这里也必须跟着换 —— 原来 "setting"=>4 / "appearance"=>5，
             //   对调后点「设置」打开的是外观组、点「外观」打开的是设置组，两个页标题正好反过来。
             //   诊断只按页索引验组号，漏了「真的点一下侧栏」这条路径（见 r256 侧栏点击断言）。
-            "today" => 0, "week" => 1, "content" => 2, "message" => 3,
-            "appearance" => 4, "setting" => 5, _ => 0
+            "today" => 0, "week" => 1, "seat" => 2, "grades" => 3,
+            "content" => 4, "message" => 5, "appearance" => 6, "setting" => 7, _ => 0
         };
         ApplyNavGroup(group, true);
         if (group == 0) RefreshTodayPage();
@@ -9558,6 +9954,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        try { (SeatPageHost?.Content as SeatPage)?.OnLeaving(); } catch { }
         if (!_exiting)
         {
             e.Cancel = true;
@@ -10664,8 +11061,69 @@ public partial class MainWindow : Window
                 TxtBackupDir.Text = string.IsNullOrWhiteSpace(s.BackupRootDir)
                     ? Store.DefaultBackupRoot + "（默认）"
                     : s.BackupRootDir;
+
+            if (TxtCoreKeep != null)
+            {
+                var p = s.BackupPolicy ?? (Store.LoadLightMode().Enabled
+                    ? ScheduleCore.Models.BackupPolicy.Classroom
+                    : ScheduleCore.Models.BackupPolicy.Teacher);
+                bool isLight = Store.LoadLightMode().Enabled;
+                if (TxtBackupPolicyMode != null)
+                    TxtBackupPolicyMode.Text = $"（{(isLight ? "教室机" : "教师机")}预设 · 可微调）";
+                TxtCoreKeep.Text = p.CoreKeepCount.ToString();
+                TxtCoreMaxMB.Text = (p.CoreMaxBytes / (1024 * 1024)).ToString();
+                TxtSeatKeep.Text = p.SeatKeepCount.ToString();
+                TxtSeatMaxMB.Text = (p.SeatMaxBytes / (1024 * 1024)).ToString();
+                TxtGradeKeep.Text = p.GradeKeepCount.ToString();
+                TxtGradeMaxMB.Text = (p.GradeMaxBytes / (1024 * 1024)).ToString();
+                ChkAutoPrune.IsChecked = p.AutoPrune;
+            }
         }
         catch { }
+    }
+
+    void BackupPolicyField_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (TxtCoreKeep == null) return;
+        int Get(string box, int fallback, int min, int max)
+            => int.TryParse(box.Trim(), out int v) ? Math.Clamp(v, min, max) : fallback;
+
+        var old = Store.LoadSettings().BackupPolicy ?? Store.GetBackupPolicy();
+        var p = old.Clone();
+        p.CoreKeepCount = Get(TxtCoreKeep.Text, p.CoreKeepCount, 1, 200);
+        p.CoreMaxBytes = Math.Max(1, Get(TxtCoreMaxMB.Text, (int)(p.CoreMaxBytes / (1024 * 1024)), 1, 4096)) * 1024L * 1024;
+        p.SeatKeepCount = Get(TxtSeatKeep.Text, p.SeatKeepCount, 1, 200);
+        p.SeatMaxBytes = Math.Max(1, Get(TxtSeatMaxMB.Text, (int)(p.SeatMaxBytes / (1024 * 1024)), 1, 4096)) * 1024L * 1024;
+        p.GradeKeepCount = Get(TxtGradeKeep.Text, p.GradeKeepCount, 1, 20);
+        p.GradeMaxBytes = Math.Max(1, Get(TxtGradeMaxMB.Text, (int)(p.GradeMaxBytes / (1024 * 1024)), 1, 4096)) * 1024L * 1024;
+        p.AutoPrune = ChkAutoPrune.IsChecked != false;
+
+        var s = Store.LoadSettings();
+        s.BackupPolicy = p;
+        Store.SaveSettings(s);
+        RefreshSaveDirsUi();
+        TxtStatus.Text = "备份策略已保存：超出份数 / 容量的旧自动快照将静默清理，受保护备份不删。";
+    }
+
+    void ChkAutoPrune_Click(object sender, RoutedEventArgs e)
+    {
+        var s = Store.LoadSettings();
+        var p = (s.BackupPolicy ?? Store.GetBackupPolicy()).Clone();
+        p.AutoPrune = ChkAutoPrune.IsChecked == true;
+        s.BackupPolicy = p;
+        Store.SaveSettings(s);
+        TxtStatus.Text = p.AutoPrune
+            ? "已开启自动清理旧自动备份（受保护备份不删）。"
+            : "已关闭自动清理，备份将只按手动清理执行。";
+    }
+
+    void BtnResetBackupPolicy_Click(object sender, RoutedEventArgs e)
+    {
+        var s = Store.LoadSettings();
+        s.BackupPolicy = null;
+        Store.SaveSettings(s);
+        RefreshSaveDirsUi();
+        TxtStatus.Text = "备份策略已恢复设备默认预设。";
     }
 
     /// <summary>统一的选择文件夹对话框（.NET 8 自带的 OpenFolderDialog，比 WinForms 版好看且高 DPI 友好）。</summary>
@@ -11718,6 +12176,14 @@ public partial class MainWindow : Window
                     receipt.AppliedSettingsRev = stNow.AppliedSettingsRev;
                     receipt.AppliedCalendarRev = stNow.AppliedCalendarRev;
                     receipt.LastSettingsPushId = stNow.LastSettingsPushId ?? "";
+                    // v0.6 §5.3：回执带上本机绑定班级（权威键 BoardSyncClassKey + 显示名）；只在 UI 侧读本地设置
+                    try
+                    {
+                        var bind = UpdateReceiptService.LocalBinding(stNow);
+                        receipt.ClassKey = bind.Key;
+                        receipt.ClassName = bind.Name.Length > 0 ? bind.Name : bind.Key;
+                    }
+                    catch { }
 
                     var rc = receipt;
                     bool quiet = silent;
@@ -12088,6 +12554,126 @@ public partial class MainWindow : Window
                 ? "手写悬浮球已开启，但当前是「桌面背景」模式，取消背景后才会显示在桌面上。"
                 : "已显示手写悬浮球：点一下就能手写，按住可以拖到屏幕任意位置。")
             : "已隐藏手写悬浮球（编辑窗里的「✎ 手写输入」按钮仍然可用）。";
+    }
+
+    // ---------- r335/r337 课堂浮层：设置页回显 / 热键开关与改键 / 右下把手显示方式三态 ----------
+
+    bool _syncOverlayUi;
+
+    /// <summary>
+    /// 把设置里的课堂浮层两项回显到显示设置页（打开设置页、把手右键改显示方式、改键后都调这里）。
+    /// 热键状态分三种：已生效 / 已关闭 / 注册失败（原因取 <see cref="ClassroomOverlayHotkey.DiagError"/>）。
+    /// </summary>
+    internal void SyncOverlaySettingsUi()
+    {
+        _syncOverlayUi = true;
+        try
+        {
+            var s = Store.LoadSettings();
+            string spec = ClassroomOverlayHotkey.Normalize(s.ClassroomOverlayHotkey);
+            if (spec.Length == 0) spec = ClassroomOverlayHotkey.DefaultSpec;
+
+            if (ChkOverlayHotkey != null) ChkOverlayHotkey.IsChecked = s.ClassroomOverlayHotkeyEnabled;
+            if (TxtOverlayHotkey != null) TxtOverlayHotkey.Text = spec;
+            // r337：把手三态（老配置 ShowClassroomHandle 经 EffectiveMode 迁移）
+            string hmode = ClassroomOverlayHandle.EffectiveMode(s);
+            if (RbOverlayHandleAlways != null) RbOverlayHandleAlways.IsChecked = hmode == ClassroomOverlayHandle.ModeAlways;
+            if (RbOverlayHandleExternal != null) RbOverlayHandleExternal.IsChecked = hmode == ClassroomOverlayHandle.ModeExternal;
+            if (RbOverlayHandleOff != null) RbOverlayHandleOff.IsChecked = hmode == ClassroomOverlayHandle.ModeOff;
+            if (TxtOverlayHotkeyState != null)
+            {
+                if (!s.ClassroomOverlayHotkeyEnabled)
+                    TxtOverlayHotkeyState.Text = "已关闭（右下把手与悬浮课表「座位 / 成绩」仍可用）";
+                else if (ClassroomOverlayHotkey.Registered && ClassroomOverlayHotkey.RegisteredSpec == spec)
+                    TxtOverlayHotkeyState.Text = "已生效";
+                else
+                    TxtOverlayHotkeyState.Text = ClassroomOverlayHotkey.DiagError.Length > 0
+                        ? ClassroomOverlayHotkey.DiagError : "未注册";
+            }
+            if (BtnOverlayHotkeyEdit != null) BtnOverlayHotkeyEdit.IsEnabled = s.ClassroomOverlayHotkeyEnabled;
+        }
+        catch { /* 回显失败不影响保存 */ }
+        finally { _syncOverlayUi = false; }
+    }
+
+    /// <summary>显示设置 →「课堂浮层热键」开关：保存并立即注册 / 注销。</summary>
+    private void ChkOverlayHotkey_Click(object sender, RoutedEventArgs e)
+    {
+        bool on = ChkOverlayHotkey.IsChecked == true;
+        try
+        {
+            var s = Store.LoadSettings();
+            s.ClassroomOverlayHotkeyEnabled = on;
+            Store.SaveSettings(s);
+        }
+        catch { }
+        ClassroomOverlayHotkey.Apply();
+        SyncOverlaySettingsUi();
+
+        TxtStatus.Text = !on
+            ? "已关闭课堂浮层全局热键（右下把手与悬浮课表「座位 / 成绩」胶囊仍可用）。"
+            : (ClassroomOverlayHotkey.Registered
+                ? $"课堂浮层热键已开启：{ClassroomOverlayHotkey.RegisteredSpec}（再按或 Esc 收起）。"
+                : "课堂浮层热键开启失败：" + ClassroomOverlayHotkey.DiagError);
+    }
+
+    /// <summary>显示设置 →「改键…」：弹捕获窗，校验冲突后落盘并重新注册。</summary>
+    private void BtnOverlayHotkeyEdit_Click(object sender, RoutedEventArgs e)
+    {
+        string cur = ClassroomOverlayHotkey.Normalize(Store.LoadSettings().ClassroomOverlayHotkey);
+        if (cur.Length == 0) cur = ClassroomOverlayHotkey.DefaultSpec;
+
+        var dlg = new ClassroomOverlayHotkeyDialog(cur) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        string norm = ClassroomOverlayHotkey.Normalize(dlg.ResultSpec);
+        string err = ClassroomOverlayHotkey.ValidateSpec(dlg.ResultSpec);
+        if (err.Length > 0)
+        {
+            TxtStatus.Text = "改键失败：" + err;
+            return;
+        }
+
+        try
+        {
+            var s = Store.LoadSettings();
+            s.ClassroomOverlayHotkey = norm;
+            s.ClassroomOverlayHotkeyEnabled = true;
+            Store.SaveSettings(s);
+        }
+        catch { }
+
+        ClassroomOverlayHotkey.Apply();
+        SyncOverlaySettingsUi();
+        TxtStatus.Text = ClassroomOverlayHotkey.Registered
+            ? $"课堂浮层热键已改为：{ClassroomOverlayHotkey.RegisteredSpec}。"
+            : "已保存新热键，但注册失败：" + ClassroomOverlayHotkey.DiagError;
+    }
+
+    /// <summary>显示设置 →「右下『课堂』把手」三态单选：保存并立即按新模式显隐（与把手右键菜单同一个设置项）。</summary>
+    private void OverlayHandleMode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_syncOverlayUi) return;
+        string mode = RbOverlayHandleAlways?.IsChecked == true ? ClassroomOverlayHandle.ModeAlways
+            : RbOverlayHandleExternal?.IsChecked == true ? ClassroomOverlayHandle.ModeExternal
+            : ClassroomOverlayHandle.ModeOff;
+        try
+        {
+            var s = Store.LoadSettings();
+            s.ClassroomHandleMode = mode;
+            s.ShowClassroomHandle = mode != ClassroomOverlayHandle.ModeOff;   // 旧字段兼容同步
+            Store.SaveSettings(s);
+        }
+        catch { }
+        ClassroomOverlayHandle.Sync();
+        SyncOverlaySettingsUi();
+
+        TxtStatus.Text = mode switch
+        {
+            ClassroomOverlayHandle.ModeAlways => "已设为常驻显示：回到桌面也一直显示「考勤点评」把手，课堂浮层打开时自动让位。",
+            ClassroomOverlayHandle.ModeExternal => "已设为仅在打开其它窗口（PPT / 课件等）时显示「考勤点评」把手。",
+            _ => "已关闭右下「考勤点评」把手（仍可用 Ctrl+Alt+S 或悬浮课表「座位 / 成绩」呼出）。"
+        };
     }
 
     private void CheckMaxWindow(bool force = false)    {

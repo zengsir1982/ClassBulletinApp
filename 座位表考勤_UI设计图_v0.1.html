@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>班级公布栏 · 座位表/考勤/随机抽取 UI 设计草案 v0.1</title>
+<style>
+:root{
+  --desk:#E4E9EE; --paper:#fff; --card:#F4F7FA; --card-edge:#DCE3ED; --line:#E1E6EE;
+  --ink:#1B2836; --body:#475467; --muted:#667085; --hint:#98A2B3;
+  --pri:#1E4FA3; --pri-dark:#143A7A; --pri-soft:#E9EFF9; --pri-border:#C2D2E9;
+  --hover:#EDF1F7; --bar:#F1F4F9; --seg:#E9EEF3;
+  --ok:#2E7D4F; --ok-soft:#E8F3EC; --ok-border:#B7D6C4;
+  --warn:#B45309; --warn-soft:#FFF6E5; --warn-border:#F0DCB0;
+  --danger:#C0392B; --danger-soft:#FDE8E8; --danger-border:#E0A0A0;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:#EDF0F4;color:var(--ink);font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;font-size:13px;-webkit-font-smoothing:antialiased}
+.page{max-width:1280px;margin:0 auto;padding:30px 26px 60px}
+.page-head{margin-bottom:26px}
+.page-title{font-size:24px;font-weight:700;letter-spacing:.2px;margin:0 0 8px}
+.page-lead{font-size:13.5px;color:var(--body);line-height:1.8;margin:0;max-width:1050px}
+.page-lead b{color:var(--ink)}
+.legend-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.legend-chip{background:#fff;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:12px;color:var(--body);display:flex;align-items:center;gap:7px}
+.legend-chip i{width:9px;height:9px;border-radius:3px;display:inline-block}
+.legend-chip .k1{background:var(--pri)} .legend-chip .k2{background:var(--ok)} .legend-chip .k3{background:var(--warn)} .legend-chip .k4{background:var(--danger)}
+
+.artboard{margin-bottom:38px}
+.ab-head{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
+.ab-num{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:24px;padding:0 8px;border-radius:7px;background:var(--pri-soft);color:var(--pri-dark);font-weight:700;font-size:12px;letter-spacing:.5px}
+.ab-head h2{font-size:17px;margin:0;font-weight:600}
+.ab-head p{font-size:12.5px;color:var(--muted);margin:0}
+
+.app{position:relative;background:var(--desk);border-radius:14px;overflow:hidden;height:820px;display:flex;flex-direction:column;box-shadow:0 14px 36px rgba(16,24,40,.14), 0 1px 0 rgba(255,255,255,.7) inset;border:1px solid rgba(20,35,60,.08)}
+.topbar{height:54px;flex-shrink:0;background:linear-gradient(180deg,#FDFEFF 0%,#F5F8FB 62%,#EEF3F8 100%);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding-left:18px}
+.tb-left{display:flex;align-items:center;gap:10px}
+.tb-mark{width:11px;height:11px;border-radius:3px;background:var(--pri)}
+.tb-app{font-size:18px;font-weight:600;color:var(--body)}
+.tb-sep{width:1px;height:13px;background:var(--hint);opacity:.55;margin:0 4px}
+.tb-page{font-size:18px;font-weight:600;color:var(--ink)}
+.tb-right{display:flex;align-items:center;gap:0;height:100%}
+.tb-chip{font-size:12.5px;color:var(--body);background:rgba(255,255,255,.72);border:1px solid var(--line);border-radius:8px;padding:5px 10px;margin-left:8px}
+.winctl{display:flex;height:100%;margin-left:14px}
+.winctl span{width:44px;display:flex;align-items:center;justify-content:center;color:#3D4A58;font-size:14px}
+.winctl .x{font-size:13px}
+.body{flex:1;min-height:0;display:flex;padding:8px 12px 12px 0}
+.rail{width:150px;flex-shrink:0;padding:8px 10px 10px 12px;display:flex;flex-direction:column;gap:4px}
+.navitem{height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;border-radius:8px;font-size:14px;color:var(--ink);white-space:nowrap}
+.navitem .ico{width:18px;height:18px;flex-shrink:0}
+.navitem.active{background:var(--pri-soft);color:var(--pri-dark);font-weight:600;box-shadow:0 0 0 1px rgba(30,79,163,.08) inset}
+.paper{flex:1;min-width:0;background:#fff;border-radius:10px;box-shadow:0 1px 3px rgba(16,24,40,.07);padding:14px 18px 14px;display:flex;flex-direction:column;overflow:hidden}
+
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
+.ph-title{font-size:20px;font-weight:600;line-height:1.25}
+.ph-sub{font-size:12.5px;color:var(--muted);margin-top:4px}
+.head-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.btn{height:34px;padding:0 14px;border-radius:8px;font-size:13px;font-family:inherit;border:1px solid transparent;background:#fff;color:var(--ink);display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:default;white-space:nowrap}
+.btn.ghost{border-color:#C7CFDA;background:#fff}
+.btn.soft{background:var(--pri-soft);border-color:var(--pri-border);color:var(--pri-dark);font-weight:500}
+.btn.primary{background:var(--pri);color:#fff;font-weight:600}
+.btn.small{height:30px;padding:0 11px;font-size:12.5px}
+.btn.link{border:none;background:transparent;color:var(--pri);padding:0 6px;font-size:12.5px}
+.mode-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.segbar{display:inline-flex;gap:2px;background:var(--seg);border-radius:9px;padding:3px}
+.seg{height:28px;padding:0 14px;border-radius:7px;display:flex;align-items:center;font-size:13px;color:var(--muted)}
+.seg.active{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.12),0 0 0 1px rgba(16,24,40,.04)}
+.mode-hint{font-size:12px;color:var(--hint)}
+.scope-wrap{display:flex;gap:8px}
+
+.seatcard{flex:1;min-height:0;background:var(--card);border:1px solid var(--card-edge);border-radius:12px;padding:12px 16px 12px;display:flex;flex-direction:column}
+.front-row{position:relative;display:flex;justify-content:center;align-items:center;margin-bottom:10px}
+.podium{width:250px;height:34px;border-radius:8px;background:#fff;border:1px solid var(--pri-border);color:var(--pri-dark);font-weight:600;font-size:13px;letter-spacing:8px;text-indent:8px;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.podium-note{position:absolute;right:2px;font-size:11.5px;color:var(--hint)}
+.seat-grid{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+.srow{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.sgroup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+
+.seat{position:relative;background:#fff;border:1px solid var(--card-edge);border-radius:10px;padding:9px 9px 7px;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0;min-width:0;box-shadow:0 1px 0 rgba(16,24,40,.02)}
+.seat-no{position:absolute;top:5px;right:8px;font-size:10px;color:#A3ADBB;letter-spacing:.2px;line-height:1}
+.seat-name{font-size:16px;font-weight:600;letter-spacing:.4px;color:var(--ink);line-height:1.15;white-space:nowrap}
+.seat.sel{border:1.5px solid var(--pri);box-shadow:0 0 0 3px rgba(30,79,163,.13)}
+.seat.sel .seat-name{color:var(--pri-dark)}
+.pin-flag{position:absolute;top:4px;left:6px;font-size:9.5px;color:var(--pri-dark);background:var(--pri-soft);border:1px solid var(--pri-border);border-radius:5px;padding:1px 4px;line-height:1.1}
+.seat.empty{background:transparent;border:1px dashed #C7CFDA;color:var(--hint);font-size:12px;gap:1px;box-shadow:none}
+.seat.empty .empty-plus{font-size:15px;line-height:1;color:#B4BECC}
+.seat.editempty{background:transparent;border:1px dashed #C7CFDA;color:var(--hint);font-size:12px;gap:1px;box-shadow:none}
+.stat{position:absolute;left:7px;bottom:5px;font-size:10.5px;line-height:1;border-radius:7px;padding:2.5px 5px;display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.stat.ok{color:var(--ok);background:transparent;padding-left:2px;font-weight:500}
+.stat.late{background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn);font-weight:600}
+.stat.leave{background:var(--pri-soft);border:1px solid var(--pri-border);color:var(--pri-dark);font-weight:600}
+.stat.absent{background:var(--danger-soft);border:1px solid var(--danger-border);color:var(--danger);font-weight:600}
+.stat.na{background:#EEF1F5;border:1px solid #D7DEE8;color:var(--muted);font-weight:500}
+.seat.present{background:#fff}
+.seat.late{background:#FFFCF5;border-color:#EAD7A8}
+.seat.leave{background:#F5F8FE;border-color:#BCCDE6}
+.seat.absent{background:#FFF6F5;border-color:#E8B4AE}
+.seat.late .seat-name,.seat.leave .seat-name,.seat.absent .seat-name{font-weight:600}
+
+.statusbar{margin-top:10px;background:#fff;border:1px solid var(--card-edge);border-radius:10px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;color:var(--body)}
+.statusbar b{color:var(--ink);font-weight:600}
+.dotsep{color:#B8C0CC;margin:0 6px}
+.sb-left{display:flex;align-items:center;flex-wrap:wrap}
+.sb-right{color:var(--hint);font-size:12px;white-space:nowrap}
+.legend-dash{color:var(--muted)}
+.muted{color:var(--muted)}
+
+.att-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:nowrap}
+.date-pick{height:32px;background:#fff;border:1px solid var(--card-edge);border-radius:8px;padding:0 11px;display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink);white-space:nowrap}
+.date-pick b{font-weight:600}
+.cal-dot{width:8px;height:8px;border-radius:2px;background:var(--pri);display:inline-block;margin-right:2px}
+.pen-group{display:flex;align-items:center;gap:4px;background:#fff;border:1px solid var(--card-edge);border-radius:9px;padding:3px 4px 3px 8px}
+.pen-label{font-size:11.5px;color:var(--hint);margin-right:2px}
+.pen{height:24px;padding:0 8px;border-radius:6px;font-size:12px;display:inline-flex;align-items:center;gap:4px;color:var(--body);border:1px solid transparent}
+.pen .pdot,.sdot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.pen.active.ok{background:var(--ok-soft);border-color:var(--ok-border);color:var(--ok);font-weight:600}
+.pen.late .pdot,.sdot.late{background:#D97706}
+.pen.leave .pdot,.sdot.leave{background:var(--pri)}
+.pen.absent .pdot,.sdot.absent{background:var(--danger)}
+.pen.ok .pdot,.sdot.ok{background:var(--ok)}
+.pen.late{color:var(--warn)} .pen.leave{color:var(--pri-dark)} .pen.absent{color:var(--danger)}
+.autosave{margin-left:auto;font-size:11.5px;color:var(--hint);white-space:nowrap}
+.summary{gap:12px}
+.sum-item{display:inline-flex;align-items:center;gap:5px;color:var(--body)}
+.sum-item b{color:var(--ink);font-weight:600}
+.sb-left .dotsep{margin:0 4px}
+
+.split{flex:1;min-height:0;display:flex;gap:14px}
+.split .seatcard{min-width:0}
+.chart-foot{margin-top:9px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px}
+.chart-foot b{color:var(--pri-dark)}
+
+.seat.used{background:#EEF1F5;border:1px dashed #C7CFDA;box-shadow:none}
+.seat.used .seat-name{color:#9AA5B4;font-weight:500}
+.seat.used .seat-no{color:#B7C0CC}
+.seat-flag{position:absolute;top:4px;left:6px;font-size:9.5px;color:var(--hint);background:#F7F8FA;border:1px solid #DCE1E8;border-radius:5px;padding:1px 4px;line-height:1.1}
+.seat.na{background:#F7F8FA;border:1px dashed #D7DEE8;box-shadow:none}
+.seat.na .seat-name{color:#A8B1BF}
+.seat.na .seat-no{color:#BCC4CF}
+.seat.drawn{background:linear-gradient(135deg,#2155AE 0%,#1E4FA3 55%,#174089 100%);border-color:#174089;box-shadow:0 10px 22px rgba(30,79,163,.35),0 0 0 4px rgba(30,79,163,.15);transform:translateY(-1px);z-index:2}
+.seat.drawn .seat-name{color:#fff;font-weight:700}
+.seat.drawn .seat-no{color:rgba(255,255,255,.72)}
+
+.drawpanel{width:288px;flex-shrink:0;background:#fff;border:1px solid var(--card-edge);border-radius:12px;padding:16px 16px 14px;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.drawpanel::before{content:"";position:absolute;left:0;right:0;top:0;height:76px;background:linear-gradient(180deg,var(--pri-soft) 0%,rgba(233,239,249,0) 100%);opacity:.85}
+.dp-label{position:relative;font-size:12px;color:var(--pri-dark);font-weight:600;letter-spacing:.3px;text-align:center}
+.dp-name{position:relative;font-size:42px;font-weight:700;color:var(--ink);letter-spacing:3px;text-align:center;line-height:1.25;margin-top:8px}
+.dp-meta{position:relative;font-size:12px;color:var(--muted);text-align:center;margin-top:2px}
+.dp-main{margin-top:16px;height:46px;font-size:16px;border-radius:10px;width:100%}
+.dp-row{display:flex;gap:8px;margin-top:8px}
+.dp-row .btn{flex:1}
+.dp-progress{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.dp-pg-head{display:flex;justify-content:space-between;font-size:12.5px;color:var(--body);margin-bottom:6px}
+.dp-pg-head b{color:var(--ink)}
+.pgbar{height:6px;border-radius:3px;background:#E9EEF3;overflow:hidden}
+.pgbar i{display:block;height:100%;background:var(--pri);border-radius:3px}
+.dp-note{font-size:11.5px;color:var(--hint);line-height:1.6;margin-top:7px}
+.dp-hist{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.dp-hist-title{font-size:12px;color:var(--muted);margin-bottom:6px}
+.hist-item{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:12.5px;color:var(--body)}
+.hist-item em{font-style:normal;font-size:11.5px;color:var(--hint)}
+
+.seat.sel2{background:var(--pri-soft);border:1.5px solid var(--pri);box-shadow:0 0 0 3px rgba(30,79,163,.12)}
+.seat.sel2 .seat-name{color:var(--pri-dark)}
+.selmark{position:absolute;top:4px;left:6px;width:15px;height:15px;border-radius:50%;background:var(--pri);color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;line-height:1}
+.batchbar{margin-top:10px;background:#fff;border:1px solid var(--pri-border);border-radius:10px;box-shadow:0 6px 16px rgba(16,24,40,.09);padding:8px 10px 8px 12px;display:flex;align-items:center;gap:6px}
+.bb-count{font-size:12.5px;font-weight:600;color:var(--pri-dark);white-space:nowrap}
+.bb-div{width:1px;height:18px;background:var(--line);margin:0 4px}
+.batchbar .btn.small{height:28px;padding:0 9px}
+.bb-more{font-size:12px;color:var(--muted);padding:0 4px}
+.batchbar .btn.link{margin-left:auto}
+
+.tray{width:214px;flex-shrink:0;background:#fff;border:1px solid var(--card-edge);border-radius:12px;padding:13px 12px 12px;display:flex;flex-direction:column}
+.tray-title{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+.tray-title .cnt{font-size:11px;font-weight:600;color:var(--pri-dark);background:var(--pri-soft);border:1px solid var(--pri-border);border-radius:9px;padding:1px 7px}
+.tray-sub{font-size:11.5px;color:var(--hint);line-height:1.6;margin-top:6px}
+.tray-list{margin-top:10px;display:flex;flex-direction:column;gap:7px}
+.stu-chip{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 9px}
+.stu-chip .grip{color:#AEB8C6;font-size:12px;letter-spacing:-2px}
+.stu-chip b{display:block;font-size:13px;font-weight:600;line-height:1.3}
+.stu-chip em{display:block;font-style:normal;font-size:11px;color:var(--hint);margin-top:1px}
+.tray-foot{margin-top:auto;padding-top:12px}
+.tray-note{font-size:11px;color:var(--hint);line-height:1.55;margin-top:8px}
+
+.veil{position:absolute;inset:0;background:rgba(15,23,42,.36);z-index:5}
+.paper .veil{inset:0}
+.dialog{position:absolute;z-index:6;left:50%;top:50%;width:1010px;height:660px;transform:translate(-50%,-50%);background:#fff;border-radius:16px;box-shadow:0 28px 70px rgba(15,23,42,.35),0 0 0 1px rgba(15,23,42,.06);display:flex;flex-direction:column;overflow:hidden}
+.dlg-head{display:flex;align-items:flex-start;justify-content:space-between;padding:18px 22px 14px;border-bottom:1px solid var(--line)}
+.dlg-title{font-size:18px;font-weight:600;color:var(--ink)}
+.dlg-sub{font-size:12px;color:var(--muted);margin-top:4px}
+.dlg-close{width:28px;height:28px;border-radius:8px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
+.dlg-body{flex:1;min-height:0;display:flex}
+.src-col{width:252px;flex-shrink:0;background:#FAFBFD;border-right:1px solid var(--line);padding:14px 12px;display:flex;flex-direction:column;gap:8px}
+.src-col-title{font-size:12px;color:var(--muted);padding:0 4px 2px}
+.src-item{border:1px solid transparent;border-radius:10px;padding:10px 11px;background:transparent}
+.src-item.active{background:#fff;border-color:var(--pri-border);box-shadow:0 1px 3px rgba(16,24,40,.08)}
+.src-title{font-size:13.5px;font-weight:600;color:var(--ink);display:flex;align-items:center;gap:6px}
+.rec-badge{font-size:10px;font-weight:600;color:var(--pri-dark);background:var(--pri-soft);border:1px solid var(--pri-border);border-radius:5px;padding:1px 5px;line-height:1.2}
+.src-desc{font-size:11.5px;color:var(--muted);line-height:1.55;margin-top:4px}
+.src-tip{margin-top:auto;font-size:11px;color:var(--hint);line-height:1.6;padding:8px 4px 2px;border-top:1px solid var(--line)}
+.dlg-main{flex:1;min-width:0;padding:14px 20px 14px;display:flex;flex-direction:column}
+.steps{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+.step{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.step i{width:20px;height:20px;border-radius:50%;background:#EEF1F5;color:var(--muted);font-style:normal;font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
+.step.done{color:var(--body)} .step.done i{background:var(--ok-soft);color:var(--ok);border:1px solid var(--ok-border)}
+.step.active{color:var(--ink);font-weight:600} .step.active i{background:var(--pri);color:#fff}
+.step-line{flex:1;height:1px;background:var(--line);min-width:16px}
+.file-chip{margin-left:8px;display:inline-flex;align-items:center;gap:8px;font-size:11.5px;color:var(--body);background:var(--card);border:1px solid var(--card-edge);border-radius:7px;padding:4px 8px;white-space:nowrap}
+.file-chip span{color:var(--pri);font-weight:600}
+.place-area{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:12px;margin-top:12px;background:var(--card);border:1px solid var(--card-edge);border-radius:12px;padding:12px}
+.photo{width:245px;height:100%;max-height:372px;background:#F6F1E5;border:1px solid #E2D8C2;border-radius:6px;padding:10px 9px 8px;position:relative;transform:rotate(-1.2deg);box-shadow:0 6px 16px rgba(94,74,40,.16)}
+.tape{position:absolute;top:-8px;left:50%;width:58px;height:16px;margin-left:-29px;background:rgba(214,203,176,.65);border-left:1px dashed rgba(255,255,255,.6);border-right:1px dashed rgba(255,255,255,.6);transform:rotate(2deg)}
+.ph-title{font-family:"KaiTi","STKaiti",serif;font-size:12px;color:#6B5B45;text-align:center;margin:2px 0 7px;letter-spacing:1px}
+.ph-grid{display:flex;flex-direction:column;gap:4px;height:calc(100% - 48px)}
+.ph-row{flex:1;display:grid;grid-template-columns:repeat(8,1fr);gap:3px}
+.ph-cell{display:flex;align-items:center;justify-content:center;border:1px solid #D9CCB4;border-radius:2px;font-family:"KaiTi","STKaiti",serif;font-size:10px;color:#5E5140;background:rgba(255,252,244,.55);overflow:hidden;white-space:nowrap}
+.ph-foot{font-family:"KaiTi","STKaiti",serif;font-size:10px;color:#8A7B62;text-align:right;margin-top:5px}
+.arrow{font-size:22px;color:var(--pri);font-weight:600;flex-shrink:0}
+.canvas{flex:1;min-width:0;height:100%;max-height:372px;background:#fff;border:1px solid var(--card-edge);border-radius:10px;padding:9px 10px 10px;display:flex;flex-direction:column}
+.cv-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--body);font-weight:600;margin-bottom:7px}
+.cv-head em{font-style:normal;font-weight:400;font-size:11.5px;color:var(--muted)}
+.cv-grid{flex:1;display:flex;flex-direction:column;gap:5px}
+.cv-row{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+.cv-grp{display:grid;grid-template-columns:repeat(2,1fr);gap:4px}
+.cv-seat{background:var(--card);border:1px solid var(--card-edge);border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:10.5px;color:var(--ink);white-space:nowrap;overflow:hidden;min-height:0}
+.cv-seat.empty{border:1px dashed #C7CFDA;background:transparent}
+.cv-seat.drop{border:1.5px dashed var(--pri);background:var(--pri-soft);color:var(--pri-dark);font-weight:600}
+.place-note{margin-top:10px;font-size:11.5px;line-height:1.65;color:var(--muted);background:#FAFBFD;border:1px solid var(--line);border-radius:9px;padding:8px 10px}
+.place-note b{color:var(--ink)}
+.dlg-foot{margin-top:12px;display:flex;align-items:center;justify-content:space-between}
+.foot-left{font-size:12px;color:var(--muted)}
+.foot-left b{color:var(--ink)}
+.foot-right{display:flex;gap:8px}
+</style>
+</head>
+<body>
+<div class="page">
+
+<div class="page-head">
+  <h1 class="page-title">班级公布栏 · 座位表 / 考勤 / 随机抽取 · UI 设计草案 v0.1</h1>
+  <p class="page-lead">纯设计样张，<b>没有改程序代码</b>。配色、字号、圆角沿用现有 <b>DesignTokens</b>（主色 #1E4FA3、卡片 #F4F7FA、描边 #DCE3ED、成功 #2E7D4F / 警告 #B45309 / 危险 #C0392B）。三件事共用一张座位图：<b>座位</b>看布局、<b>考勤</b>点异常、<b>抽人</b>看抽取面板；入口建议做成内置可选模块，放在左侧一级导航「座位表」。</p>
+  <div class="legend-row">
+    <span class="legend-chip"><i class="k1"></i>主色 = 当前选中 / 抽中 / 主操作</span>
+    <span class="legend-chip"><i class="k2"></i>出勤</span>
+    <span class="legend-chip"><i class="k3"></i>迟到</span>
+    <span class="legend-chip"><i class="k4"></i>缺勤（请假用主色淡底）</span>
+    <span class="legend-chip">字体：微软雅黑 UI · 正文 13 / 卡片姓名 16 / 页标题 20</span>
+  </div>
+</div>
+
+<section class="artboard">
+  <div class="ab-head"><span class="ab-num">01</span><h2>座位表 · 日常视图</h2><p>左侧导航新增「座位表」（可选模块）；顶部模式条在 座位 / 考勤 / 抽人 间切换，三件事共用同一张座位图。</p></div>
+  
+<div class="app">
+  <div class="topbar">
+    <div class="tb-left"><span class="tb-mark"></span><span class="tb-app">班级公布栏</span><span class="tb-sep"></span><span class="tb-page">座位表</span></div>
+    <div class="tb-right">
+      <span class="tb-chip">教师：曾老师</span>
+      <span class="tb-chip">12月23日 周三</span>
+      <div class="winctl"><span>—</span><span>□</span><span class="x">✕</span></div>
+    </div>
+  </div>
+  <div class="body">
+    <div class="rail"><div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="10.5" y="2.5" width="5" height="5" rx="1"/><rect x="2.5" y="10.5" width="5" height="5" rx="1"/><rect x="10.5" y="10.5" width="5" height="5" rx="1"/></svg><span>工作台</span></div>
+<div class="navitem active"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="2.2" y="10.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="10.4" width="5.2" height="4.6" rx="1.2"/></svg><span>座位表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13" height="11.5" rx="1.6"/><path d="M2.5 7.6 H15.5 M6.4 7.6 V15.5 M11.1 7.6 V15.5 M2.5 11.6 H15.5 M6 2.3 V4.8 M12 2.3 V4.8"/></svg><span>课程表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 H11 L14 5.5 V15.5 H4.5 Z M11 2.5 V5.5 H14 M7 9 H11.5 M7 12 H11.5"/></svg><span>内容</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.3 A1.8 1.8 0 0 1 4.3 3.5 H13.7 A1.8 1.8 0 0 1 15.5 5.3 V11 A1.8 1.8 0 0 1 13.7 12.8 H8 L4.5 15.6 V12.8 H4.3 A1.8 1.8 0 0 1 2.5 11 Z"/></svg><span>消息</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.4"/><path d="M2.5 7.5 H13.5 M7.5 4.5 V15.5"/><circle cx="12.6" cy="3.2" r="1.5"/></svg><span>外观</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6 H9.1 M12.8 6 H15.5 M2.5 12 H5.1 M8.7 12 H15.5"/><circle cx="11" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/></svg><span>设置</span></div></div>
+    <div class="paper">
+<div class="page-head">
+  <div>
+    <div class="ph-title">座位表</div>
+    <div class="ph-sub">八年级(22)班 · 48 人（已排 46）· 4 组 × 2 列 × 6 排</div>
+  </div>
+  <div class="head-actions"><button class="btn ghost">班级 ▾</button><button class="btn ghost">导入 / 排座</button><button class="btn ghost">编辑座位</button></div>
+</div>
+<div class="mode-row">
+  <div class="segbar"><div class="seg active">座位</div><div class="seg">考勤</div><div class="seg">抽人</div></div>
+  <div class="mode-hint">点座位查看学生 · 双击座位可编辑</div>
+</div>
+<div class="seatcard">
+  <div class="front-row"><div class="podium">讲 台</div><div class="podium-note">↑ 学生面向讲台</div></div>
+  <div class="seat-grid"><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">01</span><span class="seat-name">林子涵</span></div><div class="seat "><span class="seat-no">02</span><span class="seat-name">陈雨桐</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">03</span><span class="seat-name">黄思远</span></div><div class="seat "><span class="seat-no">04</span><span class="seat-name">李梓萱</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">05</span><span class="seat-name">张浩宇</span></div><div class="seat "><span class="seat-no">06</span><span class="seat-name">王欣怡</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">07</span><span class="seat-name">刘俊杰</span></div><div class="seat "><span class="seat-no">08</span><span class="seat-name">赵梦琪</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">09</span><span class="seat-name">周子轩</span></div><div class="seat "><span class="seat-no">10</span><span class="seat-name">吴佳宁</span></div></div><div class="sgroup"><div class="seat  sel"><span class="seat-no">11</span><span class="seat-name">徐嘉豪</span></div><div class="seat "><span class="seat-no">12</span><span class="seat-name">孙雅琪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">13</span><span class="seat-name">马晨曦</span></div><div class="seat "><span class="seat-no">14</span><span class="seat-name">朱一诺</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">15</span><span class="pin-flag">固定</span><span class="seat-name">胡明轩</span></div><div class="seat "><span class="seat-no">16</span><span class="seat-name">郭思彤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">17</span><span class="seat-name">何雨泽</span></div><div class="seat "><span class="seat-no">18</span><span class="seat-name">高梓涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">19</span><span class="seat-name">罗宇轩</span></div><div class="seat "><span class="seat-no">20</span><span class="seat-name">郑诗涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">21</span><span class="seat-name">梁俊熙</span></div><div class="seat "><span class="seat-no">22</span><span class="seat-name">谢可馨</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">23</span><span class="seat-name">唐博文</span></div><div class="seat "><span class="seat-no">24</span><span class="seat-name">韩雨欣</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">25</span><span class="seat-name">冯子默</span></div><div class="seat "><span class="seat-no">26</span><span class="seat-name">于欣妍</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">27</span><span class="seat-name">董浩宇</span></div><div class="seat "><span class="seat-no">28</span><span class="seat-name">萧若曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">29</span><span class="seat-name">程思源</span></div><div class="seat "><span class="seat-no">30</span><span class="seat-name">曹语嫣</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">31</span><span class="seat-name">袁铭泽</span></div><div class="seat "><span class="seat-no">32</span><span class="seat-name">邓紫涵</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">33</span><span class="seat-name">许嘉怡</span></div><div class="seat "><span class="seat-no">34</span><span class="seat-name">傅浩然</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">35</span><span class="seat-name">沈梦瑶</span></div><div class="seat "><span class="seat-no">36</span><span class="seat-name">曾梓豪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">37</span><span class="seat-name">彭诗琪</span></div><div class="seat "><span class="seat-no">38</span><span class="seat-name">吕晨曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">39</span><span class="seat-name">苏子涵</span></div><div class="seat "><span class="seat-no">40</span><span class="seat-name">卢明哲</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">41</span><span class="seat-name">蒋雨萱</span></div><div class="seat "><span class="seat-no">42</span><span class="seat-name">蔡俊宇</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">43</span><span class="seat-name">贾心怡</span></div><div class="seat "><span class="seat-no">44</span><span class="seat-name">丁子墨</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">45</span><span class="seat-name">魏诗雅</span></div><div class="seat "><span class="seat-no">46</span><span class="seat-name">薛浩然</span></div></div><div class="sgroup"><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div></div></div></div>
+  <div class="statusbar">
+    <div class="sb-left"><b>已排座 46 / 48</b><span class="dotsep">·</span><span>未排 2 人（点击查看）</span><span class="dotsep">·</span><span class="legend-dash">虚线 = 空位</span></div>
+    <div class="sb-right">座位布局 2026-09-01 保存</div>
+  </div>
+</div></div>
+  </div>
+  
+</div>
+</section>
+
+<section class="artboard">
+  <div class="ab-head"><span class="ab-num">02</span><h2>考勤模式 · 默认全到，只点异常</h2><p>一键「全部到齐」后只标缺勤 / 迟到 / 请假；异常座位整块着色并带文字标签（不靠颜色单独传达），底部实时汇总。</p></div>
+  
+<div class="app">
+  <div class="topbar">
+    <div class="tb-left"><span class="tb-mark"></span><span class="tb-app">班级公布栏</span><span class="tb-sep"></span><span class="tb-page">座位表</span></div>
+    <div class="tb-right">
+      <span class="tb-chip">教师：曾老师</span>
+      <span class="tb-chip">12月23日 周三</span>
+      <div class="winctl"><span>—</span><span>□</span><span class="x">✕</span></div>
+    </div>
+  </div>
+  <div class="body">
+    <div class="rail"><div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="10.5" y="2.5" width="5" height="5" rx="1"/><rect x="2.5" y="10.5" width="5" height="5" rx="1"/><rect x="10.5" y="10.5" width="5" height="5" rx="1"/></svg><span>工作台</span></div>
+<div class="navitem active"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="2.2" y="10.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="10.4" width="5.2" height="4.6" rx="1.2"/></svg><span>座位表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13" height="11.5" rx="1.6"/><path d="M2.5 7.6 H15.5 M6.4 7.6 V15.5 M11.1 7.6 V15.5 M2.5 11.6 H15.5 M6 2.3 V4.8 M12 2.3 V4.8"/></svg><span>课程表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 H11 L14 5.5 V15.5 H4.5 Z M11 2.5 V5.5 H14 M7 9 H11.5 M7 12 H11.5"/></svg><span>内容</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.3 A1.8 1.8 0 0 1 4.3 3.5 H13.7 A1.8 1.8 0 0 1 15.5 5.3 V11 A1.8 1.8 0 0 1 13.7 12.8 H8 L4.5 15.6 V12.8 H4.3 A1.8 1.8 0 0 1 2.5 11 Z"/></svg><span>消息</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.4"/><path d="M2.5 7.5 H13.5 M7.5 4.5 V15.5"/><circle cx="12.6" cy="3.2" r="1.5"/></svg><span>外观</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6 H9.1 M12.8 6 H15.5 M2.5 12 H5.1 M8.7 12 H15.5"/><circle cx="11" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/></svg><span>设置</span></div></div>
+    <div class="paper">
+<div class="page-head">
+  <div>
+    <div class="ph-title">座位表</div>
+    <div class="ph-sub">八年级(22)班 · 考勤按节次记录（本机保存）</div>
+  </div>
+  <div class="head-actions"><button class="btn ghost">考勤历史</button><button class="btn soft">导出本节</button><button class="btn ghost">班级 ▾</button></div>
+</div>
+<div class="mode-row">
+  <div class="segbar"><div class="seg">座位</div><div class="seg active">考勤</div><div class="seg">抽人</div></div>
+  <div class="mode-hint">先选「标记笔」再点座位；或点座位弹出快捷状态</div>
+</div>
+<div class="seatcard">
+  <div class="att-toolbar">
+    <div class="date-pick"><span class="cal-dot"></span><b>12 月 23 日 周三</b><span class="dotsep">·</span><span>第 3 节（数学）▾</span></div>
+    <button class="btn soft small">全部到齐</button>
+    <div class="pen-group"><span class="pen-label">标记笔</span>
+      <span class="pen active ok">出勤</span>
+      <span class="pen late"><i class="pdot"></i>迟到</span>
+      <span class="pen leave"><i class="pdot"></i>请假</span>
+      <span class="pen absent"><i class="pdot"></i>缺勤</span>
+    </div>
+    <button class="btn ghost small">复制上一节</button>
+    <div class="autosave">已自动保存 10:16</div>
+  </div>
+  <div class="front-row"><div class="podium">讲 台</div><div class="podium-note">↑ 学生面向讲台</div></div>
+  <div class="seat-grid"><div class="srow"><div class="sgroup"><div class="seat present"><span class="seat-no">01</span><span class="seat-name">林子涵</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">02</span><span class="seat-name">陈雨桐</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">03</span><span class="seat-name">黄思远</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">04</span><span class="seat-name">李梓萱</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">05</span><span class="seat-name">张浩宇</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">06</span><span class="seat-name">王欣怡</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">07</span><span class="seat-name">刘俊杰</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">08</span><span class="seat-name">赵梦琪</span><span class="stat ok">✓ 出勤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat present"><span class="seat-no">09</span><span class="seat-name">周子轩</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">10</span><span class="seat-name">吴佳宁</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">11</span><span class="seat-name">徐嘉豪</span><span class="stat ok">✓ 出勤</span></div><div class="seat late"><span class="seat-no">12</span><span class="seat-name">孙雅琪</span><span class="stat late">迟到</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">13</span><span class="seat-name">马晨曦</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">14</span><span class="seat-name">朱一诺</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">15</span><span class="seat-name">胡明轩</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">16</span><span class="seat-name">郭思彤</span><span class="stat ok">✓ 出勤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat present"><span class="seat-no">17</span><span class="seat-name">何雨泽</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">18</span><span class="seat-name">高梓涵</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">19</span><span class="seat-name">罗宇轩</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">20</span><span class="seat-name">郑诗涵</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">21</span><span class="seat-name">梁俊熙</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">22</span><span class="seat-name">谢可馨</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat leave"><span class="seat-no">23</span><span class="seat-name">唐博文</span><span class="stat leave">请假</span></div><div class="seat present"><span class="seat-no">24</span><span class="seat-name">韩雨欣</span><span class="stat ok">✓ 出勤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat present"><span class="seat-no">25</span><span class="seat-name">冯子默</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">26</span><span class="seat-name">于欣妍</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">27</span><span class="seat-name">董浩宇</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">28</span><span class="seat-name">萧若曦</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">29</span><span class="seat-name">程思源</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">30</span><span class="seat-name">曹语嫣</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">31</span><span class="seat-name">袁铭泽</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">32</span><span class="seat-name">邓紫涵</span><span class="stat ok">✓ 出勤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat present"><span class="seat-no">33</span><span class="seat-name">许嘉怡</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">34</span><span class="seat-name">傅浩然</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">35</span><span class="seat-name">沈梦瑶</span><span class="stat ok">✓ 出勤</span></div><div class="seat late"><span class="seat-no">36</span><span class="seat-name">曾梓豪</span><span class="stat late">迟到</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">37</span><span class="seat-name">彭诗琪</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">38</span><span class="seat-name">吕晨曦</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">39</span><span class="seat-name">苏子涵</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">40</span><span class="seat-name">卢明哲</span><span class="stat ok">✓ 出勤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat present"><span class="seat-no">41</span><span class="seat-name">蒋雨萱</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">42</span><span class="seat-name">蔡俊宇</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">43</span><span class="seat-name">贾心怡</span><span class="stat ok">✓ 出勤</span></div><div class="seat absent"><span class="seat-no">44</span><span class="seat-name">丁子墨</span><span class="stat absent">缺勤</span></div></div><div class="sgroup"><div class="seat present"><span class="seat-no">45</span><span class="seat-name">魏诗雅</span><span class="stat ok">✓ 出勤</span></div><div class="seat present"><span class="seat-no">46</span><span class="seat-name">薛浩然</span><span class="stat ok">✓ 出勤</span></div></div><div class="sgroup"><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div></div></div></div>
+  <div class="statusbar">
+    <div class="sb-left summary">
+      <span class="sum-item"><i class="sdot ok"></i>出勤 <b>42</b></span>
+      <span class="sum-item"><i class="sdot late"></i>迟到 <b>2</b></span>
+      <span class="sum-item"><i class="sdot leave"></i>请假 <b>1</b></span>
+      <span class="sum-item"><i class="sdot absent"></i>缺勤 <b>1</b></span>
+      <span class="dotsep">·</span><span class="muted">已排 46 人 · 空位 2 · 未排 2 人</span>
+    </div>
+    <div class="sb-right">备注与状态只存本机 · 不随数据包下发</div>
+  </div>
+</div></div>
+  </div>
+  
+</div>
+</section>
+
+<section class="artboard">
+  <div class="ab-head"><span class="ab-num">03</span><h2>随机抽取 · 轮次池不重复</h2><p>抽中座位高亮、已抽座位变灰；右侧抽取面板放大显示姓名与进度，支持范围筛选与撤销。</p></div>
+  
+<div class="app">
+  <div class="topbar">
+    <div class="tb-left"><span class="tb-mark"></span><span class="tb-app">班级公布栏</span><span class="tb-sep"></span><span class="tb-page">座位表</span></div>
+    <div class="tb-right">
+      <span class="tb-chip">教师：曾老师</span>
+      <span class="tb-chip">12月23日 周三</span>
+      <div class="winctl"><span>—</span><span>□</span><span class="x">✕</span></div>
+    </div>
+  </div>
+  <div class="body">
+    <div class="rail"><div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="10.5" y="2.5" width="5" height="5" rx="1"/><rect x="2.5" y="10.5" width="5" height="5" rx="1"/><rect x="10.5" y="10.5" width="5" height="5" rx="1"/></svg><span>工作台</span></div>
+<div class="navitem active"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="2.2" y="10.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="10.4" width="5.2" height="4.6" rx="1.2"/></svg><span>座位表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13" height="11.5" rx="1.6"/><path d="M2.5 7.6 H15.5 M6.4 7.6 V15.5 M11.1 7.6 V15.5 M2.5 11.6 H15.5 M6 2.3 V4.8 M12 2.3 V4.8"/></svg><span>课程表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 H11 L14 5.5 V15.5 H4.5 Z M11 2.5 V5.5 H14 M7 9 H11.5 M7 12 H11.5"/></svg><span>内容</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.3 A1.8 1.8 0 0 1 4.3 3.5 H13.7 A1.8 1.8 0 0 1 15.5 5.3 V11 A1.8 1.8 0 0 1 13.7 12.8 H8 L4.5 15.6 V12.8 H4.3 A1.8 1.8 0 0 1 2.5 11 Z"/></svg><span>消息</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.4"/><path d="M2.5 7.5 H13.5 M7.5 4.5 V15.5"/><circle cx="12.6" cy="3.2" r="1.5"/></svg><span>外观</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6 H9.1 M12.8 6 H15.5 M2.5 12 H5.1 M8.7 12 H15.5"/><circle cx="11" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/></svg><span>设置</span></div></div>
+    <div class="paper">
+<div class="page-head">
+  <div>
+    <div class="ph-title">座位表</div>
+    <div class="ph-sub">八年级(22)班 · 随机抽取（本轮不重复）</div>
+  </div>
+  <div class="head-actions"><button class="btn ghost">抽取设置</button><button class="btn ghost">历史记录</button></div>
+</div>
+<div class="mode-row">
+  <div class="segbar"><div class="seg">座位</div><div class="seg">考勤</div><div class="seg active">抽人</div></div>
+  <div class="scope-wrap">
+    <button class="btn ghost small">范围：全班（排除请假 / 缺勤）▾</button>
+    <button class="btn ghost small">重置本轮</button>
+  </div>
+</div>
+<div class="split">
+  <div class="seatcard">
+    <div class="front-row"><div class="podium">讲 台</div><div class="podium-note">↑ 学生面向讲台</div></div>
+    <div class="seat-grid"><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">01</span><span class="seat-name">林子涵</span></div><div class="seat "><span class="seat-no">02</span><span class="seat-name">陈雨桐</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">03</span><span class="seat-name">黄思远</span></div><div class="seat used"><span class="seat-no">04</span><span class="seat-flag">已抽</span><span class="seat-name">李梓萱</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">05</span><span class="seat-name">张浩宇</span></div><div class="seat "><span class="seat-no">06</span><span class="seat-name">王欣怡</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">07</span><span class="seat-name">刘俊杰</span></div><div class="seat "><span class="seat-no">08</span><span class="seat-name">赵梦琪</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">09</span><span class="seat-name">周子轩</span></div><div class="seat "><span class="seat-no">10</span><span class="seat-name">吴佳宁</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">11</span><span class="seat-name">徐嘉豪</span></div><div class="seat "><span class="seat-no">12</span><span class="seat-name">孙雅琪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">13</span><span class="seat-name">马晨曦</span></div><div class="seat "><span class="seat-no">14</span><span class="seat-name">朱一诺</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">15</span><span class="seat-name">胡明轩</span></div><div class="seat "><span class="seat-no">16</span><span class="seat-name">郭思彤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">17</span><span class="seat-name">何雨泽</span></div><div class="seat used"><span class="seat-no">18</span><span class="seat-flag">已抽</span><span class="seat-name">高梓涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">19</span><span class="seat-name">罗宇轩</span></div><div class="seat drawn"><span class="seat-no">20</span><span class="seat-name">郑诗涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">21</span><span class="seat-name">梁俊熙</span></div><div class="seat "><span class="seat-no">22</span><span class="seat-name">谢可馨</span></div></div><div class="sgroup"><div class="seat na"><span class="seat-no">23</span><span class="seat-name">唐博文</span><span class="stat na">请假 · 不抽</span></div><div class="seat "><span class="seat-no">24</span><span class="seat-name">韩雨欣</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">25</span><span class="seat-name">冯子默</span></div><div class="seat used"><span class="seat-no">26</span><span class="seat-flag">已抽</span><span class="seat-name">于欣妍</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">27</span><span class="seat-name">董浩宇</span></div><div class="seat "><span class="seat-no">28</span><span class="seat-name">萧若曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">29</span><span class="seat-name">程思源</span></div><div class="seat "><span class="seat-no">30</span><span class="seat-name">曹语嫣</span></div></div><div class="sgroup"><div class="seat used"><span class="seat-no">31</span><span class="seat-flag">已抽</span><span class="seat-name">袁铭泽</span></div><div class="seat "><span class="seat-no">32</span><span class="seat-name">邓紫涵</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">33</span><span class="seat-name">许嘉怡</span></div><div class="seat "><span class="seat-no">34</span><span class="seat-name">傅浩然</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">35</span><span class="seat-name">沈梦瑶</span></div><div class="seat "><span class="seat-no">36</span><span class="seat-name">曾梓豪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">37</span><span class="seat-name">彭诗琪</span></div><div class="seat "><span class="seat-no">38</span><span class="seat-name">吕晨曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">39</span><span class="seat-name">苏子涵</span></div><div class="seat "><span class="seat-no">40</span><span class="seat-name">卢明哲</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">41</span><span class="seat-name">蒋雨萱</span></div><div class="seat "><span class="seat-no">42</span><span class="seat-name">蔡俊宇</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">43</span><span class="seat-name">贾心怡</span></div><div class="seat na"><span class="seat-no">44</span><span class="seat-name">丁子墨</span><span class="stat na">请假 · 不抽</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">45</span><span class="seat-name">魏诗雅</span></div><div class="seat "><span class="seat-no">46</span><span class="seat-name">薛浩然</span></div></div><div class="sgroup"><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div></div></div></div>
+    <div class="chart-foot"><span>本轮已抽 <b>5</b> / 44 人</span><span class="dotsep">·</span><span>已抽座位变为灰色；当前抽中座位高亮</span></div>
+  </div>
+  <aside class="drawpanel">
+    <div class="dp-label">随机抽取 · 本轮第 5 位</div>
+    <div class="dp-name">郑诗涵</div>
+    <div class="dp-meta">座号 20 · 第 2 组 · 第 3 排</div>
+    <button class="btn primary dp-main">再抽一个</button>
+    <div class="dp-row"><button class="btn ghost small">撤销上一次</button><button class="btn ghost small">结束本轮</button></div>
+    <div class="dp-progress">
+      <div class="dp-pg-head"><span>本轮进度</span><b>5 / 44</b></div>
+      <div class="pgbar"><i style="width:11.4%"></i></div>
+      <div class="dp-note">不重复 · 已避开刚抽过的 1 人 · 请假 1 / 缺勤 1 不参与</div>
+    </div>
+    <div class="dp-hist">
+      <div class="dp-hist-title">本轮已抽</div>
+      <div class="hist-item"><span>李梓萱</span><em>10:12</em></div>
+      <div class="hist-item"><span>高梓涵</span><em>10:14</em></div>
+      <div class="hist-item"><span>冯子默</span><em>10:16</em></div>
+      <div class="hist-item"><span>许嘉怡</span><em>10:18</em></div>
+    </div>
+  </aside>
+</div></div>
+  </div>
+  
+</div>
+</section>
+
+<section class="artboard">
+  <div class="ab-head"><span class="ab-num">04</span><h2>批量编辑 · 多选座位 + 未排座名单</h2><p>框选 / Ctrl 多选后底部浮出批量条；「移出座位」只清座位，学生回到右侧未排池，不删花名册。</p></div>
+  
+<div class="app">
+  <div class="topbar">
+    <div class="tb-left"><span class="tb-mark"></span><span class="tb-app">班级公布栏</span><span class="tb-sep"></span><span class="tb-page">座位表</span></div>
+    <div class="tb-right">
+      <span class="tb-chip">教师：曾老师</span>
+      <span class="tb-chip">12月23日 周三</span>
+      <div class="winctl"><span>—</span><span>□</span><span class="x">✕</span></div>
+    </div>
+  </div>
+  <div class="body">
+    <div class="rail"><div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="10.5" y="2.5" width="5" height="5" rx="1"/><rect x="2.5" y="10.5" width="5" height="5" rx="1"/><rect x="10.5" y="10.5" width="5" height="5" rx="1"/></svg><span>工作台</span></div>
+<div class="navitem active"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="2.2" y="10.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="10.4" width="5.2" height="4.6" rx="1.2"/></svg><span>座位表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13" height="11.5" rx="1.6"/><path d="M2.5 7.6 H15.5 M6.4 7.6 V15.5 M11.1 7.6 V15.5 M2.5 11.6 H15.5 M6 2.3 V4.8 M12 2.3 V4.8"/></svg><span>课程表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 H11 L14 5.5 V15.5 H4.5 Z M11 2.5 V5.5 H14 M7 9 H11.5 M7 12 H11.5"/></svg><span>内容</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.3 A1.8 1.8 0 0 1 4.3 3.5 H13.7 A1.8 1.8 0 0 1 15.5 5.3 V11 A1.8 1.8 0 0 1 13.7 12.8 H8 L4.5 15.6 V12.8 H4.3 A1.8 1.8 0 0 1 2.5 11 Z"/></svg><span>消息</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.4"/><path d="M2.5 7.5 H13.5 M7.5 4.5 V15.5"/><circle cx="12.6" cy="3.2" r="1.5"/></svg><span>外观</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6 H9.1 M12.8 6 H15.5 M2.5 12 H5.1 M8.7 12 H15.5"/><circle cx="11" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/></svg><span>设置</span></div></div>
+    <div class="paper">
+<div class="page-head">
+  <div>
+    <div class="ph-title">座位表</div>
+    <div class="ph-sub">八年级(22)班 · 编辑座位（可拖动交换 / 批量操作）</div>
+  </div>
+  <div class="head-actions"><button class="btn ghost">撤销</button><button class="btn primary">完成编辑</button></div>
+</div>
+<div class="mode-row">
+  <div class="segbar"><div class="seg active">编辑座位</div></div>
+  <div class="mode-hint">拖动座位到另一座位可交换 · 按住 Ctrl 点选多个 · 右键更多操作</div>
+</div>
+<div class="split">
+  <div class="seatcard">
+    <div class="front-row"><div class="podium">讲 台</div><div class="podium-note">↑ 学生面向讲台</div></div>
+    <div class="seat-grid"><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">01</span><span class="seat-name">林子涵</span></div><div class="seat "><span class="seat-no">02</span><span class="seat-name">陈雨桐</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">03</span><span class="seat-name">黄思远</span></div><div class="seat "><span class="seat-no">04</span><span class="seat-name">李梓萱</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">05</span><span class="seat-name">张浩宇</span></div><div class="seat "><span class="seat-no">06</span><span class="seat-name">王欣怡</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">07</span><span class="seat-name">刘俊杰</span></div><div class="seat "><span class="seat-no">08</span><span class="seat-name">赵梦琪</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">09</span><span class="seat-name">周子轩</span></div><div class="seat "><span class="seat-no">10</span><span class="seat-name">吴佳宁</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">11</span><span class="seat-name">徐嘉豪</span></div><div class="seat "><span class="seat-no">12</span><span class="seat-name">孙雅琪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">13</span><span class="seat-name">马晨曦</span></div><div class="seat "><span class="seat-no">14</span><span class="seat-name">朱一诺</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">15</span><span class="seat-name">胡明轩</span></div><div class="seat "><span class="seat-no">16</span><span class="seat-name">郭思彤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat sel2"><span class="seat-no">17</span><span class="selmark">✓</span><span class="seat-name">何雨泽</span></div><div class="seat sel2"><span class="seat-no">18</span><span class="selmark">✓</span><span class="seat-name">高梓涵</span></div></div><div class="sgroup"><div class="seat sel2"><span class="seat-no">19</span><span class="selmark">✓</span><span class="seat-name">罗宇轩</span></div><div class="seat sel2"><span class="seat-no">20</span><span class="selmark">✓</span><span class="seat-name">郑诗涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">21</span><span class="seat-name">梁俊熙</span></div><div class="seat "><span class="seat-no">22</span><span class="seat-name">谢可馨</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">23</span><span class="seat-name">唐博文</span></div><div class="seat "><span class="seat-no">24</span><span class="seat-name">韩雨欣</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">25</span><span class="seat-name">冯子默</span></div><div class="seat "><span class="seat-no">26</span><span class="seat-name">于欣妍</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">27</span><span class="seat-name">董浩宇</span></div><div class="seat "><span class="seat-no">28</span><span class="seat-name">萧若曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">29</span><span class="seat-name">程思源</span></div><div class="seat "><span class="seat-no">30</span><span class="seat-name">曹语嫣</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">31</span><span class="seat-name">袁铭泽</span></div><div class="seat "><span class="seat-no">32</span><span class="seat-name">邓紫涵</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">33</span><span class="seat-name">许嘉怡</span></div><div class="seat "><span class="seat-no">34</span><span class="seat-name">傅浩然</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">35</span><span class="seat-name">沈梦瑶</span></div><div class="seat "><span class="seat-no">36</span><span class="seat-name">曾梓豪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">37</span><span class="seat-name">彭诗琪</span></div><div class="seat "><span class="seat-no">38</span><span class="seat-name">吕晨曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">39</span><span class="seat-name">苏子涵</span></div><div class="seat "><span class="seat-no">40</span><span class="seat-name">卢明哲</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">41</span><span class="seat-name">蒋雨萱</span></div><div class="seat "><span class="seat-no">42</span><span class="seat-name">蔡俊宇</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">43</span><span class="seat-name">贾心怡</span></div><div class="seat "><span class="seat-no">44</span><span class="seat-name">丁子墨</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">45</span><span class="seat-name">魏诗雅</span></div><div class="seat "><span class="seat-no">46</span><span class="seat-name">薛浩然</span></div></div><div class="sgroup"><div class="seat empty editempty"><span class="empty-plus">＋</span><span>空位</span></div><div class="seat empty editempty"><span class="empty-plus">＋</span><span>空位</span></div></div></div></div>
+    <div class="batchbar">
+      <span class="bb-count">已选 4 个座位</span>
+      <span class="bb-div"></span>
+      <button class="btn ghost small">交换位置</button>
+      <button class="btn ghost small">移到空位</button>
+      <button class="btn ghost small">移出座位</button>
+      <button class="btn ghost small">设为空位</button>
+      <button class="btn soft small">固定不抽</button>
+      <span class="bb-more">更多 ▾</span>
+      <button class="btn link">取消选择</button>
+    </div>
+  </div>
+  <aside class="tray">
+    <div class="tray-title">未排座学生 <span class="cnt">2</span></div>
+    <div class="tray-sub">拖到空位即可排座；从座位拖出回到这里（只清座位，不删学生）</div>
+    <div class="tray-list">
+      <div class="stu-chip"><span class="grip">⋮⋮</span><div><b>周子涵</b><em>学号 47</em></div></div>
+      <div class="stu-chip"><span class="grip">⋮⋮</span><div><b>林一诺</b><em>学号 48</em></div></div>
+    </div>
+    <div class="tray-foot">
+      <button class="btn soft small" style="width:100%">按学号自动排座</button>
+      <button class="btn ghost small" style="width:100%;margin-top:8px">编组 / 行列设置</button>
+      <div class="tray-note">自动排座仅改座位布局；花名册不变。</div>
+    </div>
+  </aside>
+</div></div>
+  </div>
+  
+</div>
+</section>
+
+<section class="artboard">
+  <div class="ab-head"><span class="ab-num">05</span><h2>导入与排座 · 图片版对照落位</h2><p>一个向导收四个来源；图片版作为底图对照 + 点格 / 拖拽落位，不做不可控的 OCR 主路径。</p></div>
+  
+<div class="app">
+  <div class="topbar">
+    <div class="tb-left"><span class="tb-mark"></span><span class="tb-app">班级公布栏</span><span class="tb-sep"></span><span class="tb-page">座位表</span></div>
+    <div class="tb-right">
+      <span class="tb-chip">教师：曾老师</span>
+      <span class="tb-chip">12月23日 周三</span>
+      <div class="winctl"><span>—</span><span>□</span><span class="x">✕</span></div>
+    </div>
+  </div>
+  <div class="body">
+    <div class="rail"><div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="10.5" y="2.5" width="5" height="5" rx="1"/><rect x="2.5" y="10.5" width="5" height="5" rx="1"/><rect x="10.5" y="10.5" width="5" height="5" rx="1"/></svg><span>工作台</span></div>
+<div class="navitem active"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="3.4" width="5.2" height="4.6" rx="1.2"/><rect x="2.2" y="10.4" width="5.2" height="4.6" rx="1.2"/><rect x="10.6" y="10.4" width="5.2" height="4.6" rx="1.2"/></svg><span>座位表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13" height="11.5" rx="1.6"/><path d="M2.5 7.6 H15.5 M6.4 7.6 V15.5 M11.1 7.6 V15.5 M2.5 11.6 H15.5 M6 2.3 V4.8 M12 2.3 V4.8"/></svg><span>课程表</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 H11 L14 5.5 V15.5 H4.5 Z M11 2.5 V5.5 H14 M7 9 H11.5 M7 12 H11.5"/></svg><span>内容</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.3 A1.8 1.8 0 0 1 4.3 3.5 H13.7 A1.8 1.8 0 0 1 15.5 5.3 V11 A1.8 1.8 0 0 1 13.7 12.8 H8 L4.5 15.6 V12.8 H4.3 A1.8 1.8 0 0 1 2.5 11 Z"/></svg><span>消息</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.4"/><path d="M2.5 7.5 H13.5 M7.5 4.5 V15.5"/><circle cx="12.6" cy="3.2" r="1.5"/></svg><span>外观</span></div>
+<div class="navitem"><svg class="ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6 H9.1 M12.8 6 H15.5 M2.5 12 H5.1 M8.7 12 H15.5"/><circle cx="11" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/></svg><span>设置</span></div></div>
+    <div class="paper">
+<div class="page-head">
+  <div>
+    <div class="ph-title">座位表</div>
+    <div class="ph-sub">八年级(22)班 · 48 人（已排 46）· 4 组 × 2 列 × 6 排</div>
+  </div>
+  <div class="head-actions"><button class="btn ghost">导入 / 排座</button><button class="btn ghost">编辑座位</button></div>
+</div>
+<div class="mode-row">
+  <div class="segbar"><div class="seg active">座位</div><div class="seg">考勤</div><div class="seg">抽人</div></div>
+</div>
+<div class="seatcard" style="filter:saturate(.9)">
+  <div class="front-row"><div class="podium">讲 台</div><div class="podium-note">↑ 学生面向讲台</div></div>
+  <div class="seat-grid"><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">01</span><span class="seat-name">林子涵</span></div><div class="seat "><span class="seat-no">02</span><span class="seat-name">陈雨桐</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">03</span><span class="seat-name">黄思远</span></div><div class="seat "><span class="seat-no">04</span><span class="seat-name">李梓萱</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">05</span><span class="seat-name">张浩宇</span></div><div class="seat "><span class="seat-no">06</span><span class="seat-name">王欣怡</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">07</span><span class="seat-name">刘俊杰</span></div><div class="seat "><span class="seat-no">08</span><span class="seat-name">赵梦琪</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">09</span><span class="seat-name">周子轩</span></div><div class="seat "><span class="seat-no">10</span><span class="seat-name">吴佳宁</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">11</span><span class="seat-name">徐嘉豪</span></div><div class="seat "><span class="seat-no">12</span><span class="seat-name">孙雅琪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">13</span><span class="seat-name">马晨曦</span></div><div class="seat "><span class="seat-no">14</span><span class="seat-name">朱一诺</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">15</span><span class="seat-name">胡明轩</span></div><div class="seat "><span class="seat-no">16</span><span class="seat-name">郭思彤</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">17</span><span class="seat-name">何雨泽</span></div><div class="seat "><span class="seat-no">18</span><span class="seat-name">高梓涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">19</span><span class="seat-name">罗宇轩</span></div><div class="seat "><span class="seat-no">20</span><span class="seat-name">郑诗涵</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">21</span><span class="seat-name">梁俊熙</span></div><div class="seat "><span class="seat-no">22</span><span class="seat-name">谢可馨</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">23</span><span class="seat-name">唐博文</span></div><div class="seat "><span class="seat-no">24</span><span class="seat-name">韩雨欣</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">25</span><span class="seat-name">冯子默</span></div><div class="seat "><span class="seat-no">26</span><span class="seat-name">于欣妍</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">27</span><span class="seat-name">董浩宇</span></div><div class="seat "><span class="seat-no">28</span><span class="seat-name">萧若曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">29</span><span class="seat-name">程思源</span></div><div class="seat "><span class="seat-no">30</span><span class="seat-name">曹语嫣</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">31</span><span class="seat-name">袁铭泽</span></div><div class="seat "><span class="seat-no">32</span><span class="seat-name">邓紫涵</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">33</span><span class="seat-name">许嘉怡</span></div><div class="seat "><span class="seat-no">34</span><span class="seat-name">傅浩然</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">35</span><span class="seat-name">沈梦瑶</span></div><div class="seat "><span class="seat-no">36</span><span class="seat-name">曾梓豪</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">37</span><span class="seat-name">彭诗琪</span></div><div class="seat "><span class="seat-no">38</span><span class="seat-name">吕晨曦</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">39</span><span class="seat-name">苏子涵</span></div><div class="seat "><span class="seat-no">40</span><span class="seat-name">卢明哲</span></div></div></div><div class="srow"><div class="sgroup"><div class="seat "><span class="seat-no">41</span><span class="seat-name">蒋雨萱</span></div><div class="seat "><span class="seat-no">42</span><span class="seat-name">蔡俊宇</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">43</span><span class="seat-name">贾心怡</span></div><div class="seat "><span class="seat-no">44</span><span class="seat-name">丁子墨</span></div></div><div class="sgroup"><div class="seat "><span class="seat-no">45</span><span class="seat-name">魏诗雅</span></div><div class="seat "><span class="seat-no">46</span><span class="seat-name">薛浩然</span></div></div><div class="sgroup"><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div><div class="seat empty "><span class="empty-plus">＋</span><span>空位</span></div></div></div></div>
+</div>
+<div class="veil"></div>
+
+<div class="veil"></div>
+<div class="dialog">
+  <div class="dlg-head">
+    <div><div class="dlg-title">导入与排座</div><div class="dlg-sub">花名册与座位表 · 导入只影响本机，不覆盖成绩数据</div></div>
+    <div class="dlg-close">✕</div>
+  </div>
+  <div class="dlg-body">
+    <div class="src-col">
+      <div class="src-col-title">选择来源</div>
+      <div class="src-item "><div class="src-title">从成绩中心选择<span class="rec-badge">推荐</span></div><div class="src-desc">读取已有班级花名册，带学号 / 姓名 / 班级</div></div><div class="src-item "><div class="src-title">电子表格 · 花名册</div><div class="src-desc">姓名 / 学号 / 性别 / 座号，可下载模板</div></div><div class="src-item "><div class="src-title">表格版座位表</div><div class="src-desc">按行列网格直接落位，支持姓名或学号</div></div><div class="src-item active"><div class="src-title">图片版座位表</div><div class="src-desc">图片垫底对照，点格 / 拖拽快速落位</div></div>
+      <div class="src-tip">四个来源可混合使用：先导花名册，再套座位表；已有学号会自动对应。</div>
+    </div>
+    <div class="dlg-main">
+      <div class="steps">
+        <div class="step done"><i>1</i>上传图片</div>
+        <div class="step-line"></div>
+        <div class="step active"><i>2</i>对照图片落位</div>
+        <div class="step-line"></div>
+        <div class="step"><i>3</i>核对并保存</div>
+        <div class="file-chip">座位表_2026秋.jpg <span>更换</span></div>
+      </div>
+      <div class="place-area">
+        <div class="photo"><div class="tape"></div><div class="ph-title">座位表（原图 · 只读对照）</div><div class="ph-grid"><div class="ph-row"><span class="ph-cell">林子涵</span><span class="ph-cell">陈雨桐</span><span class="ph-cell">黄思远</span><span class="ph-cell">李梓萱</span><span class="ph-cell">张浩宇</span><span class="ph-cell">王欣怡</span><span class="ph-cell">刘俊杰</span><span class="ph-cell">赵梦琪</span></div><div class="ph-row"><span class="ph-cell">周子轩</span><span class="ph-cell">吴佳宁</span><span class="ph-cell">徐嘉豪</span><span class="ph-cell">孙雅琪</span><span class="ph-cell">马晨曦</span><span class="ph-cell">朱一诺</span><span class="ph-cell">胡明轩</span><span class="ph-cell">郭思彤</span></div><div class="ph-row"><span class="ph-cell">何雨泽</span><span class="ph-cell">高梓涵</span><span class="ph-cell">罗宇轩</span><span class="ph-cell">郑诗涵</span><span class="ph-cell">梁俊熙</span><span class="ph-cell">谢可馨</span><span class="ph-cell">唐博文</span><span class="ph-cell">韩雨欣</span></div><div class="ph-row"><span class="ph-cell">冯子默</span><span class="ph-cell">于欣妍</span><span class="ph-cell">董浩宇</span><span class="ph-cell">萧若曦</span><span class="ph-cell">程思源</span><span class="ph-cell">曹语嫣</span><span class="ph-cell">袁铭泽</span><span class="ph-cell">邓紫涵</span></div><div class="ph-row"><span class="ph-cell">许嘉怡</span><span class="ph-cell">傅浩然</span><span class="ph-cell">沈梦瑶</span><span class="ph-cell">曾梓豪</span><span class="ph-cell">彭诗琪</span><span class="ph-cell">吕晨曦</span><span class="ph-cell">苏子涵</span><span class="ph-cell">卢明哲</span></div><div class="ph-row"><span class="ph-cell">蒋雨萱</span><span class="ph-cell">蔡俊宇</span><span class="ph-cell">贾心怡</span><span class="ph-cell">丁子墨</span><span class="ph-cell">魏诗雅</span><span class="ph-cell">薛浩然</span><span class="ph-cell"></span><span class="ph-cell"></span></div></div><div class="ph-foot">2026 秋 · 八年级(22)班</div></div>
+        <div class="arrow">→</div>
+        <div class="canvas"><div class="cv-head"><span>落位画布</span><em>已落位 45 / 48</em></div><div class="cv-grid"><div class="cv-row"><div class="cv-grp"><div class="cv-seat"><span>林子涵</span></div><div class="cv-seat"><span>陈雨桐</span></div></div><div class="cv-grp"><div class="cv-seat"><span>黄思远</span></div><div class="cv-seat"><span>李梓萱</span></div></div><div class="cv-grp"><div class="cv-seat"><span>张浩宇</span></div><div class="cv-seat"><span>王欣怡</span></div></div><div class="cv-grp"><div class="cv-seat"><span>刘俊杰</span></div><div class="cv-seat"><span>赵梦琪</span></div></div></div><div class="cv-row"><div class="cv-grp"><div class="cv-seat"><span>周子轩</span></div><div class="cv-seat"><span>吴佳宁</span></div></div><div class="cv-grp"><div class="cv-seat"><span>徐嘉豪</span></div><div class="cv-seat"><span>孙雅琪</span></div></div><div class="cv-grp"><div class="cv-seat"><span>马晨曦</span></div><div class="cv-seat"><span>朱一诺</span></div></div><div class="cv-grp"><div class="cv-seat"><span>胡明轩</span></div><div class="cv-seat"><span>郭思彤</span></div></div></div><div class="cv-row"><div class="cv-grp"><div class="cv-seat"><span>何雨泽</span></div><div class="cv-seat"><span>高梓涵</span></div></div><div class="cv-grp"><div class="cv-seat"><span>罗宇轩</span></div><div class="cv-seat drop"><span>郑诗涵</span></div></div><div class="cv-grp"><div class="cv-seat"><span>梁俊熙</span></div><div class="cv-seat"><span>谢可馨</span></div></div><div class="cv-grp"><div class="cv-seat"><span>唐博文</span></div><div class="cv-seat"><span>韩雨欣</span></div></div></div><div class="cv-row"><div class="cv-grp"><div class="cv-seat"><span>冯子默</span></div><div class="cv-seat"><span>于欣妍</span></div></div><div class="cv-grp"><div class="cv-seat"><span>董浩宇</span></div><div class="cv-seat"><span>萧若曦</span></div></div><div class="cv-grp"><div class="cv-seat"><span>程思源</span></div><div class="cv-seat"><span>曹语嫣</span></div></div><div class="cv-grp"><div class="cv-seat"><span>袁铭泽</span></div><div class="cv-seat"><span>邓紫涵</span></div></div></div><div class="cv-row"><div class="cv-grp"><div class="cv-seat"><span>许嘉怡</span></div><div class="cv-seat"><span>傅浩然</span></div></div><div class="cv-grp"><div class="cv-seat"><span>沈梦瑶</span></div><div class="cv-seat"><span>曾梓豪</span></div></div><div class="cv-grp"><div class="cv-seat"><span>彭诗琪</span></div><div class="cv-seat"><span>吕晨曦</span></div></div><div class="cv-grp"><div class="cv-seat"><span>苏子涵</span></div><div class="cv-seat"><span>卢明哲</span></div></div></div><div class="cv-row"><div class="cv-grp"><div class="cv-seat"><span>蒋雨萱</span></div><div class="cv-seat"><span>蔡俊宇</span></div></div><div class="cv-grp"><div class="cv-seat"><span>贾心怡</span></div><div class="cv-seat"><span>丁子墨</span></div></div><div class="cv-grp"><div class="cv-seat"><span>魏诗雅</span></div><div class="cv-seat"><span>薛浩然</span></div></div><div class="cv-grp"><div class="cv-seat empty"></div><div class="cv-seat empty"></div></div></div></div></div>
+      </div>
+      <div class="place-note"><b>图片版不做 OCR 主路径：</b>原图只当对照，老师按图点格子 / 拖学生快速落位；清晰打印版可后续加「识别预填」，但必须人工核对。</div>
+      <div class="dlg-foot">
+        <div class="foot-left">待排学生 <b>3</b> 人 · 点击右侧名单可连续落位</div>
+        <div class="foot-right"><button class="btn ghost">取消</button><button class="btn primary">下一步：核对名单</button></div>
+      </div>
+    </div>
+  </div>
+</div></div>
+  </div>
+  
+</div>
+</section>
+<div style="font-size:12px;color:#98A2B3;line-height:1.8;padding:6px 2px 0">
+  样张说明：学生姓名、座次为虚构占位数据；屏幕按 1280 宽设计（实际主窗最小 1180、默认 1400 宽，采用弹性布局）。<br>
+  本文件只是讨论用设计图，不参与编译打包；如需调整任何一屏的布局 / 文案 / 交互，直接说哪一张。
+</div>
+</div>
+</body>
+</html>

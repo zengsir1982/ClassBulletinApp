@@ -39,6 +39,12 @@ public static class BoardSyncConsts
     /// </summary>
     public const string EntityDuty = "duty";
 
+    /// <summary>
+    /// 座位包独立订单（v0.7）：整包覆盖 roster / seating / member_groups，
+    /// 永不免确认直接写入，不放宽自动落地白名单。
+    /// </summary>
+    public const string EntitySeatPlan = "seatplan";
+
     public const string OpUpsert = "upsert";
     public const string OpDelete = "delete";
     public const string OpRevoke = "revoke";
@@ -85,6 +91,7 @@ public static class BoardSyncConsts
         EntityMissing => "缺交名单",
         EntityNotice => "本班通知",
         EntityDuty => "值日安排",
+        EntitySeatPlan => "座位表",
         _ => entity ?? "?"
     };
 
@@ -668,8 +675,12 @@ public class BoardChangeOrder
 
     [JsonIgnore] public bool IsDelete => Op == BoardSyncConsts.OpDelete;
     [JsonIgnore] public bool IsRevoke => Op == BoardSyncConsts.OpRevoke;
+    /// <summary>座位包独立订单（整包覆盖，必须人工确认）。</summary>
+    public string SeatPackageJson { get; set; } = "";
+
     /// <summary>是不是「一次安排一周」的整周值日单。</summary>
     [JsonIgnore] public bool IsWeeklyDuty => Entity == BoardSyncConsts.EntityDuty && WeekRows.Count > 0;
+    [JsonIgnore] public bool IsSeatPlan => Entity == BoardSyncConsts.EntitySeatPlan;
     [JsonIgnore] public string FileName => BoardSyncIds.MessageFileName(ActorId, MsgId, CreatedAt);
     [JsonIgnore] public string DisplayFields => BoardSyncConsts.FormatFields(Fields);
 }

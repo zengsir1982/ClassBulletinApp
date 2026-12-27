@@ -495,29 +495,48 @@
         <Setter Property="StrokeStartLineCap" Value="Round"/>
         <Setter Property="StrokeEndLineCap" Value="Round"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
-        <Setter Property="Margin" Value="0,0,10,0"/>
+        <Setter Property="Margin" Value="0"/>
     </Style>
 
+    <!-- r3xx（主界面瘦身 C）→ r331：一级导航收起态是 56px 图标窄栏 —— 按钮 40×38 圆形白卡位，
+         当前项由代码设 Background=White 触发白卡 + 左侧主色短竖条 + 轻投影；文字标签默认折叠。
+         展开态（顶栏图标切换，152px 常驻栏）由代码把按钮拉宽、左对齐并显示文字，不弹浮层。 -->
     <Style x:Key="AppNavButton" TargetType="Button">
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
         <Setter Property="FontSize" Value="{DynamicResource FsBody}"/>
+        <Setter Property="Width" Value="40"/>
         <Setter Property="Height" Value="38"/>
-        <Setter Property="HorizontalContentAlignment" Value="Left"/>
-        <Setter Property="Padding" Value="12,0"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Margin" Value="0,0,0,2"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                            CornerRadius="{DynamicResource CrControl}"
-                            Padding="{TemplateBinding Padding}">
-                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                          VerticalAlignment="Center"/>
-                    </Border>
+                    <Grid>
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <Border x:Name="ActiveBar" Width="3" Height="16" CornerRadius="1.5"
+                                Background="{DynamicResource PrimaryBrush}" HorizontalAlignment="Left"
+                                VerticalAlignment="Center" Margin="-5,0,0,0"
+                                Visibility="Collapsed" IsHitTestVisible="False"/>
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.75"/>
+                        </Trigger>
+                        <Trigger Property="Background" Value="White">
+                            <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Bd" Property="Effect">
+                                <Setter.Value>
+                                    <DropShadowEffect Color="#101828" Opacity="0.10" BlurRadius="8"
+                                                      ShadowDepth="1" Direction="270" RenderingBias="Performance"/>
+                                </Setter.Value>
+                            </Setter>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1086,8 +1105,8 @@
          "—" "□" "✕" 在雅黑下字面宽度不一致，三个按钮的图标会左右不齐。
          关闭按钮单独一支 Style：只有它悬浮时变红（#C42B1C，Windows 原生口径）。 -->
     <Style x:Key="CaptionButton" TargetType="Button">
-        <Setter Property="Width" Value="47"/>
-        <Setter Property="Height" Value="52"/>
+        <Setter Property="Width" Value="42"/>
+        <Setter Property="Height" Value="42"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource TitleBarGlyphBrush}"/>
         <Setter Property="BorderThickness" Value="0"/>

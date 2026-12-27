@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -33,6 +33,9 @@ public static class BuiltInModules
     /// <summary>黑板（涂鸦板）：本机显示工具，全体用户可使用；教师与管理员可启停，学生账号不开放模块管理。</summary>
     public const string Board = "board";
 
+    /// <summary>座位表 / 考勤 / 点评（含随机抽人）：教室机与学生共用，教师机编辑并下发座位包。新装默认开启。</summary>
+    public const string Seat = "seat";
+
     public static readonly BuiltInModule[] All =
     {
         new BuiltInModule
@@ -55,6 +58,13 @@ public static class BuiltInModules
             Description = "贴在桌面底层的涂鸦板：便签、作业公示 / 课表自动便签、手写、多板管理；入口含控制面板「黑板」、托盘「涂鸦板」与悬浮课表「黑板」胶囊。",
             Permission = "全体用户可使用；教师与管理员可启停，学生账号不开放模块管理",
             DataDirectory = "settings.json 的 DoodleBoards / doodle/*.isf 笔迹"
+        },
+        new BuiltInModule
+        {
+            Id = Seat, Name = "座位表（考勤 / 点评）", Core = false, DefaultEnabled = true,
+            Description = "座位表与名单导入（.cbroster / xlsx / csv / 图片版对照落位）、位置小组与分组方案、特殊座位（附加座区）、考勤点名、点评与随机抽人（含随机不重复）、点评展示与导出；教师机可经 BoardSync 座位包下发到教室机（人工确认 + 备份 + 撤销）或导出 .cbseat U 盘兜底。",
+            Permission = "全体用户可使用；教师与管理员可启停，学生账号不开放模块管理",
+            DataDirectory = "seat/roster.json / seating.json / attendance.json / reviews.json / draw.json / member_groups.json / settings.json 与 backups"
         }
     };
 

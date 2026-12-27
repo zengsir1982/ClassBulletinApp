@@ -1,0 +1,114 @@
+<Window x:Class="ClassBulletinApp.ClassroomOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="课堂浮层" Width="1220" Height="690"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="Manual" UseLayoutRounding="True"
+        FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI"
+        PreviewKeyDown="OnPreviewKeyDown">
+    <!-- r335 课堂浮层：上课放 PPT 时盖在课件上显示座位表 / 考勤 / 点评 / 成绩，不要求 PPT 退出放映。
+         外壳只做三件事：暗底（拦截点击、不关闭）、顶栏（班级·节次 / 四段 / 记录人 / 返回课件）、宿主页面。
+         具体内容复用主窗的 SeatPage 与 GradesPage，不复制任何业务逻辑。 -->
+    <Window.Resources>
+        <Style x:Key="OvFlatBtn" TargetType="Button">
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#C7CFDA"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#1B2836"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#7C8798"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.82"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="RootGrid">
+        <!-- 暗底：把 PPT 压暗并拦截误触（点它不关闭、不做任何事） -->
+        <Border x:Name="Scrim" Background="#660B1220" MouseLeftButtonDown="Scrim_MouseLeftButtonDown"/>
+
+        <Border x:Name="Card" CornerRadius="16" Background="#F3F6FA" BorderBrush="#D3DBE7" BorderThickness="1" Margin="14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- r340：顶栏只留班级/节次 + 右侧「统计 → 当前页操作」 -->
+                <Border x:Name="TopBar" Grid.Row="0" Background="#FFFFFF" BorderBrush="#E3E8F0" BorderThickness="0,0,0,1"
+                        CornerRadius="15,15,0,0" Height="64" Padding="20,0,16,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtClass" Text="—" FontSize="17" FontWeight="SemiBold" Foreground="#1B2836" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtLesson" Text="" FontSize="13" Foreground="#667085" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <StackPanel x:Name="TopRightHost" Grid.Column="1" Orientation="Horizontal"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center"/>
+
+                        <!-- r346：全屏 / 取消全屏（全屏铺满整块屏幕；再点一下回到 90% 占位） -->
+                        <Button x:Name="BtnFullScreen" Grid.Column="2" Style="{StaticResource OvFlatBtn}" Content="⛶ 全屏"
+                                Height="38" Padding="13,0" FontSize="12.5" Margin="10,0,0,0" Click="BtnFullScreen_Click"
+                                ToolTip="全屏：铺满整块屏幕（再点一下取消全屏，回到 90% 占位）"/>
+                    </Grid>
+                </Border>
+
+                <ContentControl x:Name="BodyHost" Grid.Row="1" Focusable="False"/>
+
+                <!-- r340：底坞一行 —— 左下考勤/点评两键，中间当前页操作，右下记录人/返回课件 -->
+                <Border x:Name="BottomBar" Grid.Row="2" Background="#FFFFFF" BorderBrush="#E3E8F0" BorderThickness="0,1,0,0"
+                        CornerRadius="0,0,15,15" Height="84" Padding="12,0,14,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Border x:Name="SegHostBox" Grid.Column="0" Background="#E9EEF3" CornerRadius="11" Padding="4"
+                                VerticalAlignment="Center">
+                            <StackPanel x:Name="SegHost" Orientation="Horizontal"/>
+                        </Border>
+
+                        <ContentControl x:Name="OverlayActionsHost" Grid.Column="1" HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" Focusable="False"/>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnRecorder" Style="{StaticResource OvFlatBtn}" Visibility="Collapsed"
+                                    Height="42" Padding="13,0" FontSize="12.5" Margin="0,0,9,0" Click="BtnRecorder_Click"
+                                    Background="#F5F8FD" BorderBrush="#C2D2E9" Foreground="#143A7A"
+                                    ToolTip="点此切换本节记录人（仅当前节次）"/>
+                            <Button x:Name="BtnBack" Style="{StaticResource OvFlatBtn}" Content="← 返回课件  Esc"
+                                    Height="44" Padding="16,0" FontSize="13.5" FontWeight="SemiBold" Click="BtnBack_Click"
+                                    Background="#1B2836" BorderBrush="#1B2836" Foreground="#FFFFFF"
+                                    ToolTip="收起浮层并回到刚才的课件（Esc / 再按一次 Ctrl+Alt+S 也可以）"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

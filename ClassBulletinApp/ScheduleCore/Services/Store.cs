@@ -767,21 +767,28 @@ public static class Store
     {
         try
         {
-            string root = DefaultBackupRoot;
-            if (!Directory.Exists(root)) return null;
-            var dirs = Directory.GetDirectories(root)
-                                .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
-                                .ToList();
-            foreach (var d in dirs)
+            string custom = LoadBackupRootDirRaw();
+            var roots = new[] { custom, DefaultBackupRoot }
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Select(Path.GetFullPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in roots)
             {
-                string f = Path.Combine(d, "settings.json");
-                if (!File.Exists(f)) continue;
-                try
+                if (!Directory.Exists(root)) continue;
+                var dirs = Directory.GetDirectories(root)
+                                    .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
+                                    .ToList();
+                foreach (var d in dirs)
                 {
-                    var got = ReadJsonOrNull<AppSettings>(f);
-                    if (got != null) return got;
+                    string f = Path.Combine(d, "settings.json");
+                    if (!File.Exists(f)) continue;
+                    try
+                    {
+                        var got = ReadJsonOrNull<AppSettings>(f);
+                        if (got != null) return got;
+                    }
+                    catch { /* 这一份也坏了就往前找 */ }
                 }
-                catch { /* 这一份也坏了就往前找 */ }
             }
         }
         catch { }
@@ -1561,25 +1568,63 @@ public static class Store
     /// <summary>默认备份目录（未自定义时的位置）。</summary>
     public static string DefaultBackupRoot => Path.Combine(AppDir, "backup");
 
-    /// <summary>备份保留份数（超出后删最旧的）。</summary>
+    /// <summary>旧版备份保留份数（仅兼容保留；实际策略见 <see cref="GetBackupPolicy"/>）。</summary>
     public const int BackupKeep = 20;
 
-    /// <summary>
-    /// 在任何"覆盖型写盘"（导入数据包 / 导入总课表 / 清除全部）前调用：
-    /// 把当前所有数据文件复制到 <c>backup/&lt;时间戳&gt;/</c>，返回备份目录。
-    /// 没有任何可备份文件时返回空串。失败不抛异常（备份不该阻断业务）。
-    /// </summary>
-    public static string BackupNow(string reason = "")
+    /// <summary>当前生效的备份策略：用户显式配置优先，否则按轻量模式判定教室机 / 教师机预设。</summary>
+    public static BackupPolicy GetBackupPolicy()
     {
         try
         {
-            var files = new[]
-            {
-                SchedulePath, TeacherSchedulePath, OverridesPath,
-                NotificationsPath, SettingsPath, HomeworkPath, MissingPath,
-                CountdownPath, DutyPath, UsersPath,
-                PersonalAgendaPath, ResourceIndexPath, DroppedNoticesPath
-            }.Where(File.Exists).ToList();
+            var custom = LoadSettings().BackupPolicy;
+            if (custom != null) return custom;
+            return LoadLightMode().Enabled ? BackupPolicy.Classroom : BackupPolicy.Teacher;
+        }
+        catch { return BackupPolicy.Classroom; }
+    }
+
+    /// <summary>
+    /// 只读解析 settings.json 里的 BackupRootDir，不触发 LoadSettings 的坏文件恢复链（防递归）。
+    /// <para>供 <see cref="TryRestoreFromBackup"/> 使用：自定义了备份目录时，设置损坏也能找回归档。</para>
+    /// </summary>
+    public static string LoadBackupRootDirRaw()
+    {
+        try
+        {
+            var p = Path.Combine(AppDir, "settings.json");
+            if (!File.Exists(p)) return "";
+            using var doc = JsonDocument.Parse(File.ReadAllText(p));
+            if (doc.RootElement.TryGetProperty("BackupRootDir", out var v) && v.ValueKind == JsonValueKind.String)
+                return (v.GetString() ?? "").Trim().Trim('"');
+        }
+        catch { }
+        return "";
+    }
+
+    /// <summary>核心备份参与的数据文件（相对 AppDir 的文件名）。</summary>
+    public static readonly string[] CoreDataFileNames =
+    {
+        "schedule.json", "teacher_schedule.json", "overrides.json",
+        "notifications.json", "settings.json", "homework.json", "missing.json",
+        "countdown.json", "duty.json", "users.json",
+        "personal_agenda.json", "resource_library.json", "notifications_dropped.json"
+    };
+
+    /// <summary>外部登记的受保护核心备份目录名（如恢复前存档 / 导入前存档）。</summary>
+    public static readonly HashSet<string> ProtectedBackupNames = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 在任何"覆盖型写盘"（导入数据包 / 导入总课表 / 清除全部 / 插件安装前）前调用：
+    /// 把当前所有核心数据文件复制到 <c>backup/&lt;时间戳&gt;/</c>，返回备份目录。
+    /// 没有任何可备份文件时返回空串。失败不抛异常（备份不该阻断业务）。
+    /// </summary>
+    public static string BackupNow(string reason = "", bool protect = false)
+    {
+        try
+        {
+            var files = CoreDataFileNames
+                .Select(n => Path.Combine(AppDir, n))
+                .Where(File.Exists).ToList();
 
             if (files.Count == 0) return "";
 
@@ -1600,6 +1645,14 @@ public static class Store
             }
             catch { }
 
+            var tags = new List<string> { "owner=core" };
+            if (protect) tags.Add("protected");
+            if (reason.Contains("手动备份", StringComparison.Ordinal)) tags.Add("manual");
+            if (reason.Contains("恢复备份前", StringComparison.Ordinal)) tags.Add("restore-safety");
+            if (reason.Contains("插件", StringComparison.Ordinal)) tags.Add("plugin-install");
+            BackupPruner.WriteTags(dir, tags, reason);
+            if (protect) ProtectedBackupNames.Add(Path.GetFileName(dir));
+
             PruneBackups();
             return dir;
         }
@@ -1611,20 +1664,13 @@ public static class Store
 
     static void PruneBackups()
     {
-        try
-        {
-            if (!Directory.Exists(BackupRoot)) return;
-            var dirs = Directory.GetDirectories(BackupRoot)
-                                .OrderByDescending(d => d, StringComparer.Ordinal)
-                                .Skip(BackupKeep)
-                                .ToList();
-            foreach (var d in dirs)
-            {
-                try { Directory.Delete(d, true); } catch { }
-            }
-        }
-        catch { }
+        var p = GetBackupPolicy();
+        BackupPruner.PruneDirectories(BackupRoot, p.CoreKeepCount, p.CoreMaxBytes,
+            ProtectedBackupNames, 1, "core", p.AutoPrune);
     }
+
+    /// <summary>手动清理旧自动备份（遍历注册表所有参与者，不删受保护份与每类最新 1 份）。</summary>
+    public static (int Deleted, long FreedBytes) CleanOldAutoBackups() => BackupRegistry.CleanOldAuto();
 
     public class BackupInfo
     {
@@ -1634,11 +1680,14 @@ public static class Store
         public string Reason { get; set; } = "";
         public int ClassCount { get; set; }
         public int OverrideCount { get; set; }
+        public long SizeBytes { get; set; }
+        public bool Protected { get; set; }
+        public string Owner { get; set; } = "core";
         public string Display => $"{Time:MM-dd HH:mm}　{ClassCount} 个班 · 调代 {OverrideCount} 条"
             + (string.IsNullOrWhiteSpace(Reason) ? "" : $"　（{Reason}）");
     }
 
-    /// <summary>列出可用备份（最新在前），并读出各份的班级数/调代条数供界面显示。</summary>
+    /// <summary>列出可用备份（最新在前），并读出体积、保护标记、班级数/调代条数供界面显示。</summary>
     public static List<BackupInfo> ListBackups()
     {
         var list = new List<BackupInfo>();
@@ -1648,7 +1697,15 @@ public static class Store
             foreach (var dir in Directory.GetDirectories(BackupRoot)
                                          .OrderByDescending(d => d, StringComparer.Ordinal))
             {
-                var info = new BackupInfo { Dir = dir, Name = Path.GetFileName(dir) };
+                var info = new BackupInfo
+                {
+                    Dir = dir,
+                    Name = Path.GetFileName(dir),
+                    SizeBytes = BackupPruner.DirectoryBytes(dir),
+                    Protected = BackupPruner.IsProtectedTag(dir)
+                             || ProtectedBackupNames.Contains(Path.GetFileName(dir)),
+                    Owner = BackupPruner.ReadOwner(dir)
+                };
 
                 if (DateTime.TryParseExact(info.Name.Length >= 15 ? info.Name[..15] : info.Name,
                         "yyyyMMdd-HHmmss", null, System.Globalization.DateTimeStyles.None, out var t))
@@ -1709,7 +1766,7 @@ public static class Store
             };
 
             int restored = 0;
-            BackupNow("恢复备份前自动存档");     // 先给当前状态留一份，防止恢复错了
+            BackupNow("恢复备份前自动存档", protect: true);     // 先给当前状态留一份，防止恢复错了
 
             Ensure();
             foreach (var name in files)

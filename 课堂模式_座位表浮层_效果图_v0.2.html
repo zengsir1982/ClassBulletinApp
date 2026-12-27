@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>课堂浮层 · 课件展示时调出座位表（效果图 v0.2）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --ink:#1B2836; --body:#475467; --muted:#667085; --hint:#98A2B3;
+    --line:#E1E6EE; --surface:#F4F7FA; --card:#FFFFFF; --edge:#DCE3ED;
+    --primary:#1E4FA3; --pdark:#143A7A; --psoft:#E9EFF9; --pborder:#C2D2E9;
+    --success:#2E7D4F; --ss:#E8F3EC; --sb:#B7D6C4;
+    --warn:#B45309; --ws:#FFF6E5; --wb:#F0DCB0;
+    --danger:#C0392B; --ds:#FDE8E8; --db:#E0A0A0;
+  }
+  body {
+    background:#E8ECF4; color:var(--ink);
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .doc { width:1406px; padding:24px 20px 28px; }
+  .doc-head { margin-bottom:22px; }
+  .kicker { font-size:12.5px; color:var(--primary); font-weight:700; letter-spacing:.4px; margin-bottom:7px; }
+  .doc-head h1 { font-size:29px; letter-spacing:.2px; margin-bottom:9px; }
+  .doc-head .sub { font-size:13.5px; color:var(--body); line-height:1.75; }
+  .doc-head .sub b { color:var(--ink); }
+  .tagline { display:flex; gap:8px; margin-top:11px; }
+  .tagline span {
+    font-size:11.5px; color:var(--muted); background:#fff; border:1px solid var(--line);
+    padding:3px 9px; border-radius:99px;
+  }
+  .frame { margin-bottom:26px; }
+  .cap { display:flex; align-items:baseline; gap:9px; margin-bottom:8px; }
+  .cap .no {
+    width:22px; height:22px; border-radius:50%; background:var(--ink); color:#fff;
+    font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center;
+    flex:none; transform:translateY(2px);
+  }
+  .cap .t { font-size:15px; font-weight:700; }
+  .cap .d { font-size:12px; color:var(--muted); }
+  .screen {
+    position:relative; width:1366px; height:768px; overflow:hidden; border-radius:10px;
+    background:#0B1220; box-shadow:0 10px 30px rgba(15,23,42,.16);
+  }
+
+  /* ---------------- PPT 课件（示意） ---------------- */
+  .slide {
+    position:absolute; inset:0; overflow:hidden;
+    background:linear-gradient(130deg,#FFFDF7 0%,#FFFFFF 46%,#F2F8FF 100%);
+  }
+  .slide .blob1 { position:absolute; right:-120px; top:-130px; width:430px; height:430px; border-radius:50%; background:radial-gradient(circle at 35% 35%, #D8E8FB, #EAF3FD 62%, rgba(234,243,253,0) 72%); }
+  .slide .blob2 { position:absolute; left:-90px; bottom:-150px; width:360px; height:360px; border-radius:50%; background:radial-gradient(circle at 60% 40%, #FFF0D2, #FFF8EB 62%, rgba(255,248,235,0) 72%); }
+  .slide .bar { position:absolute; left:86px; top:78px; width:54px; height:6px; border-radius:3px; background:#E9A23B; }
+  .slide .tag { position:absolute; left:86px; top:100px; font-size:19px; color:#7A8AA3; letter-spacing:3px; }
+  .slide h1 { position:absolute; left:84px; top:142px; font-size:76px; letter-spacing:2px; color:#1B2836; font-weight:700; }
+  .slide .sub { position:absolute; left:90px; top:254px; font-size:28px; color:#4B5B72; letter-spacing:1px; }
+  .slide .figs { position:absolute; left:92px; top:352px; display:flex; align-items:center; gap:54px; }
+  .pie {
+    position:relative; width:236px; height:236px; border-radius:50%;
+    background:conic-gradient(from -90deg, #2C6DB3 0deg 90deg, #E9F1FB 90deg 360deg);
+    border:3px solid #C6D6EB; box-shadow:0 14px 34px rgba(30,79,163,.14);
+  }
+  .pie::before, .pie::after { content:""; position:absolute; background:#fff; }
+  .pie::before { left:50%; top:0; bottom:0; width:3px; transform:translateX(-1.5px); }
+  .pie::after { top:50%; left:0; right:0; height:3px; transform:translateY(-1.5px); }
+  .frac { display:flex; flex-direction:column; align-items:center; color:#1E4FA3; font-weight:700; width:150px; }
+  .frac .n { font-size:86px; line-height:1; }
+  .frac .l { width:104px; height:6px; border-radius:3px; background:#1E4FA3; margin:10px 0 8px; }
+  .frac .d { font-size:86px; line-height:1; }
+  .slide .note { position:absolute; left:94px; top:634px; font-size:24px; color:#52637B; letter-spacing:.5px; }
+  .slide .note b { color:#1E4FA3; }
+  .slide .foot { position:absolute; right:74px; bottom:52px; font-size:19px; color:#95A2B5; letter-spacing:2px; }
+  .slide .mini { position:absolute; left:90px; bottom:52px; font-size:18px; color:#A0ACBE; letter-spacing:2px; }
+
+  /* ---------------- 贴边把手（默认右下，避开希沃工具条常驻区） ---------------- */
+  .handle {
+    position:absolute; right:0; bottom:104px; width:32px; height:122px;
+    background:rgba(255,255,255,.86); border:1px solid rgba(27,40,54,.13); border-right:0;
+    border-radius:11px 0 0 11px; box-shadow:-4px 6px 20px rgba(15,23,42,.18);
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px;
+    color:var(--primary); backdrop-filter:blur(4px);
+  }
+  .handle.left { right:auto; left:0; border-radius:0 11px 11px 0; border-left:0; border-right:1px solid rgba(27,40,54,.13); }
+  .hgrid { display:grid; grid-template-columns:repeat(3,4px); grid-template-rows:repeat(3,4px); gap:2px; }
+  .hgrid i { width:4px; height:4px; border-radius:1px; background:var(--primary); display:block; }
+  .htext { writing-mode:vertical-rl; font-size:12.5px; font-weight:700; letter-spacing:3px; }
+
+  /* ---------------- 浮层 ---------------- */
+  .dim { position:absolute; inset:0; background:rgba(9,16,30,.56); }
+  .panel {
+    position:absolute; inset:20px; background:var(--surface); border-radius:16px; overflow:hidden;
+    display:flex; flex-direction:column;
+    box-shadow:0 34px 90px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.35);
+  }
+  .phead {
+    height:54px; flex:none; background:#fff; border-bottom:1px solid var(--line);
+    display:grid; grid-template-columns:1fr auto 1fr; align-items:center; padding:0 16px 0 18px;
+  }
+  .hl { display:flex; align-items:center; gap:10px; min-width:0; }
+  .cls { font-size:16px; font-weight:700; letter-spacing:.2px; }
+  .vsep { width:1px; height:16px; background:var(--line); }
+  .period {
+    font-size:12.5px; font-weight:700; color:var(--pdark); background:var(--psoft);
+    border:1px solid var(--pborder); border-radius:99px; padding:3px 10px; white-space:nowrap;
+  }
+  .date { font-size:12px; color:var(--hint); white-space:nowrap; }
+  .seg { display:flex; background:#E9EEF3; border-radius:10px; padding:3px; gap:2px; }
+  .seg span {
+    height:35px; padding:0 24px; border-radius:8px; display:flex; align-items:center; justify-content:center;
+    font-size:14px; color:var(--muted); font-weight:500; min-width:88px;
+  }
+  .seg span.on {
+    background:#fff; color:var(--pdark); font-weight:700;
+    box-shadow:0 1px 4px rgba(15,23,42,.12); border:1px solid rgba(27,40,54,.06);
+  }
+  .hr { display:flex; align-items:center; justify-content:flex-end; gap:10px; }
+  .rec { font-size:12px; color:var(--body); background:#fff; border:1px solid var(--line); border-radius:99px; padding:5px 11px; white-space:nowrap; }
+  .rec b { color:var(--ink); font-weight:700; margin-left:4px; }
+  .back {
+    height:36px; padding:0 13px; border-radius:9px; background:var(--ink); color:#fff;
+    display:flex; align-items:center; gap:8px; font-size:13px; font-weight:700; white-space:nowrap;
+    box-shadow:0 2px 6px rgba(15,23,42,.22);
+  }
+  .back kbd {
+    font-family:inherit; font-size:10.5px; font-weight:700; color:#C9D3E0;
+    border:1px solid rgba(255,255,255,.32); border-radius:4px; padding:1px 5px; line-height:1.3;
+  }
+
+  .pbody { flex:1; display:flex; min-height:0; }
+  .main { flex:1; display:flex; flex-direction:column; min-width:0; }
+
+  .toolbar {
+    height:48px; flex:none; background:#fff; border-bottom:1px solid var(--line);
+    display:flex; align-items:center; justify-content:space-between; padding:0 16px;
+  }
+  .tb-left, .tb-right { display:flex; align-items:center; gap:8px; }
+  .tb-cap { font-size:11.5px; color:var(--hint); margin-right:2px; }
+  .pen {
+    height:32px; padding:0 13px; border-radius:8px; font-size:12.5px; font-weight:700;
+    display:flex; align-items:center; gap:6px; border:1px solid var(--edge); background:#fff; color:var(--body);
+  }
+  .pen i { width:7px; height:7px; border-radius:50%; display:block; }
+  .pen.on { background:var(--primary); border-color:var(--primary); color:#fff; box-shadow:0 2px 6px rgba(30,79,163,.28); }
+  .pen.ghost { border-color:transparent; background:transparent; color:var(--muted); font-weight:500; }
+  .stat { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); margin-left:10px; }
+  .stat b { color:var(--ink); font-weight:700; margin-left:2px; }
+  .stat i { width:7px; height:7px; border-radius:50%; display:block; }
+
+  .seats {
+    flex:1; min-height:0; padding:10px 16px; display:grid;
+    grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(6,1fr); gap:8px;
+  }
+  .seat {
+    position:relative; background:#fff; border:1px solid var(--edge); border-radius:10px;
+    padding:6px 8px 6px; display:flex; flex-direction:column; min-width:0;
+  }
+  .st-top { display:flex; align-items:center; justify-content:space-between; gap:4px; }
+  .gtag { font-size:8.5px; font-weight:700; padding:1px 4px; border-radius:4px; border:1px solid transparent; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:84px; line-height:1.45; }
+  .tier { font-size:9.5px; color:#7C8BA1; font-weight:700; flex:none; }
+  .s-name { font-size:17px; font-weight:600; text-align:center; margin-top:5px; letter-spacing:.5px; white-space:nowrap; }
+  .s-status { font-size:10.5px; font-weight:700; text-align:center; margin-top:auto; padding-bottom:1px; }
+  .s-status.ok { color:var(--success); }
+  .s-status.late { color:var(--warn); background:var(--ws); border:1px solid var(--wb); border-radius:7px; padding:1px 2px; margin:auto 8px 0; }
+  .s-status.leave { color:var(--pdark); background:var(--psoft); border:1px solid var(--pborder); border-radius:7px; padding:1px 2px; margin:auto 8px 0; }
+  .s-status.absent { color:var(--danger); background:var(--ds); border:1px solid var(--db); border-radius:7px; padding:1px 2px; margin:auto 8px 0; }
+  .seat.late { background:var(--ws); border-color:var(--wb); }
+  .seat.leave { background:var(--psoft); border-color:var(--pborder); }
+  .seat.absent { background:var(--ds); border-color:var(--db); }
+
+  .g0 { color:#1E4FA3; background:#E9EFF9; border-color:#C2D2E9; }
+  .g1 { color:#246E70; background:#E6F3F3; border-color:#B9DCDC; }
+  .g2 { color:#B45309; background:#FFF6E5; border-color:#F0DCB0; }
+  .g3 { color:#6B46C1; background:#F1ECFB; border-color:#D5C7F0; }
+  .g4 { color:#9D174D; background:#FCEEF4; border-color:#EFC6D8; }
+  .g5 { color:#475467; background:#EEF1F5; border-color:#D7DEE8; }
+  .g6 { color:#2E7D4F; background:#E8F3EC; border-color:#B7D6C4; }
+  .g7 { color:#B8552A; background:#FDF0EA; border-color:#F0CBB8; }
+
+  .pfoot {
+    height:34px; flex:none; display:flex; align-items:center; justify-content:space-between;
+    padding:0 18px; font-size:11px; color:var(--hint);
+  }
+  .pfoot b { color:var(--muted); font-weight:700; }
+  .pfoot .dot { display:inline-block; width:6px; height:6px; border-radius:50%; background:#2E9B5B; margin-right:5px; transform:translateY(-1px); }
+
+  /* ---------------- 点评：卡片状态 ---------------- */
+  .seat.sel { background:var(--psoft); border:1.5px solid var(--primary); box-shadow:0 2px 8px rgba(30,79,163,.16); }
+  .batch {
+    position:absolute; left:7px; bottom:7px; width:21px; height:21px; border-radius:50%;
+    background:var(--primary); color:#fff; font-size:11px; font-weight:700;
+    display:flex; align-items:center; justify-content:center; box-shadow:0 1px 4px rgba(30,79,163,.35);
+  }
+  .rbadge {
+    position:absolute; left:7px; bottom:7px; font-size:9.5px; font-weight:700;
+    padding:1px 5px; border-radius:5px; border:1px solid transparent; white-space:nowrap;
+  }
+  .rbadge.praise { color:var(--success); background:var(--ss); border-color:var(--sb); }
+  .rbadge.remind { color:var(--warn); background:var(--ws); border-color:var(--wb); }
+  .seat.rev .s-name { margin-top:7px; font-size:16px; }
+
+  .rb-btn {
+    height:34px; padding:0 12px; border-radius:8px; border:1px solid var(--edge); background:#fff;
+    font-size:12.5px; font-weight:700; color:var(--body); display:flex; align-items:center; gap:6px; white-space:nowrap;
+  }
+  .rb-btn.soft { background:var(--psoft); border-color:var(--pborder); color:var(--pdark); }
+  .rb-btn .k { font-size:10.5px; font-weight:700; color:var(--muted); margin-left:2px; }
+  .tb-hint { font-size:11.5px; color:var(--hint); margin-left:6px; }
+
+  /* ---------------- 点评右侧面板 ---------------- */
+  .rpanel {
+    width:302px; flex:none; background:#fff; border-left:1px solid var(--line);
+    padding:14px 14px 12px; display:flex; flex-direction:column; min-height:0;
+  }
+  .rp-title { display:flex; align-items:baseline; justify-content:space-between; }
+  .rp-title h3 { font-size:15px; font-weight:700; letter-spacing:.2px; }
+  .rp-title h3 span { color:var(--primary); font-weight:700; }
+  .rp-clear { font-size:11.5px; color:var(--muted); }
+  .rp-names { font-size:11.5px; color:var(--muted); margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rp-names b { color:var(--body); font-weight:700; }
+  .rp-sec { margin-top:11px; }
+  .rp-lbl { font-size:11px; color:var(--hint); margin-bottom:5px; letter-spacing:.3px; }
+  .seg2 { display:flex; background:#EEF2F6; border-radius:9px; padding:3px; gap:3px; }
+  .seg2 span { flex:1; height:33px; border-radius:7px; display:flex; align-items:center; justify-content:center; gap:5px; font-size:13px; font-weight:700; color:var(--muted); }
+  .seg2 span.on-p { background:#fff; color:var(--success); box-shadow:0 1px 3px rgba(15,23,42,.12); }
+  .seg2 span.on-r { background:#fff; color:var(--warn); box-shadow:0 1px 3px rgba(15,23,42,.12); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { font-size:11.5px; padding:5px 9px; border-radius:7px; border:1px solid var(--edge); color:var(--body); background:#fff; white-space:nowrap; }
+  .chip.on { background:var(--psoft); border-color:var(--primary); color:var(--pdark); font-weight:700; }
+  .stepper { display:flex; align-items:center; gap:10px; }
+  .stepper .pm { width:31px; height:31px; border-radius:8px; border:1px solid var(--edge); background:#fff; display:flex; align-items:center; justify-content:center; font-size:17px; font-weight:700; color:var(--body); }
+  .stepper .val { font-size:19px; font-weight:700; min-width:66px; text-align:center; }
+  .stepper .val small { font-size:11px; color:var(--muted); font-weight:500; margin-left:3px; }
+  .stepper .range { font-size:10.5px; color:var(--hint); }
+  .ta {
+    height:86px; border:1px solid var(--edge); border-radius:9px; background:#fff; padding:8px 10px;
+    font-size:12.5px; color:var(--hint); line-height:1.6;
+  }
+  .rp-submit {
+    height:42px; border-radius:10px; background:var(--primary); color:#fff; font-size:14px; font-weight:700;
+    display:flex; align-items:center; justify-content:center; margin-top:12px;
+    box-shadow:0 3px 9px rgba(30,79,163,.28); letter-spacing:.3px;
+  }
+  .rp-note { margin-top:9px; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:7px 9px; font-size:11px; color:var(--muted); line-height:1.6; }
+  .rp-foot { margin-top:auto; font-size:10.5px; color:var(--hint); line-height:1.6; padding-top:8px; border-top:1px dashed var(--line); }
+
+  /* ---------------- 提示条 / toast ---------------- */
+  .hintbar {
+    position:absolute; left:42px; bottom:40px; height:40px; padding:0 16px; border-radius:10px;
+    background:rgba(15,23,42,.8); color:#fff; font-size:12.5px; display:flex; align-items:center; gap:9px;
+    box-shadow:0 8px 24px rgba(0,0,0,.28); backdrop-filter:blur(4px);
+  }
+  .hintbar kbd { font-family:inherit; font-size:11px; font-weight:700; background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.3); border-radius:4px; padding:1px 6px; }
+  .hintbar em { font-style:normal; color:#B9C6D8; font-size:11.5px; margin-left:2px; }
+  .toast-ok {
+    position:absolute; left:50%; bottom:46px; transform:translateX(-50%); height:42px; padding:0 18px;
+    border-radius:10px; background:rgba(255,255,255,.96); border:1px solid var(--line);
+    box-shadow:0 12px 34px rgba(15,23,42,.2); display:flex; align-items:center; gap:8px;
+    font-size:13px; color:var(--body); font-weight:600;
+  }
+  .toast-ok i { width:8px; height:8px; border-radius:50%; background:#2E9B5B; display:block; }
+
+  .doc-foot { font-size:11.5px; color:var(--muted); line-height:1.8; border-top:1px solid #D5DCE8; padding-top:11px; }
+  .doc-foot b { color:var(--body); }
+
+  /* ---------------- v0.2：把手位置与避让示意图 ---------------- */
+  .map { position:absolute; inset:0; background:linear-gradient(180deg,#F7F9FC,#EEF3F9); }
+  .map .gridlines {
+    position:absolute; inset:0;
+    background-image:linear-gradient(rgba(27,40,54,.045) 1px, transparent 1px),linear-gradient(90deg, rgba(27,40,54,.045) 1px, transparent 1px);
+    background-size:48px 48px;
+  }
+  .map .mtitle { position:absolute; left:56px; top:44px; }
+  .map .mtitle .k { font-size:12px; font-weight:700; color:var(--primary); letter-spacing:.5px; margin-bottom:6px; }
+  .map .mtitle h2 { font-size:25px; letter-spacing:.2px; }
+  .map .mtitle p { font-size:13px; color:var(--muted); margin-top:6px; }
+  .zone {
+    position:absolute; border-radius:12px; border:1.6px dashed #D97757; background:rgba(217,119,87,.08);
+    display:flex; align-items:center; justify-content:center; text-align:center;
+    color:#B4492B; font-size:12px; font-weight:700; line-height:1.65; padding:8px;
+  }
+  .zone small { display:block; font-weight:500; color:#B86B52; font-size:11px; margin-top:2px; }
+  .zone .zin { display:block; }
+  .zone-r { right:0; top:170px; width:124px; height:210px; border-radius:14px 0 0 14px; border-right:0; font-size:11px; letter-spacing:0; }
+  .zone-b { left:50%; transform:translateX(-50%); bottom:0; width:520px; height:66px; border-radius:14px 14px 0 0; border-bottom:0; }
+  .slidearea {
+    position:absolute; left:150px; top:160px; width:770px; height:360px;
+    border:1.5px dashed #C7D3E3; border-radius:14px; background:rgba(255,255,255,.42);
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px;
+  }
+  .slidearea .big { font-size:21px; font-weight:700; color:#A9B6C7; letter-spacing:5px; }
+  .slidearea .small { font-size:11.5px; color:#B3C0D0; letter-spacing:1px; }
+  .okzone {
+    position:absolute; right:0; bottom:104px; width:32px; height:122px; border-radius:11px 0 0 11px;
+    background:var(--primary); color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px;
+    box-shadow:0 8px 22px rgba(30,79,163,.32);
+  }
+  .okzone .hgrid i { background:#fff; }
+  .okzone .htext { color:#fff; }
+  .callout {
+    position:absolute; background:#fff; border:1px solid var(--line); border-radius:10px; padding:9px 12px;
+    box-shadow:0 8px 24px rgba(15,23,42,.09); font-size:12px; color:var(--body); line-height:1.6;
+  }
+  .callout b { color:var(--ink); }
+  .callout .tag { display:inline-block; font-size:10.5px; font-weight:700; color:var(--pdark); background:var(--psoft); border:1px solid var(--pborder); border-radius:5px; padding:1px 6px; margin-right:6px; }
+  .dot-line { position:absolute; height:1.5px; background:#9FB3CF; }
+  .dashbox {
+    position:absolute; width:32px; height:96px; border-radius:10px; border:1.6px dashed #7F97B8;
+    background:rgba(30,79,163,.06); display:flex; align-items:center; justify-content:center; color:#3D5B85;
+    font-size:10.5px; font-weight:700; writing-mode:vertical-rl; letter-spacing:2px;
+  }
+  .pin {
+    position:absolute; width:24px; height:24px; border-radius:50%; background:var(--ink); color:#fff;
+    font-size:11.5px; font-weight:700; display:flex; align-items:center; justify-content:center;
+    box-shadow:0 3px 10px rgba(15,23,42,.28);
+  }
+  .legendbar {
+    position:absolute; left:56px; bottom:38px; display:flex; gap:10px;
+  }
+  .legendbar span { font-size:11.5px; color:var(--muted); background:#fff; border:1px solid var(--line); border-radius:99px; padding:4px 10px; }
+  .legendbar b { color:var(--body); }
+</style>
+</head>
+<body>
+<div class="doc">
+  <div class="doc-head">
+    <div class="kicker">班级公布栏 · 课堂浮层（已按推荐参数定稿 · 方案讨论，不改现有座位表页）</div>
+    <h1>课件展示时，一键调出座位表做考勤与点评</h1>
+    <div class="sub">
+      已定参数：<b>热键 Ctrl+Alt+S（可改键）</b> · <b>90% 圆角浮层</b> · <b>完整三页（座位表 / 考勤 / 点评）+ 抽人 / 统一评价 / 小组得分</b>；收起：<b>Esc</b> / 再按热键 / 点「返回课件」。
+      <b>PPT 不最小化、不退出放映、不闪桌面</b>，收起后停在原来那一页。<br>
+      v0.2 重点：把手默认从右侧中段移到<b>右下贴边</b>（避开希沃手写 / 计时工具条常驻区），且<b>可拖动、记忆位置、可关闭</b>（关闭后只用热键）。
+    </div>
+    <div class="tagline"><span>1366×768 基准</span><span>效果图 v0.2</span><span>方案讨论稿 · 未动代码</span></div>
+  </div>
+
+  <!-- ① PPT 放映中 -->
+  <div class="frame">
+    <div class="cap"><span class="no">1</span><span class="t">PPT 正常放映中</span><span class="d">把手默认在右下贴边（避开希沃工具条常驻区），只有 32px 宽、不挡课件；首次使用给一条 3 秒提示，不改变 PPT 放映状态</span></div>
+    <div class="screen">
+      <div class="slide">
+        <div class="blob1"></div><div class="blob2"></div>
+        <div class="bar"></div>
+        <div class="tag">数学 · 三年级</div>
+        <h1>分数的初步认识</h1>
+        <div class="sub">第 3 课时 · 认识几分之一</div>
+        <div class="figs">
+          <div class="pie"></div>
+          <div class="frac"><div class="n">1</div><div class="l"></div><div class="d">4</div></div>
+        </div>
+        <div class="note">把一个圆平均分成 4 份，其中的 1 份就是它的<b>四分之一</b>。</div>
+        <div class="mini">三年级上册 · 第八单元</div>
+        <div class="foot">12 / 24</div>
+      </div>
+      <div class="handle">
+        <span class="hgrid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="htext">座位表</span>
+      </div>
+      <div class="hintbar">课堂模式已就绪 · 按 <kbd>Ctrl + Alt + S</kbd> 或点右下角把手呼出座位表 <em>（把手可拖动换位 / 可隐藏，首次提示约 3 秒后淡出）</em></div>
+    </div>
+  </div>
+
+  <!-- ② 把手位置与避让（v0.2 新增） -->
+  <div class="frame">
+    <div class="cap"><span class="no">2</span><span class="t">把手位置与避让（示意）</span><span class="d">让开希沃手写 / 计时工具条的常驻区：默认移到右下贴边；仍可拖动换位、记忆位置，或干脆关掉只用热键</span></div>
+    <div class="screen">
+      <div class="map">
+        <div class="gridlines"></div>
+        <div class="mtitle">
+          <div class="k">ENTRANCE &amp; AVOIDANCE</div>
+          <h2>不跟希沃抢位置：主入口是热键，把手只是可选辅助</h2>
+          <p>下图为 1366×768 示意，希沃工具条的精确位置以你教室实机为准；原则是把手默认不落在它们上面，且随时可拖走 / 可关。</p>
+        </div>
+
+        <div class="slidearea">
+          <div class="big">课件内容区</div>
+          <div class="small">把手与浮层都只贴边角，不占中间 · 不打断放映</div>
+        </div>
+
+        <div class="zone zone-r"><span class="zin">希沃悬浮工具条<br>常见占用区<small>手写 · 计时 · 批注 等</small></span></div>
+        <div class="zone zone-b"><span class="zin">希沃白板底部书写工具条常见区<small>选择 · 笔 · 橡皮 · 更多</small></span></div>
+
+        <div class="dashbox" style="left:0; bottom:150px; height:96px;">可拖</div>
+        <div class="okzone">
+          <span class="hgrid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="htext">座位表</span>
+        </div>
+
+        <div class="callout" style="right:44px; top:424px; width:300px;">
+          <span class="tag">① 默认位</span><b>右下贴边</b>（距底 104px，32px 窄条）<br>
+          避开右侧中段与底部中央的希沃工具条；只在课件类窗口在前台时出现，回到班级公布栏自动隐藏。
+        </div>
+        <div class="callout" style="left:50px; top:500px; width:312px;">
+          <span class="tag">② 可拖动</span>按住把手拖到顺手位置，松手就近吸边并<b>记住位置</b>（左 / 右、任意高度），下次还在那。
+        </div>
+
+        <div class="legendbar" style="left:50px; top:626px; bottom:auto; flex-direction:column; align-items:flex-start; gap:8px;">
+          <span><b>③ 可关闭：</b>设置 / 把手右键 →「隐藏把手」，只保留热键 Ctrl+Alt+S（随时呼出 · Esc 收起）</span>
+          <span><b>④ 不抢手势：</b>把手不吸附在屏幕正中，避开希沃工具栏后，批注 / 手写时不容易误触</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 考勤浮层 -->
+  <div class="frame">
+    <div class="cap"><span class="no">3</span><span class="t">呼出浮层 · 考勤</span><span class="d">课件被半透明暗底压住但没有退出放映；浮层内按现有「标记笔 + 点座位卡」方式打考勤，座位卡更大、适合触屏</span></div>
+    <div class="screen">
+      <div class="slide">
+        <div class="blob1"></div><div class="blob2"></div>
+        <div class="bar"></div>
+        <div class="tag">数学 · 三年级</div>
+        <h1>分数的初步认识</h1>
+        <div class="sub">第 3 课时 · 认识几分之一</div>
+        <div class="figs"><div class="pie"></div><div class="frac"><div class="n">1</div><div class="l"></div><div class="d">4</div></div></div>
+        <div class="note">把一个圆平均分成 4 份，其中的 1 份就是它的<b>四分之一</b>。</div>
+        <div class="mini">三年级上册 · 第八单元</div>
+        <div class="foot">12 / 24</div>
+      </div>
+      <div class="dim"></div>
+      <div class="panel">
+        <div class="phead">
+          <div class="hl">
+            <span class="cls">八年级(2)班</span><span class="vsep"></span>
+            <span class="period">第 3 节 · 数学</span><span class="date">12月25日 周五</span>
+          </div>
+          <div class="seg"><span>座位表</span><span class="on">考勤</span><span>点评</span></div>
+          <div class="hr">
+            <span class="rec">记录人<b>电教管理员</b></span>
+            <span class="back">← 返回课件<kbd>Esc</kbd></span>
+          </div>
+        </div>
+        <div class="pbody">
+          <div class="main">
+            <div class="toolbar">
+              <div class="tb-left">
+                <span class="tb-cap">标记笔</span>
+                <span class="pen on"><i style="background:#fff"></i>✓ 出勤</span>
+                <span class="pen"><i style="background:#E9A23B"></i>迟到</span>
+                <span class="pen"><i style="background:#1E4FA3"></i>请假</span>
+                <span class="pen"><i style="background:#C0392B"></i>缺勤</span>
+                <span class="pen ghost">↻ 循环切换</span>
+              </div>
+              <div class="tb-right">
+                <span class="stat"><i style="background:#2E9B5B"></i>出勤<b>45</b></span>
+                <span class="stat"><i style="background:#E9A23B"></i>迟到<b>1</b></span>
+                <span class="stat"><i style="background:#1E4FA3"></i>请假<b>1</b></span>
+                <span class="stat"><i style="background:#C0392B"></i>缺勤<b>1</b></span>
+              </div>
+            </div>
+            <div class="seats" id="attGrid"></div>
+            <div class="pfoot">
+              <span><span class="dot"></span><b>已自动保存 16:42</b> · 第 3 节 数学 · 记录人 电教管理员</span>
+              <span>点座位卡按当前标记笔打卡 · Esc 或再按 Ctrl+Alt+S 收起，课件留在当前页</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ 点评浮层 -->
+  <div class="frame">
+    <div class="cap"><span class="no">4</span><span class="t">同一浮层切到「点评」</span><span class="d">右侧拉出点评卡，本批勾选、抽人、统一评价、小组得分全部沿用原座位表页；收起后回到同一张课件</span></div>
+    <div class="screen">
+      <div class="slide">
+        <div class="blob1"></div><div class="blob2"></div>
+        <div class="bar"></div>
+        <div class="tag">数学 · 三年级</div>
+        <h1>分数的初步认识</h1>
+        <div class="sub">第 3 课时 · 认识几分之一</div>
+        <div class="figs"><div class="pie"></div><div class="frac"><div class="n">1</div><div class="l"></div><div class="d">4</div></div></div>
+        <div class="note">把一个圆平均分成 4 份，其中的 1 份就是它的<b>四分之一</b>。</div>
+        <div class="mini">三年级上册 · 第八单元</div>
+        <div class="foot">12 / 24</div>
+      </div>
+      <div class="dim"></div>
+      <div class="panel">
+        <div class="phead">
+          <div class="hl">
+            <span class="cls">八年级(2)班</span><span class="vsep"></span>
+            <span class="period">第 3 节 · 数学</span><span class="date">12月25日 周五</span>
+          </div>
+          <div class="seg"><span>座位表</span><span>考勤</span><span class="on">点评</span></div>
+          <div class="hr">
+            <span class="rec">记录人<b>电教管理员</b></span>
+            <span class="back">← 返回课件<kbd>Esc</kbd></span>
+          </div>
+        </div>
+        <div class="pbody">
+          <div class="main">
+            <div class="toolbar">
+              <div class="tb-left">
+                <span class="rb-btn soft">随机抽人<span class="k">1 人 ▾</span></span>
+                <span class="rb-btn">按小组抽<span class="k">全班 ▾</span></span>
+                <span class="rb-btn">统一评价</span>
+                <span class="tb-hint">点卡片选人加入本批 · 再点一次取消</span>
+              </div>
+              <div class="tb-right">
+                <span class="rb-btn">卡片点评</span>
+                <span class="rb-btn">小组得分</span>
+              </div>
+            </div>
+            <div class="seats" id="revGrid"></div>
+            <div class="pfoot">
+              <span><span class="dot"></span><b>已自动保存 16:43</b> · 第 3 节 数学 · 抽人 / 点评沿用现有规则</span>
+              <span>Esc 或再按 Ctrl+Alt+S 收起，课件留在当前页</span>
+            </div>
+          </div>
+          <div class="rpanel">
+            <div class="rp-title"><h3>点评卡 · 本批 <span>3 人</span></h3><span class="rp-clear">清空</span></div>
+            <div class="rp-names">刘诗语 · 郑雨萱 · 曾欣怡</div>
+            <div class="rp-sec">
+              <div class="seg2"><span class="on-p">表扬</span><span>提醒</span></div>
+            </div>
+            <div class="rp-sec">
+              <div class="rp-lbl">标签</div>
+              <div class="chips">
+                <span class="chip on">积极发言</span><span class="chip">作业优秀</span><span class="chip">进步明显</span>
+                <span class="chip">乐于助人</span><span class="chip">声音洪亮</span><span class="chip">走神</span><span class="chip">未交作业</span>
+              </div>
+            </div>
+            <div class="rp-sec">
+              <div class="rp-lbl">分值</div>
+              <div class="stepper"><span class="pm">−</span><span class="val">2<small>分</small></span><span class="pm">＋</span><span class="range">1 ~ 10 分</span></div>
+            </div>
+            <div class="rp-sec">
+              <div class="rp-lbl">评语（可选）</div>
+              <div class="ta">加一句评语…</div>
+            </div>
+            <div class="rp-submit">提交点评（3 人）</div>
+            <div class="rp-note">提交后 3 人各 <b>+2 分</b>，写入本节点评记录；座位卡上的表扬角标同步更新。</div>
+            <div class="rp-foot">抽人动画、按小组抽、统一评价、小组得分均沿用原座位表页，浮层里不用重新学。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ⑤ 返回课件 -->
+  <div class="frame">
+    <div class="cap"><span class="no">5</span><span class="t">收起浮层，回到同一页课件</span><span class="d">Esc / 再按热键 / 点「返回课件」：浮层直接隐藏，PPT 仍是放映状态、停在第 12 页，动画与计时不中断</span></div>
+    <div class="screen">
+      <div class="slide">
+        <div class="blob1"></div><div class="blob2"></div>
+        <div class="bar"></div>
+        <div class="tag">数学 · 三年级</div>
+        <h1>分数的初步认识</h1>
+        <div class="sub">第 3 课时 · 认识几分之一</div>
+        <div class="figs"><div class="pie"></div><div class="frac"><div class="n">1</div><div class="l"></div><div class="d">4</div></div></div>
+        <div class="note">把一个圆平均分成 4 份，其中的 1 份就是它的<b>四分之一</b>。</div>
+        <div class="mini">三年级上册 · 第八单元</div>
+        <div class="foot">12 / 24</div>
+      </div>
+      <div class="handle">
+        <span class="hgrid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="htext">座位表</span>
+      </div>
+      <div class="toast-ok"><i></i>已返回课件 · 仍在放映第 12 页，未退出放映</div>
+    </div>
+  </div>
+
+  <div class="doc-foot">
+    <b>说明：</b>本页为方案讨论稿，只画交互与版式，未修改任何代码。① 贴边把手默认在右下、只有 32px 宽，仅在「其他程序（课件）位于前台」时出现，切回班级公布栏主窗自动隐藏；
+    ② 把手可拖动换位并记忆位置，也可在设置 / 右键里关闭（只保留全局热键 Ctrl+Alt+S），不占用希沃手写 / 计时工具条的常驻位；
+    ③ ④ 浮层内直接宿主现有座位表页，顶栏换成「班级 / 节次 / 记录人 + 返回课件」，其余考勤、点评、抽人、统一评价、小组得分逻辑与桌面端完全一致；⑤ 收起不切窗口、不退出 PPT。
+  </div>
+</div>
+
+<script>
+  const names = [
+    "陈晓明","李思远","王雨桐","张子涵","刘诗语","赵一诺","周子轩","吴雨泽",
+    "郑欣怡","孙浩然","徐嘉怡","马俊熙","朱梓涵","胡佳宁","郭子墨","何欣妍",
+    "高浩然","林诗涵","罗嘉豪","郑雨萱","梁子轩","谢欣怡","宋佳琪","唐浩宇",
+    "许诗琪","韩子涵","冯俊杰","邓雨晴","曹梓萱","彭浩然","曾欣怡","萧子轩",
+    "田佳怡","董俊豪","袁诗涵","潘雨泽","于欣妍","蒋子豪","蔡雨桐","余佳琪",
+    "杜浩然","叶诗琪","程俊熙","苏欣怡","魏子墨","吕雨萱","丁佳宁","任浩宇"
+  ];
+  const groups = ["火箭组","超级火箭队","3组","4组","5组","6组","7组","8组"];
+  const attMap = { 12:"late", 23:"leave", 36:"absent" };
+  const attText = { late:"迟到", leave:"请假", absent:"缺勤" };
+  const praiseMap = { 9:2, 15:1, 22:1, 27:3, 33:2, 41:1 };
+  const remindMap = { 15:1, 33:2 };
+  const batchMap = { 4:1, 19:2, 30:3 };
+
+  const attGrid = document.getElementById("attGrid");
+  const revGrid = document.getElementById("revGrid");
+
+  names.forEach((nm, i) => {
+    const g = Math.floor(i / 6), tier = (i % 6) + 1;
+
+    // 考勤卡
+    const st = attMap[i] || "present";
+    const a = document.createElement("div");
+    a.className = "seat" + (st === "present" ? "" : " " + st);
+    a.innerHTML =
+      '<div class="st-top"><span class="gtag g' + g + '">' + groups[g] + '</span><span class="tier">' + tier + '号</span></div>' +
+      '<div class="s-name">' + nm + '</div>' +
+      '<div class="s-status ' + (st === "present" ? "ok" : st) + '">' + (st === "present" ? "✓ 出勤" : attText[st]) + '</div>';
+    attGrid.appendChild(a);
+
+    // 点评卡
+    const sel = batchMap[i];
+    const r = document.createElement("div");
+    r.className = "seat rev" + (sel ? " sel" : "");
+    let bottom = "";
+    if (sel) bottom = '<span class="batch">' + sel + '</span>';
+    else if (praiseMap[i] && remindMap[i]) bottom = '<span class="rbadge praise">表扬 ' + praiseMap[i] + '</span>';
+    else if (praiseMap[i]) bottom = '<span class="rbadge praise">表扬 ' + praiseMap[i] + '</span>';
+    else if (remindMap[i]) bottom = '<span class="rbadge remind">提醒 ' + remindMap[i] + '</span>';
+    r.innerHTML =
+      '<div class="st-top"><span class="gtag g' + g + '">' + groups[g] + '</span><span class="tier">' + tier + '号</span></div>' +
+      '<div class="s-name">' + nm + '</div>' + bottom;
+    revGrid.appendChild(r);
+  });
+</script>
+</body>
+</html>

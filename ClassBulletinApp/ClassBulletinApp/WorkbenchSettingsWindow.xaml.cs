@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -168,7 +168,7 @@ public partial class WorkbenchSettingsWindow : Window
         var win = new ModuleManagerWindow { Owner = this };
         var changed = win.ShowDialog() == true;
         if (changed && !_classroom)
-            TxtFootNote.Text = "模块开关已保存；成绩中心与黑板入口会随启停显隐，本机成绩数据、黑板配置与笔迹始终保留。";
+            TxtFootNote.Text = "模块开关已保存；成绩中心、黑板与座位表入口会随启停显隐，本机成绩数据、黑板配置与笔迹、座位表数据始终保留。";
     }
 
     private void BtnRestore_Click(object sender, RoutedEventArgs e)

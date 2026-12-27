@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -105,16 +107,21 @@ public static class GradeStore
         }
         catch
         {
-            // 坏文件：尝试最近备份
-            for (int i = 1; i <= 5 && book == null; i++)
+            // 坏文件：尝试最近备份（优先 gzip，兼容旧明文）
+            for (int i = 1; i <= 10 && book == null; i++)
             {
-                var bak = Path.Combine(DataDir, $"grades.bak-{i}");
-                try
+                foreach (var suffix in new[] { ".gz", "" })
                 {
-                    if (!File.Exists(bak)) continue;
-                    book = JsonSerializer.Deserialize<GradeBook>(File.ReadAllText(bak, Encoding.UTF8), JsonOpt);
+                    var bak = Path.Combine(DataDir, $"grades.bak-{i}{suffix}");
+                    try
+                    {
+                        if (!File.Exists(bak)) continue;
+                        var text = suffix == ".gz" ? ReadGzip(bak) : File.ReadAllText(bak, Encoding.UTF8);
+                        book = JsonSerializer.Deserialize<GradeBook>(text, JsonOpt);
+                        if (book != null) break;
+                    }
+                    catch { }
                 }
-                catch { }
             }
         }
         if (book == null) book = NewBook();
@@ -313,21 +320,122 @@ public static class GradeStore
         };
     }
 
+    public static string ReadGzip(string path)
+    {
+        using var fs = File.OpenRead(path);
+        using var gz = new GZipStream(fs, CompressionMode.Decompress);
+        using var sr = new StreamReader(gz, Encoding.UTF8);
+        return sr.ReadToEnd();
+    }
+
+    static void WriteGzip(string src, string dst)
+    {
+        var tmp = dst + ".tmp";
+        using (var input = File.OpenRead(src))
+        using (var output = File.Create(tmp))
+        using (var gz = new GZipStream(output, CompressionLevel.Optimal))
+            input.CopyTo(gz);
+        File.Move(tmp, dst, true);
+    }
+
+    static string TextHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    static string BackupContentHash(string path)
+    {
+        var text = path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+            ? ReadGzip(path) : File.ReadAllText(path, Encoding.UTF8);
+        return TextHash(text);
+    }
+
+    static List<(int Index, string Path, bool Gz)> BackupFiles()
+    {
+        try
+        {
+            if (!Directory.Exists(DataDir)) return new();
+            return Directory.GetFiles(DataDir, "grades.bak-*")
+                .Select(p => (Index: GradeBackupParticipant.GradeBackupIndex(p),
+                              Path: p,
+                              Gz: p.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)))
+                .GroupBy(x => x.Index)
+                .Select(g => g.OrderByDescending(x => x.Gz ? 1 : 0).First())
+                .OrderBy(x => x.Index)
+                .ToList();
+        }
+        catch { return new(); }
+    }
+
+    /// <summary>
+    /// 成绩备份：内容未变化不滚动；按策略份数 / 容量上限轮转，优先 gzip 压缩副本。
+    /// 保持「先 Backup 再原子写主文件」顺序，备份的始终是上一版有效数据。
+    /// </summary>
     public static void Backup()
     {
         try
         {
             if (!File.Exists(GradePath)) return;
             Directory.CreateDirectory(DataDir);
-            var old5 = Path.Combine(DataDir, "grades.bak-5");
-            if (File.Exists(old5)) File.Delete(old5);
-            for (int i = 4; i >= 1; i--)
+            var policy = Store.GetBackupPolicy();
+
+            var currentHash = TextHash(File.ReadAllText(GradePath, Encoding.UTF8));
+            var files = BackupFiles();
+            if (files.Count > 0 && string.Equals(currentHash, BackupContentHash(files[0].Path), StringComparison.OrdinalIgnoreCase))
+                return;   // 内容与最新备份一致，不产生冗余滚动
+
+            // 同序号同时存在明文与 gzip 时清掉明文
+            try
             {
-                var src = Path.Combine(DataDir, $"grades.bak-{i}");
-                var dst = Path.Combine(DataDir, $"grades.bak-{i + 1}");
-                if (File.Exists(src)) File.Move(src, dst, true);
+                foreach (var p in Directory.GetFiles(DataDir, "grades.bak-*"))
+                    if (!p.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(p + ".gz")) File.Delete(p);
             }
-            File.Copy(GradePath, Path.Combine(DataDir, "grades.bak-1"), true);
+            catch { }
+
+            int keep = Math.Max(1, policy.GradeKeepCount);
+            files = BackupFiles();
+            // 超出份数：从最旧开始删除
+            foreach (var f in files.Where(f => f.Index >= keep))
+            {
+                try { File.Delete(f.Path); } catch { }
+            }
+            // 剩余槽位后移一位（统一落成 gzip）
+            files = BackupFiles().OrderByDescending(f => f.Index).ToList();
+            foreach (var f in files)
+            {
+                var dst = Path.Combine(DataDir, $"grades.bak-{f.Index + 1}.gz");
+                try
+                {
+                    if (f.Gz && f.Path.Equals(dst, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (f.Gz) File.Move(f.Path, dst, true);
+                    else { WriteGzip(f.Path, dst); File.Delete(f.Path); }
+                }
+                catch { }
+            }
+
+            var bak1 = Path.Combine(DataDir, policy.GradeGzip ? "grades.bak-1.gz" : "grades.bak-1");
+            var other = Path.Combine(DataDir, policy.GradeGzip ? "grades.bak-1" : "grades.bak-1.gz");
+            try { if (File.Exists(other)) File.Delete(other); } catch { }
+            if (policy.GradeGzip) WriteGzip(GradePath, bak1);
+            else
+            {
+                var tmp = bak1 + ".tmp";
+                File.Copy(GradePath, tmp, true);
+                File.Move(tmp, bak1, true);
+            }
+
+            // 容量上限：从最旧开始删，至少保留 1 份
+            var after = BackupFiles();
+            long total = after.Sum(f => { try { return new FileInfo(f.Path).Length; } catch { return 0L; } });
+            foreach (var f in after.OrderByDescending(f => f.Index).Skip(1))
+            {
+                if (total <= policy.GradeMaxBytes) break;
+                try
+                {
+                    long sz = new FileInfo(f.Path).Length;
+                    File.Delete(f.Path);
+                    total -= sz;
+                }
+                catch { }
+            }
         }
         catch { }
     }

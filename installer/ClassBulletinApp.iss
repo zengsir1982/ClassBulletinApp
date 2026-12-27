@@ -3,7 +3,7 @@
 ; 前置：先执行 publish，生成 ..\dist\portable 目录
 
 #define MyAppName      "班级公布栏"
-#define MyAppVersion   "1.0.56"
+#define MyAppVersion   "1.0.57"
 #define MyAppPublisher "逆流的鱼"
 #define MyAppURL       ""
 #define MyAppExeName   "ClassBulletinApp.exe"
@@ -53,6 +53,7 @@ Name: "startonlogin"; Description: "开机自动启动"; GroupDescription: "启�
 ; v1.7：内置可选模块（默认勾选；取消勾选只是不启用入口，不删除成绩 / 黑板数据，装完也能在「设置模块 → 模块管理」里打开）
 Name: "modgrade"; Description: "成绩中心（成绩录入 / 导入 / 统计 / 成长轨迹）"; GroupDescription: "可选模块:"
 Name: "modboard"; Description: "黑板（涂鸦板：便签 / 作业 / 手写 / 多板管理）"; GroupDescription: "可选模块:"
+Name: "modseat"; Description: "座位表（考勤 / 点评 / 随机抽人 / 座位包下发）"; GroupDescription: "可选模块:"
 
 [Files]
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -70,13 +71,21 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 ; 安装时模块选择种子（逗号分隔的启用模块 ID）。程序首次启动写入 settings.json 的 EnabledModules；
 ; 之后以「设置模块 → 模块管理」里的运行时启停为准，重装 / 升级不会覆盖教师已改的开关。
 Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
-    ValueData: "grades,board"; Flags: uninsdeletevalue; Tasks: modgrade modboard
+    ValueData: "grades,board,seat"; Flags: uninsdeletevalue; Tasks: modgrade and modboard and modseat
 Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
-    ValueData: "grades"; Flags: uninsdeletevalue; Tasks: modgrade and not modboard
+    ValueData: "grades,board"; Flags: uninsdeletevalue; Tasks: modgrade and modboard and not modseat
 Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
-    ValueData: "board"; Flags: uninsdeletevalue; Tasks: not modgrade and modboard
+    ValueData: "grades,seat"; Flags: uninsdeletevalue; Tasks: modgrade and not modboard and modseat
 Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
-    ValueData: ""; Flags: uninsdeletevalue; Tasks: not modgrade and not modboard
+    ValueData: "grades"; Flags: uninsdeletevalue; Tasks: modgrade and not modboard and not modseat
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: "board,seat"; Flags: uninsdeletevalue; Tasks: not modgrade and modboard and modseat
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: "board"; Flags: uninsdeletevalue; Tasks: not modgrade and modboard and not modseat
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: "seat"; Flags: uninsdeletevalue; Tasks: not modgrade and not modboard and modseat
+Root: HKCU; Subkey: "Software\ClassBulletinApp"; ValueType: string; ValueName: "InstalledModules"; \
+    ValueData: ""; Flags: uninsdeletevalue; Tasks: not modgrade and not modboard and not modseat
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent

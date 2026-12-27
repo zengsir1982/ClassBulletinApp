@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -33,6 +33,8 @@ public class UpdateReceiptWindow : Window
     Wpf.Button _aliasSave = new();
 
     List<UpdateReceiptService.DeviceStatus> _devices = new();
+    List<UpdateReceiptService.DeviceStatus> _visible = new();
+    Wpf.CheckBox _showArchived = new();
 
     /// <summary>
     /// r263：认班变更回执（status/c-*.json）。只有真的改过班的机器才有，
@@ -96,6 +98,7 @@ public class UpdateReceiptWindow : Window
     void ShowEmptyState()
     {
         _devices = new List<UpdateReceiptService.DeviceStatus>();
+        _visible = new List<UpdateReceiptService.DeviceStatus>();
         _ckList = new List<ClassKeyReceiptService.DeviceEntry>();
         _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>();
         _list.Items.Clear();
@@ -139,6 +142,7 @@ public class UpdateReceiptWindow : Window
         catch (Exception ex)
         {
             _devices = new List<UpdateReceiptService.DeviceStatus>();
+            _visible = new List<UpdateReceiptService.DeviceStatus>();
             _ckList = new List<ClassKeyReceiptService.DeviceEntry>();
             _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>();
             _list.Items.Clear();
@@ -168,6 +172,7 @@ public class UpdateReceiptWindow : Window
         catch (Exception ex)
         {
             _devices = new List<UpdateReceiptService.DeviceStatus>();
+            _visible = new List<UpdateReceiptService.DeviceStatus>();
             _ckList = new List<ClassKeyReceiptService.DeviceEntry>();
             _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>();
             _list.Items.Clear();
@@ -188,8 +193,12 @@ public class UpdateReceiptWindow : Window
         _ckByActor = new Dictionary<string, ClassKeyReceiptService.DeviceEntry>(StringComparer.Ordinal);
         foreach (var e in _ckList) _ckByActor[e.ActorId] = e;
 
+        // 默认隐藏已归档机；勾「显示已归档」才显示
+        string keepActor = (_list.SelectedIndex >= 0 && _list.SelectedIndex < _visible.Count)
+            ? _visible[_list.SelectedIndex].ActorId : "";
+        _visible = devs.Where(d => _showArchived.IsChecked == true || !d.Archived).ToList();
         _list.Items.Clear();
-        foreach (var d in devs) _list.Items.Add(BuildRow(d));
+        foreach (var d in _visible) _list.Items.Add(BuildRow(d));
 
         if (!sum.Reachable)
         {
@@ -202,6 +211,8 @@ public class UpdateReceiptWindow : Window
         {
             _summary.Text = $"共 {sum.Total} 台　✅ 最新 {sum.Latest}　⏳ 版本落后 {sum.Behind}　" +
                             $"⚠ 失败/异常 {sum.Failed}　💤 失联 {sum.Stale}"
+                            + (sum.Archived > 0 ? $"　🗄 已归档 {sum.Archived} 台（不计入分母）" : "")
+                            + $"　🏫 已上线班级 {sum.OnlineClasses} / {sum.KnownClasses}"
                             + (_ckList.Count > 0 ? $"　🔄 改过班 {_ckList.Count} 台" : "");
             _status.Text = $"数据源：{_src!.Describe}　当前包摘要：{(string.IsNullOrWhiteSpace(_currentSha) ? "未发布基线" : _currentSha[..Math.Min(12, _currentSha.Length)] + "…")}" +
                            "　｜　「最新」是回执里的包摘要和当前包一致；「失联」只代表超过两个检查周期没上报，不等于没更新。";
@@ -218,7 +229,8 @@ public class UpdateReceiptWindow : Window
 
         if (_diagPinActor.Length == 0 || !SelectActorNow(_diagPinActor))
         {
-            if (_list.Items.Count > 0) _list.SelectedIndex = 0;
+            if (keepActor.Length > 0 && SelectActorNow(keepActor)) { }
+            else if (_list.Items.Count > 0) _list.SelectedIndex = 0;
             else { _detail.Children.Clear(); _detailText = ""; }
         }
     }
@@ -247,6 +259,13 @@ public class UpdateReceiptWindow : Window
         };
         btnRefresh.Click += (_, _) => Refresh();
         head.Children.Add(btnRefresh);
+        _showArchived.Content = "显示已归档";
+        _showArchived.VerticalAlignment = VerticalAlignment.Center;
+        _showArchived.Margin = new Thickness(0, 0, 12, 0);
+        _showArchived.ToolTip = "已归档机默认隐藏且不计入「共 X 台 / 已上线班级」分母；有新回执会自动复活";
+        _showArchived.Checked += (_, _) => ApplyFilter();
+        _showArchived.Unchecked += (_, _) => ApplyFilter();
+        head.Children.Add(_showArchived);
         var btnClose = new Wpf.Button
         {
             Content = "关闭", Padding = new Thickness(12, 6, 12, 6),
@@ -335,7 +354,8 @@ public class UpdateReceiptWindow : Window
             Background = new SolidColorBrush(tone), CornerRadius = new CornerRadius(9),
             Padding = new Thickness(9, 2, 9, 2), VerticalAlignment = VerticalAlignment.Center
         };
-        badge.Child = new Wpf.TextBlock { Text = d.Label, FontSize = 11.5, Foreground = Brushes.White };
+        badge.Child = new Wpf.TextBlock { Text = d.Archived ? "已归档" : d.Label, FontSize = 11.5, Foreground = Brushes.White };
+        if (d.Archived) badge.Background = new SolidColorBrush(Muted);
         Wpf.Grid.SetColumn(badge, 1);
         line1.Children.Add(badge);
         sp.Children.Add(line1);
@@ -344,6 +364,12 @@ public class UpdateReceiptWindow : Window
         {
             Text = d.Detail, FontSize = 12, Foreground = new SolidColorBrush(Muted),
             Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap
+        });
+        sp.Children.Add(new Wpf.TextBlock
+        {
+            Text = "绑定班级：" + (d.ClassName.Length > 0 ? d.ClassName : "（未上报班级）"),
+            FontSize = 12, Foreground = new SolidColorBrush(d.ClassName.Length > 0 ? Blue : Muted),
+            Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap
         });
         if (!string.IsNullOrWhiteSpace(d.Reason))
             sp.Children.Add(new Wpf.TextBlock
@@ -374,12 +400,12 @@ public class UpdateReceiptWindow : Window
     {
         _detail.Children.Clear();
         if (_list.SelectedItem is not Wpf.Border selectedRow || _list.SelectedIndex < 0 ||
-            _list.SelectedIndex >= _devices.Count)
+            _list.SelectedIndex >= _visible.Count)
         {
             _detailText = "";
             return;
         }
-        var d = _devices[_list.SelectedIndex];
+        var d = _visible[_list.SelectedIndex];
         var r = d.Receipt;
 
         _detail.Children.Add(new Wpf.TextBlock
@@ -415,6 +441,9 @@ public class UpdateReceiptWindow : Window
             ("当前判定", d.Label + " —— " + d.Detail),
             ("设备 Id", d.ActorId),
             ("机器名", r?.DeviceName ?? "（未上报）"),
+            ("绑定班级", d.ClassName.Length > 0
+                ? d.ClassName + (d.ClassKey.Length > 0 && d.ClassKey != d.ClassName ? "（" + d.ClassKey + "）" : "")
+                : "（未上报班级）"),
         };
         if (r != null)
         {
@@ -463,8 +492,99 @@ public class UpdateReceiptWindow : Window
 
         _detailText = string.Join("\n", fields.Select(f => f.Item1 + "=" + f.Item2));
 
+        AppendArchiveSection(d);
+
         // r263：认班变更历史（只有改过班的机器才有）
         if (_ckByActor.TryGetValue(d.ActorId, out var ck)) AppendClassKeySection(ck);
+    }
+
+    /// <summary>
+    /// 失联教室机归档 / 取消归档：仅管理员可操作、二次确认并留痕；不删除远端回执文件。
+    /// 归档机从统计分母排除，一有新回执即自动复活。
+    /// </summary>
+    void AppendArchiveSection(UpdateReceiptService.DeviceStatus d)
+    {
+        _detail.Children.Add(new Wpf.TextBlock
+        {
+            Text = "失联归档（仅隐藏，不删回执文件）", FontSize = 14, FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Ink), Margin = new Thickness(0, 10, 0, 6)
+        });
+        if (d.Archived)
+        {
+            _detail.Children.Add(new Wpf.TextBlock
+            {
+                Text = $"已归档于 {d.ArchivedAt:yyyy-MM-dd HH:mm}　操作人：{d.ArchivedBy}"
+                     + (string.IsNullOrWhiteSpace(d.ArchiveNote) ? "" : "　备注：" + d.ArchiveNote)
+                     + "\n该机的新回执一到会自动取消归档复活。",
+                FontSize = 12.5, Foreground = new SolidColorBrush(Muted),
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+            });
+            var undo = new Wpf.Button
+            {
+                Content = "取消归档（恢复显示）", Padding = new Thickness(10, 4, 10, 4),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left
+            };
+            undo.IsEnabled = UserSession.IsAdmin;
+            undo.ToolTip = undo.IsEnabled ? "从归档中恢复，重新计入统计分母" : "仅管理员可取消归档";
+            undo.Click += (_, _) =>
+            {
+                if (!UpdateReceiptService.Unarchive(d.ActorId))
+                    MessageBox.Show(this, "取消归档失败（本机不允许写盘）。", "取消归档", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Refresh();
+            };
+            _detail.Children.Add(undo);
+            return;
+        }
+
+        _detail.Children.Add(new Wpf.TextBlock
+        {
+            Text = d.Code == "stale"
+                ? "这台机器已失联（超过两个检查周期没上报）。可归档隐藏（不删除回执文件）。"
+                : "这台机器当前并非失联；一般只归档确认不再使用的旧机（换机后的旧 ActorId）。",
+            FontSize = 12.5, Foreground = new SolidColorBrush(Muted),
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+        });
+        var archive = new Wpf.Button
+        {
+            Content = "归档此机（仅本机隐藏）", Padding = new Thickness(10, 4, 10, 4),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left
+        };
+        archive.IsEnabled = UserSession.IsAdmin;
+        archive.ToolTip = archive.IsEnabled
+            ? "仅管理员可归档；二次确认后仅在本机记忽略标记，不删 status/u-*.json；该机有新回执自动复活"
+            : "仅管理员可归档失联教室机";
+        archive.Click += (_, _) =>
+        {
+            string who = UserSession.Current?.DisplayName ?? "管理员";
+            string note = "管理员归档：" + who;
+            var r = d.Receipt;
+            string msg = $"确认归档「{d.Name}」？\n\n"
+                       + $"设备 Id：{d.ActorId}\n"
+                       + $"绑定班级：{(d.ClassName.Length > 0 ? d.ClassName : "（未上报班级）")}\n"
+                       + $"当前判定：{d.Label}　{d.Detail}\n\n"
+                       + "仅在本机记忽略标记并留痕（操作人：当前管理员）；不删除共享盘 / FTP 上的回执文件，"
+                       + "也不改变该机状态；该机一旦有新回执会自动取消归档复活。";
+            if (MessageBox.Show(this, msg, "归档失联教室机", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!UpdateReceiptService.Archive(d.ActorId, r?.Seq ?? 0, r?.ReceiptId ?? "", who, note))
+            {
+                MessageBox.Show(this, "归档失败（本机不允许写盘）。", "归档教室机", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            Refresh();
+        };
+        _detail.Children.Add(archive);
+    }
+
+    void ApplyFilter()
+    {
+        string keep = (_list.SelectedIndex >= 0 && _list.SelectedIndex < _visible.Count)
+            ? _visible[_list.SelectedIndex].ActorId : "";
+        _visible = _devices.Where(d => _showArchived.IsChecked == true || !d.Archived).ToList();
+        _list.Items.Clear();
+        foreach (var d in _visible) _list.Items.Add(BuildRow(d));
+        if (!SelectActorNow(keep) && _list.Items.Count > 0) _list.SelectedIndex = 0;
+        else if (_list.Items.Count == 0) { _detail.Children.Clear(); _detailText = ""; }
     }
 
     /// <summary>
@@ -546,8 +666,8 @@ public class UpdateReceiptWindow : Window
 
     void SaveAliasNow()
     {
-        if (_list.SelectedIndex < 0 || _list.SelectedIndex >= _devices.Count) return;
-        var d = _devices[_list.SelectedIndex];
+        if (_list.SelectedIndex < 0 || _list.SelectedIndex >= _visible.Count) return;
+        var d = _visible[_list.SelectedIndex];
         if (!UpdateReceiptService.SaveAlias(d.ActorId, _aliasBox.Text))
         {
             MessageBox.Show(this, "别名没能保存（本机不允许写盘）。", "保存别名",
@@ -555,7 +675,8 @@ public class UpdateReceiptWindow : Window
             return;
         }
         Refresh();
-        if (_list.Items.Count > 0) _list.SelectedIndex = Math.Min(_list.Items.Count - 1, _devices.FindIndex(x => x.ActorId == d.ActorId));
+        int idx = _visible.FindIndex(x => x.ActorId == d.ActorId);
+        if (idx >= 0) _list.SelectedIndex = idx;
     }
 
     // ---- 诊断钩子（r153：改走同步版，诊断上下文没有消息泵，异步刷新会让断言读到旧列表） ----
@@ -579,7 +700,7 @@ public class UpdateReceiptWindow : Window
     bool SelectActorNow(string? actorId)
     {
         if (string.IsNullOrWhiteSpace(actorId)) return false;
-        int i = _devices.FindIndex(d => string.Equals(d.ActorId, actorId, StringComparison.Ordinal));
+        int i = _visible.FindIndex(d => string.Equals(d.ActorId, actorId, StringComparison.Ordinal));
         if (i < 0) return false;
         DiagSelect(i);
         return true;

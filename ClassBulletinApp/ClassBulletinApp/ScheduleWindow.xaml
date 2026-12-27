@@ -597,6 +597,18 @@
                                 ToolTip="打开 / 收起桌面底层的涂鸦黑板（内容和笔迹都留着）；与板书互斥">
                             <TextBlock Text="🎨 黑板"/>
                         </Button>
+                        <!-- r335 课堂浮层两个入口：座位（青绿）/ 成绩（玫红，别用浅紫——便签已经是紫的）。
+                             显隐与顺序同样由 QuickActionCatalog 按角色 / 权限 / 模块开关决定。 -->
+                        <Button x:Name="BtnQaSeat" Style="{StaticResource QuickActionBtn}" Click="BtnQaSeat_Click"
+                                Background="#E6F4F3" BorderBrush="#9FD5CB"
+                                ToolTip="一键呼出课堂浮层并停在「座位表」（上次用的子模式优先，默认考勤）；和热键 Ctrl+Alt+S、右下把手是同一个浮层">
+                            <TextBlock Text="💺 座位"/>
+                        </Button>
+                        <Button x:Name="BtnQaGrades" Style="{StaticResource QuickActionBtn}" Click="BtnQaGrades_Click"
+                                Background="#FDEBF3" BorderBrush="#E9AFCB"
+                                ToolTip="呼出课堂浮层并切到「成绩中心」（总览 / 明细 / 逐题 / 诊断 / 全科对比），顶栏随时切回座位表 / 考勤 / 点评">
+                            <TextBlock Text="📊 成绩"/>
+                        </Button>
                     </WrapPanel>
 
                     <TextBlock x:Name="TxtQlEmpty" Text="点击下方「＋」添加常用软件 / 文件夹"

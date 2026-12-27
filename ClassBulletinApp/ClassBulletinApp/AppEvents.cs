@@ -107,6 +107,15 @@ public static class AppEvents
     public static event Action? QuickOpenBoard;
 
     /// <summary>
+    /// 悬浮课表底部「座位」胶囊被点击（r335 课堂浮层）：呼出课堂浮层并停在座位表（上次用的子模式优先，默认考勤）。
+    /// <para>与全局热键 / 右下把手走同一个 <c>ClassroomOverlayService</c>；主窗收到后只做权限与模块复核再转交。</para>
+    /// </summary>
+    public static event Action? QuickOpenSeatPage;
+
+    /// <summary>悬浮课表底部「成绩」胶囊被点击（r335 课堂浮层）：呼出同一个浮层并切到成绩中心。</summary>
+    public static event Action? QuickOpenGradesPage;
+
+    /// <summary>
     /// 悬浮课表请求三个「开关型」快捷（板书 / 通知 / 黑板）的当前状态，用来把按钮高亮成开 / 关。
     /// <para>主窗收到后回 <see cref="QuickToolsStateChanged"/>。诊断模式单独 new 悬浮窗时无人应答，
     /// 悬浮窗保持默认（全关）即可，不会报错。</para>
@@ -210,6 +219,8 @@ public static class AppEvents
     public static void RaiseQuickOpenInfoLedger() => QuickOpenInfoLedger?.Invoke();
     public static void RaiseQuickOpenNotice() => QuickOpenNotice?.Invoke();
     public static void RaiseQuickOpenBoard() => QuickOpenBoard?.Invoke();
+    public static void RaiseQuickOpenSeatPage() => QuickOpenSeatPage?.Invoke();
+    public static void RaiseQuickOpenGradesPage() => QuickOpenGradesPage?.Invoke();
     public static void RaiseQuickToolsStateQuery() => QuickToolsStateQuery?.Invoke();
     public static void RaiseQuickToolsStateChanged(bool noticeOn, bool boardOn)
         => QuickToolsStateChanged?.Invoke(noticeOn, boardOn);

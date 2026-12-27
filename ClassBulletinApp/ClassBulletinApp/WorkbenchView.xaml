@@ -1,4 +1,4 @@
-<UserControl x:Class="ClassBulletinApp.WorkbenchView"
+﻿<UserControl x:Class="ClassBulletinApp.WorkbenchView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:sys="clr-namespace:System;assembly=mscorlib"
@@ -168,6 +168,9 @@
                 <Button Content="设置模块" Tag="settings" Style="{StaticResource AppGhostButton}"
                         FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
                         Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button x:Name="BtnSeatShortcut" Content="座位表" Tag="seat" Style="{StaticResource AppGhostButton}"
+                        FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
+                        Margin="0,0,8,0" Click="ActionButton_Click" ToolTip="座位表 / 考勤 / 点评 / 随机抽人（seat 模块）"/>
                 <Button x:Name="BtnGradesShortcut" Content="成绩中心" Tag="grades" Style="{StaticResource AppGhostButton}"
                         FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
                         Margin="0,0,8,0" Click="ActionButton_Click"/>

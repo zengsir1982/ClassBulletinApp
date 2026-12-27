@@ -17,12 +17,12 @@
       5. 只改下面「受管字段」这几项，其余一切原样保留。
       6. 先备份、后原子写（tmp → Move），写完回读校验，校验不过就报错退出。
       7. 本轮不写 DeskPin*：贴桌面仍按现有首次询问 / 本机设置处理。
-      8. -Modules 可指定安装时启用的内置可选模块（当前可选 grades / board）；不传就不动 EnabledModules，
+      8. -Modules 可指定安装时启用的内置可选模块（当前可选 grades / board / seat）；不传就不动 EnabledModules，
          沿用安装器复选框或教师在「设置模块 → 模块管理」里的运行时选择；关闭不删成绩 / 黑板数据。
 
 .PARAMETER Modules
-    安装时启用的内置可选模块清单（逗号分隔，当前可选 grades=成绩中心 / board=黑板（涂鸦板））。
-    例如 -Modules "grades,board" 两个都启用；-Modules "grades" 只启用成绩中心（黑板关闭）；
+    安装时启用的内置可选模块清单（逗号分隔，当前可选 grades=成绩中心 / board=黑板（涂鸦板）/ seat=座位表（考勤 / 点评 / 随机抽人））。
+    例如 -Modules "grades,board,seat" 三个都启用；-Modules "grades" 只启用成绩中心（黑板 / 座位表关闭）；
     -Modules "" 或 "-none" 全部关闭（不删除 grades.json、涂鸦板配置与笔迹）。
     不传本参数时完全不碰 EnabledModules。
     本班名称，必须与课表里的班级名**完全一致**（含括号、年级前缀），
@@ -323,7 +323,7 @@ $wanted = @{
 
 # 安装时可选模块：不传 -Modules 就完全不碰 EnabledModules（保留安装器复选框 / 教师运行时设置）
 if ($PSBoundParameters.ContainsKey('Modules')) {
-    $knownModules = @('grades', 'board')
+    $knownModules = @('grades', 'board', 'seat')
     $enabledSet = @($Modules -split '[,;|]' | ForEach-Object { $_.Trim().ToLowerInvariant() } |
                     Where-Object { $_ -and $_ -ne '-none' })
     $em = [pscustomobject]@{}

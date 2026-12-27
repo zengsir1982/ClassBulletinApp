@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
@@ -50,7 +50,7 @@ public partial class ModuleManagerWindow : Window
             _rows.Add(new RowVm { Def = def, Enabled = BuiltInModules.IsEnabled(st, def.Id) });
         ModuleList.ItemsSource = _rows;
         TxtDataDir.Text = "本机数据目录：" + Store.AppDir
-            + "（关闭成绩中心 / 黑板只隐藏入口并跳过启动恢复，grades.json、items 与 doodle 笔迹等数据原样保留，重新启用即可继续使用）";
+            + "（关闭成绩中心 / 黑板 / 座位表只隐藏入口并跳过预热与启动恢复，grades.json、items、doodle 笔迹与 seat 名单 / 座位 / 考勤点评数据原样保留，重新启用即可继续使用）";
         TxtHint.Text = "启停立即作用于本机；关闭后回到工作台即可看到入口隐藏。安装时可在安装器 / 部署脚本里预选。";
     }
 
