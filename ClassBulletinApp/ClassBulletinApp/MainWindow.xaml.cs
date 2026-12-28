@@ -1389,15 +1389,24 @@ public partial class MainWindow : Window
         bool subscribeOk = subs.Length == 1 && string.Equals(subs[0], locked, StringComparison.Ordinal);
         bool orderOk = BoardSyncService.OrderMatchesThisMachine(locked)
                        && !BoardSyncService.OrderMatchesThisMachine(other);
-        bool boardOk = BoardSyncService.CanEditLocalBoard(locked)
+        // r280：本机白名单必须过「改课表 / 作业/缺交」能力闸 —— 管理员关掉某项能力后，
+        // 白名单不能再放行；因此期望值按当前角色策略动态算，两种能力状态都必须正确。
+        bool capSchedule = UserSession.HasEditScheduleCapability;
+        bool capBoard = UserSession.HasEditBoardCapability;
+        bool localOp = UserSession.Current != null
+                       && (UserSession.IsAdmin || UserSession.IsStudent
+                           || string.Equals(UserSession.Current.Username, Store.LocalUserName, StringComparison.OrdinalIgnoreCase));
+        bool ownMachineBoard = BoardSyncService.IsClassroomMachine && localOp && capBoard && BoardSyncService.OrderMatchesThisMachine(locked);
+        bool ownMachineClass = BoardSyncService.IsClassroomMachine && localOp && capSchedule && BoardSyncService.OrderMatchesThisMachine(locked);
+        bool boardOk = BoardSyncService.CanEditLocalBoard(locked) == ownMachineBoard
                        && !BoardSyncService.CanEditLocalBoard(other);
-        bool classOk = BoardSyncService.CanEditLocalClass(locked)
+        bool classOk = BoardSyncService.CanEditLocalClass(locked) == ownMachineClass
                        && !BoardSyncService.CanEditLocalClass(other);
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"locked={locked} selected={s.SelectedClass} topClean={topClean} status={TxtClassBinding?.Text}");
         sb.AppendLine($"display={CurrentDisplayClass()} subs=[{string.Join(",", subs)}] orderGate={orderOk}");
-        sb.AppendLine($"localBoardGate={boardOk} localClassGate={classOk}");
+        sb.AppendLine($"capSchedule={capSchedule} capBoard={capBoard} localBoardGate={boardOk} localClassGate={classOk}");
         sb.AppendLine("RESULT=" + (topClean && statusOk && displayOk && subscribeOk && orderOk && boardOk && classOk
             ? "OK" : "FAIL"));
         return sb.ToString();
@@ -3601,8 +3610,19 @@ public partial class MainWindow : Window
                 TxtStatus.Text = "尚未导入课表，请到「数据管理」导入全校总课程表 Excel 文件。";
             }
 
+            // r157：教师 / 科任老师登录后默认看「我的课表」（管理员与自动登录的教室机不参与）。
+            // r162：人从登录窗亲手登录时要传 manual=true —— 否则教室机上这台机器自身的
+            //   BoardSyncIsClassroom 标记会把老师挡在本班课表上（另一台非教室机却正常）。
+            // ★ 先判「我的课表」再判「任教班默认」：否则教师账号每次启动都会被任教班默认改成
+            //   班级课表（先写 Class 再翻回 Teacher，中间那一下若被界面/诊断读到就是「我的课表丢了」）。
+            // r157：教师个人课表可能落后于底表（二一缓存启动 / 别人直接换 data 目录都没走导入链路），
+            // 老师登录会看到上周的课、提醒也跟着错。这里比一次时间戳，旧了就重建（10 毫秒级）。
+            EnsureTeacherScheduleFresh();
+            bool teacherApplied = ApplyOwnScheduleDefault(App.StartupLoginWasManual);
+
             // 登录账号所属班级优先：电教管理员 / 班主任 / 科任老师默认显示自己班（需求三）
-            bool ownApplied = ApplyOwnClassDefault();
+            // 已经有「我的课表」的教师不再退回到任教班默认。
+            bool ownApplied = teacherApplied || ApplyOwnClassDefault();
 
             // F5：用户名为班级名时，默认显示该班课表（在已导入班级中匹配）
             if (!BoardSyncService.IsClassroomMachine && !ownApplied
@@ -3658,13 +3678,6 @@ public partial class MainWindow : Window
             InitGlassControls();
             InitShellControls();
             InitCustomColorControls();
-            // r157：教师个人课表可能落后于底表（二一缓存启动 / 别人直接换 data 目录都没走导入链路），
-            // 老师登录会看到上周的课、提醒也跟着错。这里比一次时间戳，旧了就重建（10 毫秒级）。
-            EnsureTeacherScheduleFresh();
-            // r157：教师 / 科任老师登录后默认看「我的课表」（管理员与自动登录的教室机不参与）。
-            // r162：人从登录窗亲手登录时要传 manual=true —— 否则教室机上这台机器自身的
-            //   BoardSyncIsClassroom 标记会把老师挡在本班课表上（另一台非教室机却正常）。
-            ApplyOwnScheduleDefault(App.StartupLoginWasManual);
             RefreshTeacherCombo();
             UpdateModeIndicator();
             ReloadReminderUi();
@@ -8387,6 +8400,17 @@ public partial class MainWindow : Window
                     return;
                 }
                 ApplyNavGroup(2, true);
+                return;
+            }
+            // 主花名册（C1）：教师 / 管理员可用，电教管理员与游客不开放；数据目录 DataDir\roster\roster.json
+            if (action == "roster")
+            {
+                if (!RosterBookWindow.CanAccess)
+                {
+                    TxtStatus.Text = RosterBookWindow.DenyText;
+                    return;
+                }
+                OpenRosterBook();
                 return;
             }
             // v1.7：设置 → 模块管理（所有教师可改，学生账号不开放）

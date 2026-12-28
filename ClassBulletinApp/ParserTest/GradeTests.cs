@@ -420,6 +420,20 @@ public static class GradeTests
         Assert(a1.Subject.Split('/').Length == 7, $"54 列 → {a1.Subject.Split('/').Length} 科：{a1.Subject}");
         Assert(a1.Rows == 1599 && a1.Classes == 30, $"人数 {a1.Rows}（报告 1599）· 班级 {a1.Classes}");
 
+        // 文件正被 Excel 打开（写锁占用、只允许别人读）时仍要能识别版式并导入，
+        // 不能因打开失败被吞异常后误报「认不出这张表的版式」
+        string lockedCopy = Path.Combine(Path.GetTempPath(), "cbgrades-locked-" + Guid.NewGuid().ToString("N")[..8] + ".xlsx");
+        try
+        {
+            File.Copy(plainMid, lockedCopy, true);
+            using (new FileStream(lockedCopy, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            {
+                string tplLocked = GradeImporter.DetectTemplate(lockedCopy);
+                Assert(tplLocked == "T6", "被 Excel 占用（写锁）的考生成绩表仍能识别：实际 " + tplLocked);
+            }
+        }
+        finally { try { File.Delete(lockedCopy); } catch { } }
+
         var a2 = GradeImporter.Import(plainMid, book);
         Console.WriteLine($"    [debug] 无G: Ok={a2.Ok} Msg={a2.Message} 新考次={a2.CreatedExam} 合并={a2.Merged} 同考次={a2.ExamId == a1.ExamId}");
         Assert(a2.Ok && a2.ExamId == a1.ExamId && a2.Merged, "七期中无 G 并入同一考次 · 提示：" + (a2.Warnings.FirstOrDefault(w => w.Contains("等级")) ?? "（无）"));

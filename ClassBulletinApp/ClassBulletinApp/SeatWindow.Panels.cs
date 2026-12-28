@@ -1585,15 +1585,78 @@ public partial class SeatPage
     // =====================================================================
 
     /// <summary>按导入的表格 / 图片中的学生姓名位置排座（自动备份；覆盖主阵列 + 识别到的加座格 / 讲台侧加座，不删名单）。</summary>
-    void OpenChartImport()
+    void OpenChartImport() => RunChartImport(null, false);
+
+    /// <summary>⑤ 座位表版（导入与排座窗）：预选文件后打开同一按位置排座向导。</summary>
+    void OpenChartImportFrom(string path, bool image) => RunChartImport(path, image);
+
+    void RunChartImport(string? preloadPath, bool image)
     {
         var dlg = new SeatChartImportDialog(OwnerWin, _roster, _seating, SeatExchangeDialogs.CanConfigureOcrKeys);
+        if (!string.IsNullOrWhiteSpace(preloadPath)) dlg.PreloadFile(preloadPath!, image);
         if (dlg.ShowDialog() != true || dlg.Result == null || dlg.Result.Count == 0) return;
         BackupBeforeOverwrite("按表格/图片位置排座前");
+        var newStudents = dlg.NewStudents ?? new List<SeatStudent>();
+        // C3：校对确认的新学生先并入座位表名单（取消校对时不会走到这里，名单保持原样）
+        foreach (var st in newStudents)
+        {
+            if (st == null || string.IsNullOrWhiteSpace(st.StudentId)) continue;
+            if (_roster.Students.Any(x => string.Equals(x.StudentId, st.StudentId, StringComparison.Ordinal))) continue;
+            _roster.Students.Add(st);
+        }
         int placed = ApplyChartPlacements(dlg.Result);
-        Save($"按位置排座 {placed} 人");
+        Save(newStudents.Count > 0 ? $"按位置排座 {placed} 人（新建名单 {newStudents.Count} 人）" : $"按位置排座 {placed} 人");
+        string wbErr = "";
+        int written = newStudents.Count > 0 && dlg.WriteBackMainRoster ? WriteNewSeatStudentsToRosterBook(newStudents, out wbErr) : 0;
         RenderAll();
-        SetStatus($"按表格/图片位置排座完成：落位 {placed} 人（已自动备份，可点「撤销」）");
+        string msg = $"按表格/图片位置排座完成：落位 {placed} 人";
+        if (newStudents.Count > 0)
+        {
+            msg += $"，新建名单 {newStudents.Count} 人";
+            if (dlg.WriteBackMainRoster)
+                msg += written > 0 ? $"（已同步主花名册 {written} 人）"
+                    : (wbErr.Length > 0 ? $"（主花名册回写失败：{wbErr}）" : "（主花名册已有，无需新增）");
+            else msg += "（未回写主花名册）";
+        }
+        SetStatus(msg + "（已自动备份，可点「撤销」）");
+    }
+
+    /// <summary>C3：把按位置排座新建的座位表学生写回主花名册（按班级对齐；同名同班跳过）。返回实际写入人数。</summary>
+    int WriteNewSeatStudentsToRosterBook(List<SeatStudent> newStudents, out string error)
+    {
+        error = "";
+        if (newStudents == null || newStudents.Count == 0) return 0;
+        try
+        {
+            var book = ScheduleCore.Roster.ClassRosterStore.Load();
+            string cls = ScheduleCore.Roster.ClassRosterService.NormClass(
+                string.IsNullOrWhiteSpace(_roster.ClassKey) ? _roster.ClassName : _roster.ClassKey);
+            var inc = new List<ScheduleCore.Roster.RosterIncomingStudent>();
+            foreach (var st in newStudents)
+            {
+                if (st == null || string.IsNullOrWhiteSpace(st.Name)) continue;
+                inc.Add(new ScheduleCore.Roster.RosterIncomingStudent
+                {
+                    StudentId = st.StudentId ?? "", Name = st.Name, StudentNo = st.StudentNo ?? "",
+                    ClassKey = cls, Source = ScheduleCore.Roster.RosterConst.SourceSeat
+                });
+            }
+            if (inc.Count == 0) return 0;
+            var diff = ScheduleCore.Roster.ClassRosterService.BuildDiff(book, inc,
+                ScheduleCore.Roster.RosterConst.SourceSeat, cls.Length > 0 ? cls : null, null);
+            var (a, r, u, sk) = ScheduleCore.Roster.ClassRosterService.ApplyDiff(book, diff,
+                ScheduleCore.Roster.RosterConst.SourceSeat, false);
+            if (a + r + u > 0)
+            {
+                if (!ScheduleCore.Roster.ClassRosterStore.Save(book, true))
+                {
+                    error = ScheduleCore.Services.Store.LastWriteError ?? "保存失败";
+                    return 0;
+                }
+            }
+            return a + r + u;
+        }
+        catch (Exception ex) { error = ex.Message; return 0; }
     }
 
     /// <summary>把向导结果写入座位：先补标需要的加座格，再重排主阵列与识别到的加座带 / 讲台侧加座；一人一座，不删名单。</summary>
@@ -1659,6 +1722,11 @@ public partial class SeatPage
         bool canConfigOcr = SeatExchangeDialogs.CanConfigureOcrKeys;
         var res = SeatExchangeDialogs.AskImport(OwnerWin, _settings, canConfigOcr);
         if (res == null) return;
+        if (res.Kind == "chart")
+        {
+            OpenChartImportFrom(res.FileName, res.ChartIsImage);
+            return;
+        }
         if (res.Kind == "ocrprefill")
         {
             _prefill = SeatOcrPrefillStore.Load();

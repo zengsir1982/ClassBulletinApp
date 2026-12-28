@@ -35,10 +35,12 @@ namespace ClassBulletinApp;
 
 internal class SeatImportResult
 {
-    public string Kind = "roster";   // roster | seatpackage | ocrprefill
+    public string Kind = "roster";   // roster | seatpackage | ocrprefill | chart
     public List<RosterExchangeStudent> Students = new();
     public SeatPackage? Package;
     public string FileName = "";
+    /// <summary>Kind=chart 时：所选座位表文件是否为图片（true=OCR，false=电子表格）。</summary>
+    public bool ChartIsImage;
 }
 
 /// <summary>座位包 / 名单导入、差异预览、展示与设置弹窗。</summary>
@@ -94,7 +96,8 @@ internal static class SeatExchangeDialogs
                   + "① 本地名单文件（.cbroster / .xlsx / .csv）—— 按 StableId 合并，展示新增 / 改名 / 转出预览；\n"
                   + "② 教师机座位包（.cbseat）—— 整包覆盖 roster / seating / 分组方案，差异预览 + 自动备份；\n"
                   + "③ 图片版座位表 —— 主路径是「名单点选落位 / 对照落位」（菜单另开，零联网）；\n"
-                  + "④ 云端 OCR 应急预填 —— 默认关闭，需显式点击并确认隐私告知，仅管理员配置密钥。";
+                  + "④ 云端 OCR 应急预填 —— 默认关闭，需显式点击并确认隐私告知，仅管理员配置密钥；\n"
+                  + "⑤ 座位表版（电子表格 / 图片）—— 按位置识别姓名：无名单自动建册并排座，已有名单先校对再合并排座。";
 
         var bRoster = SeatUi.Btn("① 选名单文件…", 30, true, 12);
         var bPack = SeatUi.Btn("② 选座位包…", 30, pad: 12);
@@ -103,11 +106,37 @@ internal static class SeatExchangeDialogs
         var tools = SeatUi.Row(bRoster, bPack, bOcr);
         tools.Margin = new Thickness(0, 4, 0, 0);
         root.Children.Add(tools);
-        root.Children.Add(info);
 
         var ok = SeatUi.Btn("确认导入", 32, true, 18);
         var cancel = SeatUi.Btn("取消", 32, pad: 18);
         ok.IsEnabled = false;
+
+        // ⑤ 座位表版：进入按表格 / 图片位置排座向导（先名单校对：无名单自动建册，有名单校对后合并）
+        var bChart = SeatUi.Btn("⑤ 座位表电子表格 / 图片：按位置识别 → 名单校对 → 自动排座…", 30, pad: 12);
+        bChart.HorizontalAlignment = HorizontalAlignment.Left;
+        bChart.Margin = new Thickness(0, 8, 0, 0);
+        bChart.Click += (_, _) =>
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "选择座位表（电子表格或图片）",
+                Filter = "座位表 (*.xlsx;*.xlsm;*.csv;*.png;*.jpg;*.jpeg)|*.xlsx;*.xlsm;*.csv;*.png;*.jpg;*.jpeg"
+            };
+            if (dlg.ShowDialog(owner) != true) return;
+            string ext = Path.GetExtension(dlg.FileName).ToLowerInvariant();
+            bool img = ext is ".png" or ".jpg" or ".jpeg" or ".bmp";
+            result.Kind = "chart";
+            result.FileName = dlg.FileName;
+            result.ChartIsImage = img;
+            info.Text = $"座位表：{Path.GetFileName(dlg.FileName)}（{(img ? "图片 OCR" : "电子表格")}）\n\n"
+                      + "点「确认导入」打开按位置排座向导：\n"
+                      + "· 没有名单 → 自动以座位表里的姓名生成名单，并按座位表中的排列自动排座；\n"
+                      + "· 已有名单 → 先在「名单校对」里核对（采用现有 / 沿用主花名册 / 新建 / 忽略）再合并并排座；\n"
+                      + "· 写入前自动备份；新建学生默认同步回写主花名册（可在校对页关闭）。";
+            ok.IsEnabled = true;
+        };
+        root.Children.Add(bChart);
+        root.Children.Add(info);
 
         bRoster.Click += (_, _) =>
         {

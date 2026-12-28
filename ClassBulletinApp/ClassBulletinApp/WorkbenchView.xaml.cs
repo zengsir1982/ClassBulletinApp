@@ -329,6 +329,9 @@ public partial class WorkbenchView : UserControl
         BtnSeatShortcut.Visibility = ScheduleCore.Models.BuiltInModules.IsEnabled(
             Store.LoadSettings(), ScheduleCore.Models.BuiltInModules.Seat)
             ? Visibility.Visible : Visibility.Collapsed;
+        // 学生花名册（core 常驻，不随模块开关）：只在教师 / 管理员工作台、非教室大屏、且当前角色有权限时出现
+        BtnRosterShortcut.Visibility = (!m.ClassroomMode && RosterBookWindow.CanAccess)
+            ? Visibility.Visible : Visibility.Collapsed;
         TxtLessonMeta.Text = m.LessonMeta;
         string scope = WorkspaceModuleKeys.NormalizeLessonScope(m.LessonScope);
         BtnLessonScope.Content = scope == WorkspaceModuleKeys.LessonScopeFocus ? "看整天" : "只看当前";

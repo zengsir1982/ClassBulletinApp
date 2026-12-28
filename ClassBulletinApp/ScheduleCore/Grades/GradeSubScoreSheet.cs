@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using ClosedXML.Excel;
+using ScheduleCore.Services;
 
 namespace ScheduleCore.Grades;
 
@@ -154,7 +155,7 @@ public static class GradeSubScoreSheet
                 foreach (var a in HeaderAliases(g.Code, i))
                     alias.TryAdd(NormHeader(a), (g, i));
 
-        using var wb = new XLWorkbook(filePath);
+        using var wb = ExcelFile.OpenRead(filePath);
         var ws = wb.Worksheets.FirstOrDefault();
         if (ws == null)
         {

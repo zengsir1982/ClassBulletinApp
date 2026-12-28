@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>工作台 · Fluent 风格样张 v0.1</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --primary:#1E4FA3;
+  --primary-hover:#17428C;
+  --primary-soft:#E8F0FB;
+  --primary-soft-2:#DCE8FA;
+  --bg:#F3F3F5;
+  --card:#FFFFFF;
+  --border:#E4E6EB;
+  --border-soft:#EEF0F3;
+  --ink:#1C1C1E;
+  --body:#404247;
+  --muted:#70737A;
+  --hint:#9A9DA4;
+  --ok:#0F7B4F;
+  --ok-soft:#E6F4EC;
+  --warn:#A85B12;
+  --warn-soft:#FFF7EC;
+  --warn-border:#F1DDC4;
+  --err:#B42318;
+  --err-soft:#FDECEA;
+  --shadow:0 1px 2px rgba(16,24,40,.05), 0 2px 6px rgba(16,24,40,.04);
+}
+body{
+  background:#E7EAEF;
+  color:var(--ink);
+  font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{width:1462px;margin:0 auto;padding:26px 28px 40px}
+.tophead{display:flex;justify-content:space-between;align-items:flex-end;padding:0 4px 16px}
+.vbadge{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:4px;background:var(--primary);color:#fff;font-size:11px;font-weight:600;letter-spacing:.3px}
+h1{font-size:24px;line-height:1.25;margin:10px 0 7px;color:#13223A;font-weight:600;letter-spacing:-.2px}
+.sub{font-size:12.5px;color:#56657A;line-height:1.65;max-width:880px}
+.topmeta{font-size:11.5px;color:#74839A;text-align:right;line-height:1.85;white-space:nowrap;padding-bottom:3px}
+
+/* ============ 窗口 ============ */
+.win{
+  width:1366px;margin:0 auto;background:var(--bg);border-radius:10px;overflow:hidden;
+  box-shadow:0 22px 54px rgba(15,23,42,.22), 0 2px 8px rgba(15,23,42,.10);
+  border:1px solid rgba(15,23,42,.16);display:flex;flex-direction:column;
+  font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+
+/* 顶栏 48（Mica 浅色通栏） */
+.titlebar{
+  height:48px;flex:0 0 48px;display:flex;align-items:center;padding-left:14px;
+  background:linear-gradient(180deg,#FAFBFC 0%,#F5F6F8 100%);
+  border-bottom:1px solid #E3E5EA;position:relative;z-index:3;
+}
+.appmark{width:22px;height:22px;border-radius:6px;background:var(--primary);display:flex;align-items:center;justify-content:center;margin-right:9px;flex:0 0 22px}
+.appmark svg{width:13px;height:13px;color:#fff}
+.appname{font-size:13.5px;font-weight:600;color:#2A2D33;white-space:nowrap}
+.tsep{width:1px;height:16px;background:#D6DAE1;margin:0 11px;flex:0 0 1px}
+.pagename{font-size:14px;font-weight:600;color:var(--ink);white-space:nowrap}
+.tb-right{margin-left:auto;display:flex;align-items:center;height:100%}
+.chip{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 10px;background:#fff;border:1px solid #DFE2E8;border-radius:6px;font-size:12.5px;color:var(--muted);white-space:nowrap;margin-right:8px;box-shadow:0 1px 1px rgba(16,24,40,.03)}
+.chip b{font-weight:600;color:var(--ink)}
+.chip svg{width:10px;height:10px;color:#7C8492;margin-left:2px}
+.tb-icon{width:32px;height:32px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#4B5059;margin-right:4px}
+.tb-icon svg{width:16px;height:16px}
+.wctl{display:flex;height:100%;margin-left:2px}
+.wctl span{width:44px;display:flex;align-items:center;justify-content:center;color:#50545C}
+.wctl svg{width:10px;height:10px}
+
+.bodyrow{display:flex;min-height:0;flex:1}
+
+/* 左侧导航：Fluent NavigationView 紧凑图标栏 56px */
+.rail{width:56px;flex:0 0 56px;display:flex;flex-direction:column;align-items:center;padding:10px 0 8px;gap:4px}
+.nav{width:42px;height:40px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#4A4E57;position:relative;cursor:default}
+.nav svg{width:18px;height:18px}
+.nav.on{background:var(--primary-soft);color:var(--primary)}
+.nav.on::before{content:"";position:absolute;left:-7px;top:10px;width:3px;height:20px;border-radius:2px;background:var(--primary)}
+.rail .rspace{flex:1}
+.rfoot{width:42px;height:38px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#7C828D}
+.rfoot svg{width:17px;height:17px}
+
+/* 内容区 */
+.content{flex:1;min-width:0;padding:20px 24px 22px 20px;background:var(--bg)}
+.pagehead{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:16px}
+.pagehead h2{font-size:22px;font-weight:600;color:var(--ink);letter-spacing:-.1px;line-height:1.2}
+.datesub{font-size:12px;color:var(--muted);margin-top:5px;letter-spacing:.1px}
+.quick{display:flex;align-items:center;gap:8px}
+.btn{height:32px;padding:0 13px;border-radius:6px;border:1px solid #DADDE4;background:#fff;font-size:12.5px;font-weight:600;color:#2F333A;display:flex;align-items:center;gap:6px;box-shadow:0 1px 1px rgba(16,24,40,.03);white-space:nowrap}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.primary svg{width:12px;height:12px}
+.btn.soft{background:var(--primary-soft);border-color:#C9D8EF;color:var(--primary)}
+
+.grid{display:grid;grid-template-columns:1.02fr 1.02fr 1.04fr;gap:12px 12px;align-items:start}
+.col{display:flex;flex-direction:column;gap:12px;min-width:0}
+
+.card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 14px 12px;box-shadow:var(--shadow);min-width:0}
+.card.warm{background:var(--warn-soft);border-color:var(--warn-border)}
+.chead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
+.ctitle{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:#2A2D33;white-space:nowrap;letter-spacing:.1px}
+.ctitle svg{width:14px;height:14px;color:var(--primary);flex:0 0 14px}
+.warm .ctitle svg{color:var(--warn)}
+.cmeta{font-size:11.5px;color:var(--hint);white-space:nowrap;margin-left:auto}
+.clink{font-size:12px;color:var(--primary);font-weight:600;white-space:nowrap;display:flex;align-items:center;gap:2px}
+.clink svg{width:9px;height:9px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:4px;font-size:11px;font-weight:600;white-space:nowrap;letter-spacing:.1px}
+.pill.amber{background:#FCEFD9;color:var(--warn)}
+.pill.green{background:var(--ok-soft);color:var(--ok)}
+.pill.blue{background:var(--primary-soft);color:var(--primary)}
+.pill.red{background:var(--err-soft);color:var(--err)}
+
+/* 需要你处理 */
+.todoval{font-size:22px;font-weight:600;color:var(--ink);letter-spacing:-.1px;margin:2px 0 8px}
+.todorow{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;color:var(--body);line-height:1.55;padding:3px 0}
+.todorow .dot{width:5px;height:5px;border-radius:50%;background:var(--primary);margin-top:7px;flex:0 0 5px}
+.todorow .dot.amber{background:#D9822B}
+.todorow b{font-weight:600;color:#26292E}
+.cfoot{display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:9px;border-top:1px solid var(--border-soft)}
+
+/* 列表行 */
+.row{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:12.5px;color:var(--body);line-height:1.4;min-width:0}
+.row + .row{border-top:1px solid #F2F3F6}
+.row .txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .date{font-size:11.5px;color:var(--hint);white-space:nowrap;flex:0 0 auto}
+.row .tag{font-size:11px;font-weight:600;padding:1px 6px;border-radius:4px;background:#F2F4F7;color:#5E646E;flex:0 0 auto}
+.row .subj{width:34px;flex:0 0 34px;font-size:11.5px;font-weight:600;color:var(--muted)}
+.row .subj.cn{color:#B54708}.row .subj.ma{color:#1E4FA3}.row .subj.en{color:#0F7B4F}
+.note{display:flex;gap:9px;padding:7px 0}
+.note + .note{border-top:1px solid #F2F3F6}
+.note .bar{width:3px;border-radius:2px;background:var(--primary);flex:0 0 3px}
+.note .bar.amber{background:#D9822B}
+.note .nt{font-size:12.5px;color:var(--body);line-height:1.5}
+.note .nd{font-size:11.5px;color:var(--hint);margin-top:2px}
+
+/* 缺交 */
+.missrow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;font-size:12.5px;color:var(--body)}
+.missrow + .missrow{border-top:1px solid #F2F3F6}
+.missrow .who{color:var(--err);font-weight:600}
+.missrow .allok{color:var(--ok);font-weight:600;display:flex;align-items:center;gap:4px}
+.missrow .allok svg{width:12px;height:12px}
+
+/* 任教班 */
+.classrow{display:flex;align-items:center;justify-content:space-between;padding:6px 0;font-size:12.5px;color:var(--body)}
+.classrow + .classrow{border-top:1px solid #F2F3F6}
+.classrow .cname{display:flex;align-items:center;gap:7px;font-weight:600;color:#2A2D33}
+.classrow .cname .cur{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:4px;background:var(--primary-soft);color:var(--primary)}
+.classrow .num{font-size:11.5px;color:var(--hint)}
+
+/* 成绩 */
+.gradebody{display:flex;align-items:flex-end;gap:22px;padding:2px 0 4px}
+.gnum{font-size:30px;font-weight:600;line-height:1;color:var(--ink);letter-spacing:-.5px}
+.gnum small{font-size:12px;font-weight:500;color:var(--muted);margin-left:4px;letter-spacing:0}
+.glabel{font-size:11.5px;color:var(--hint);margin-top:5px}
+.gup{font-size:11.5px;color:var(--ok);font-weight:600;margin-top:5px;display:flex;align-items:center;gap:3px}
+.gup svg{width:10px;height:10px}
+.gchips{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+.gchip{font-size:11px;font-weight:600;color:var(--muted);background:#F3F4F6;border-radius:4px;padding:2px 7px}
+.gchip.on{background:var(--primary-soft);color:var(--primary)}
+
+/* 倒计时 */
+.cd-label{font-size:12px;color:var(--warn);font-weight:600;display:flex;align-items:center;gap:6px}
+.cd-label svg{width:13px;height:13px}
+.cd-big{font-size:38px;font-weight:600;line-height:1.05;color:#7A3E05;letter-spacing:-.5px;margin:7px 0 3px}
+.cd-big small{font-size:13px;font-weight:600;margin-left:5px;letter-spacing:0;color:var(--warn)}
+.cd-when{font-size:11.5px;color:#9A6A32}
+.cd-more{margin-top:9px;padding-top:8px;border-top:1px solid var(--warn-border);font-size:11.5px;color:#9A6A32;display:flex;justify-content:space-between}
+
+/* 课表 */
+.lesson{display:flex;align-items:center;gap:9px;padding:6px 7px;border-radius:6px;font-size:12.5px;color:var(--body)}
+.lesson .pr{width:38px;flex:0 0 38px;font-size:11.5px;color:var(--hint);font-variant-numeric:tabular-nums}
+.lesson .sj{font-weight:600;color:#2A2D33;width:34px;flex:0 0 34px}
+.lesson .cls{flex:1;min-width:0;color:var(--body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lesson .st{font-size:11px;color:var(--hint);white-space:nowrap}
+.lesson.done{color:#8B9099}
+.lesson.done .sj{color:#70737A;font-weight:500}
+.lesson.now{background:var(--primary-soft);border:1px solid #C9D8EF;margin:2px 0}
+.lesson.now .sj{color:var(--primary)}
+.lesson.now .st{color:var(--primary);font-weight:600}
+.lesson.now .pr{color:var(--primary);font-weight:600}
+
+/* 值日 / 日程 */
+.dutyrow{display:flex;align-items:center;justify-content:space-between;padding:6px 0;font-size:12.5px}
+.dutyrow + .dutyrow{border-top:1px solid #F2F3F6}
+.dutyrow .dk{color:var(--muted)}
+.dutyrow .dv{color:#2A2D33;font-weight:600}
+.agendarow{display:flex;gap:10px;align-items:flex-start;padding:2px 0}
+.agendarow .at{font-size:12px;font-weight:600;color:var(--primary);font-variant-numeric:tabular-nums;flex:0 0 42px;padding-top:1px}
+.agendarow .an{font-size:12.5px;color:var(--body);line-height:1.45}
+.agendarow .ad{font-size:11.5px;color:var(--hint);margin-top:2px}
+
+/* 底部说明 */
+.notes{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:18px}
+.note-card{background:#fff;border:1px solid #DDE2EA;border-radius:8px;padding:12px 14px}
+.note-card h3{font-size:12.5px;font-weight:600;color:#1E2B40;margin-bottom:5px;display:flex;align-items:center;gap:6px}
+.note-card h3 i{width:14px;height:14px;border-radius:4px;background:var(--primary-soft);display:inline-block}
+.note-card p{font-size:11.5px;line-height:1.65;color:#5B6879}
+.legend{display:flex;align-items:center;gap:14px;margin-top:12px;padding:0 2px;font-size:11.5px;color:#6D7B8C}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{width:14px;height:14px;border-radius:4px;border:1px solid rgba(15,23,42,.12);display:inline-block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="tophead">
+    <div>
+      <span class="vbadge">样张 v0.1</span>
+      <h1>工作台 · Fluent 风格样张</h1>
+      <p class="sub">.NET 10 + WPF Fluent 主题方向的工作台观感：Mica 浅色底、Fluent 卡片与圆角、左侧导航选中胶囊、更克制的边框与更清晰的文字层级；布局与卡片内容仍沿用现有工作台。仅效果图，未改任何程序代码；画面内为演示用虚构数据。</p>
+    </div>
+    <div class="topmeta">2026-12-28 · 1366 × 870<br>主色沿用项目品牌蓝 #1E4FA3<br>字体：Segoe UI Variable + 微软雅黑 UI</div>
+  </div>
+
+  <div class="win">
+    <!-- ============ 顶栏 ============ -->
+    <div class="titlebar">
+      <div class="appmark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5h14v14H5z"/><path d="M9 9h6M9 13h4"/></svg>
+      </div>
+      <span class="appname">班级公布栏</span>
+      <span class="tsep"></span>
+      <span class="pagename">工作台</span>
+      <div class="tb-right">
+        <div class="chip">教师 <b>张老师</b><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3.5L5 6.5L8 3.5"/></svg></div>
+        <div class="chip">班级 <b>初二(3)班</b><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 3.5L5 6.5L8 3.5"/></svg></div>
+        <div class="tb-icon"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></div>
+        <div class="wctl">
+          <span><svg viewBox="0 0 10 10" stroke="currentColor" stroke-width="1"><path d="M0 5h10"/></svg></span>
+          <span><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg></span>
+          <span><svg viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.1"><path d="M0 0l10 10M10 0L0 10"/></svg></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="bodyrow">
+      <!-- ============ 左侧导航 56px ============ -->
+      <aside class="rail">
+        <div class="nav on" title="工作台">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></svg>
+        </div>
+        <div class="nav" title="课程表">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.2"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/></svg>
+        </div>
+        <div class="nav" title="座位表">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3.5 19c.6-3.2 2.7-5 5.5-5s4.9 1.8 5.5 5"/><path d="M16 7.2c1.4.3 2.5 1.4 2.8 3M17.2 14.2c1.8.6 3 2.1 3.4 4.3"/></svg>
+        </div>
+        <div class="nav" title="成绩中心">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 19V11M10 19V5M15 19v-6M20 19V8"/></svg>
+        </div>
+        <div class="nav" title="内容">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M14 3.5V8h4M8.5 12.5h7M8.5 16h5"/></svg>
+        </div>
+        <div class="nav" title="消息">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.7 7.7 0 0 1-8 7.5 8.6 8.6 0 0 1-3.2-.6L4 20l1.4-4A7.3 7.3 0 0 1 4 11.5 7.7 7.7 0 0 1 12 4a7.7 7.7 0 0 1 8 7.5z"/></svg>
+        </div>
+        <div class="nav" title="外观">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="M3.5 15l4.6-4 3.6 3.2 3.2-2.6 5.6 4.4"/><circle cx="8.5" cy="8.8" r="1.1"/></svg>
+        </div>
+        <div class="nav" title="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>
+        </div>
+        <div class="rspace"></div>
+        <div class="rfoot" title="锁定">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>
+        </div>
+      </aside>
+
+      <!-- ============ 内容 ============ -->
+      <main class="content">
+        <div class="pagehead">
+          <div>
+            <h2>今日</h2>
+            <div class="datesub">2026 年 12 月 28 日 星期一 · 第 53 周 · 单周</div>
+          </div>
+          <div class="quick">
+            <button class="btn soft"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 2v8M2 6h8"/></svg>发布内容</button>
+            <button class="btn">座位表</button>
+            <button class="btn">成绩中心</button>
+          </div>
+        </div>
+
+        <div class="grid">
+          <!-- ========= 第 1 列 ========= -->
+          <div class="col">
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.8l8.2 3v5.4c0 4.6-3.1 7.8-8.2 9-5.1-1.2-8.2-4.4-8.2-9V6.8z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/></svg>
+                  需要你处理</span>
+                <span class="pill amber">2 项待办</span>
+              </div>
+              <div class="todoval">今日有 2 件事等你处理</div>
+              <div class="todorow"><span class="dot amber"></span><span><b>缺交名单待确认</b>：初二(3)班 数学 2 人未交，尚未发布到教室机</span></div>
+              <div class="todorow"><span class="dot"></span><span><b>通知「冬季长跑测试安排」</b>已编辑完成，等待发布</span></div>
+              <div class="cfoot">
+                <span class="clink">打开消息台账<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+                <button class="btn primary" style="height:28px;font-size:12px;padding:0 11px">发布内容</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.6a7.5 7.5 0 0 1 0 10.8"/></svg>
+                  通知公告</span>
+                <span class="cmeta">3 条</span>
+                <span class="clink" style="margin-left:10px">查看全部<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="row"><span class="tag">重要</span><span class="txt">冬季长跑测试安排（12 月 30 日下午）</span><span class="date">12-28</span></div>
+              <div class="row"><span class="tag">通知</span><span class="txt">2027 年元旦放假安排与调休说明</span><span class="date">12-27</span></div>
+              <div class="row"><span class="tag">调整</span><span class="txt">本周四值日调整（数学组教研）</span><span class="date">12-26</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h14a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg>
+                  自定义便签</span>
+                <span class="clink">管理日程<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="note"><span class="bar"></span><div><div class="nt">周五前交本学期教案检查</div><div class="nd">周四下班前交教务处</div></div></div>
+              <div class="note"><span class="bar amber"></span><div><div class="nt">周三 14:00 数学组教研</div><div class="nd">行政楼 302 · 带期中质量分析</div></div></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16v11H4z"/><path d="M4 6.5l8 6 8-6"/></svg>
+                  消息台账</span>
+                <span class="clink">查看台账<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="row" style="border:0;padding-bottom:0"><span class="txt">今日收到 <b style="color:#1C1C1E">8</b> 条 · 发出 <b style="color:#1C1C1E">4</b> 条 · 待处理 <b style="color:#A85B12">2</b> 条</span></div>
+            </div>
+          </div>
+
+          <!-- ========= 第 2 列 ========= -->
+          <div class="col">
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h12v17H6z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
+                  作业公示</span>
+                <span class="clink">编辑<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="row"><span class="subj cn">语文</span><span class="txt">《背影》课后练习 P.76 一、二题</span></div>
+              <div class="row"><span class="subj ma">数学</span><span class="txt">练习册 18.3 一次函数图像</span></div>
+              <div class="row"><span class="subj en">英语</span><span class="txt">Unit 7 单词默写 + 课文朗读</span></div>
+              <div class="row"><span class="subj" style="color:#7C3AED">物理</span><span class="txt">实验报告：光的反射（周三交）</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.2l3.2 2"/></svg>
+                  缺交名单</span>
+                <span class="cmeta">2 人未交</span>
+                <span class="clink" style="margin-left:10px">编辑<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="missrow"><span><b style="color:#2A2D33;font-weight:600">数学</b> · 2 人：<span class="who">王小明、李小雨</span></span><span class="pill red">未确认</span></div>
+              <div class="missrow"><span><b style="color:#2A2D33;font-weight:600">语文</b> · 全班交齐</span><span class="allok"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.3l2.6 2.6L10 3.3"/></svg>已核对</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V6.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1V20"/><path d="M12 20V4.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1V20"/><path d="M3 20h18M6.8 9h2.4M6.8 12.5h2.4M15 8h2M15 11.5h2"/></svg>
+                  我的任教班</span>
+                <span class="cmeta">3 个班 · 118 人</span>
+                <span class="clink" style="margin-left:10px">信息管理<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="classrow"><span class="cname">初二(3)班 <span class="cur">本班</span></span><span class="num">40 人</span></div>
+              <div class="classrow"><span class="cname">初二(5)班</span><span class="num">39 人</span></div>
+              <div class="classrow"><span class="cname">初二(8)班</span><span class="num">39 人</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 19V11M10 19V5M15 19v-6M20 19V8"/></svg>
+                  成绩速览</span>
+                <span class="cmeta">最近一次 · 期中测试</span>
+              </div>
+              <div class="gradebody">
+                <div>
+                  <div class="gnum">86.4<small>平均分</small></div>
+                  <div class="glabel">数学 · 初二(3)班 40 人</div>
+                </div>
+                <div>
+                  <div class="gnum">74<small>%</small></div>
+                  <div class="glabel">前 60% 率</div>
+                  <div class="gup"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M5 1.5L9 6H6v2.5H4V6H1z"/></svg>较上次 +6%</div>
+                </div>
+              </div>
+              <div class="gchips">
+                <span class="gchip on">初二(3)班</span><span class="gchip">初二(5)班</span><span class="gchip">初二(8)班</span>
+              </div>
+              <div class="cfoot" style="margin-top:11px">
+                <span class="clink">进入成绩中心<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+                <span class="cmeta">总分 · 等级分排位</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ========= 第 3 列 ========= -->
+          <div class="col">
+            <div class="card warm">
+              <div class="cd-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3.2 2"/></svg>
+                距离 期末考试
+              </div>
+              <div class="cd-big">24<small>天</small></div>
+              <div class="cd-when">2027 年 1 月 20 日 · 星期四</div>
+              <div class="cd-more"><span>元旦 3 天</span><span>寒假 32 天</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.2"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/></svg>
+                  今日我的课</span>
+                <span class="cmeta">周一 · 共 5 节</span>
+                <span class="clink" style="margin-left:10px">周课表<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="lesson done"><span class="pr">第 1 节</span><span class="sj">语文</span><span class="cls">初二(3)班</span><span class="st">已上</span></div>
+              <div class="lesson done"><span class="pr">第 2 节</span><span class="sj">数学</span><span class="cls">初二(5)班</span><span class="st">已上</span></div>
+              <div class="lesson now"><span class="pr">第 3 节</span><span class="sj">数学</span><span class="cls">初二(3)班</span><span class="st">上课中</span></div>
+              <div class="lesson"><span class="pr">第 4 节</span><span class="sj">自习</span><span class="cls">初二(3)班</span><span class="st">待上</span></div>
+              <div class="lesson"><span class="pr">第 5-6 节</span><span class="sj">教研</span><span class="cls">数学组 · 行政楼 302</span><span class="st">待上</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19c0-2.8 2.1-4.5 4.5-4.5S14 16.2 14 19"/><circle cx="9.5" cy="9.2" r="3"/><path d="M15.5 14.8c1.8.4 3 1.8 3 4.2"/><circle cx="16.5" cy="8.6" r="2.1"/></svg>
+                  今天值日</span>
+                <span class="cmeta">第 18 周</span>
+              </div>
+              <div class="dutyrow"><span class="dk">讲台</span><span class="dv">陈可欣</span></div>
+              <div class="dutyrow"><span class="dk">黑板</span><span class="dv">刘思远</span></div>
+              <div class="dutyrow"><span class="dk">包干区</span><span class="dv">第二组（6 人）</span></div>
+            </div>
+
+            <div class="card">
+              <div class="chead">
+                <span class="ctitle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h14a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 12.5h8M8 16h5"/></svg>
+                  个人日程</span>
+                <span class="clink">管理<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 1.5L6.5 5L3 8.5"/></svg></span>
+              </div>
+              <div class="agendarow"><span class="at">14:00</span><div><div class="an">数学组教研会</div><div class="ad">行政楼 302 · 带期中质量分析</div></div></div>
+              <div class="agendarow" style="margin-top:7px;padding-top:8px;border-top:1px solid #F2F3F6"><span class="at">16:30</span><div><div class="an">整理下周复习计划</div><div class="ad">资料管理里有上学期模板</div></div></div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note-card">
+      <h3><i></i>Mica 浅色底与 Fluent 卡片</h3>
+      <p>页面底从偏冷蓝灰改为更中性的浅灰；卡片 8px 圆角、1px 细边与极轻投影，去掉厚重卡片描边，信息靠留白与层级分组。</p>
+    </div>
+    <div class="note-card">
+      <h3><i></i>左侧导航选中态</h3>
+      <p>沿用现有 56px 图标栏；选中项改为 Fluent 式浅蓝胶囊 + 左侧 3px 强调条，悬停/展开浮层逻辑不变。</p>
+    </div>
+    <div class="note-card">
+      <h3><i></i>文字层级与强调色</h3>
+      <p>标题 22 半粗、卡片标题 13 半粗、正文 12.5、次要 11.5；主色延续品牌蓝 #1E4FA3，仅用于链接、选中与关键数字，倒计时保留警示暖色。</p>
+    </div>
+    <div class="note-card">
+      <h3><i></i>控件圆角与密度</h3>
+      <p>按钮 32px 高、6px 圆角；标签胶囊 4px 圆角；卡片间距 12px。对应 WPF Fluent 主题的控件基线，同时保留教室机大屏所需的字号与可读性。</p>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i style="background:#F3F3F5"></i>页面底 #F3F3F5</span>
+    <span><i style="background:#FFFFFF"></i>卡片 #FFFFFF · 边 #E4E6EB</span>
+    <span><i style="background:#1E4FA3"></i>品牌蓝 #1E4FA3</span>
+    <span><i style="background:#E8F0FB"></i>主色浅底 #E8F0FB</span>
+    <span><i style="background:#FFF7EC"></i>倒计时暖底 #FFF7EC</span>
+    <span>演示数据为虚构，仅用于观感评审</span>
+  </div>
+</div>
+</body>
+</html>

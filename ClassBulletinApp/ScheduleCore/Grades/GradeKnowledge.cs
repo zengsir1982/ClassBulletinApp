@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ClosedXML.Excel;
+using ScheduleCore.Services;
 
 namespace ScheduleCore.Grades;
 
@@ -169,7 +170,7 @@ public static class GradeKnowledge
     public static KnowledgeImportResult Import(ExamItemSet set, string filePath)
     {
         var res = new KnowledgeImportResult();
-        using var wb = new XLWorkbook(filePath);
+        using var wb = ExcelFile.OpenRead(filePath);
         var ws = wb.Worksheets.FirstOrDefault();
         if (ws == null) { res.Errors.Add("表格里没有工作表。"); return res; }
         int lastRow = ws.LastRowUsed()?.RowNumber() ?? 0;

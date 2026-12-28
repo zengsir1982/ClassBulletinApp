@@ -1736,8 +1736,9 @@ public partial class WeekView : System.Windows.Controls.UserControl
         catch { teacherOk = false; }
 
         DiagSetBrowseClass(null);
+        // r280：回到本班后是否可编辑要按「改课表」能力闸算，能力关闭时本班也恒只读
         bool backToOwn = string.Equals(ViewClassName, LockedClass, StringComparison.Ordinal)
-                         && CanEditCurrentWeek();
+                         && CanEditCurrentWeek() == BoardSyncService.CanEditLocalClass(LockedClass);
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"locked={LockedClass} panel={panel} other={other} defaultReadOnly={defaultReadOnly} unlockBtn={unlockVisible}");

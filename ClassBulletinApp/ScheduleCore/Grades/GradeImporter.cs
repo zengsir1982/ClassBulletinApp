@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using ClosedXML.Excel;
+using ScheduleCore.Services;
 
 namespace ScheduleCore.Grades;
 
@@ -233,11 +234,15 @@ public static class GradeImporter
             && !(m.RangeAddress.FirstAddress.RowNumber == row && m.RangeAddress.FirstAddress.ColumnNumber == col));
 
     // ── 模板识别 ─────────────────────────────────────────────
-    public static string DetectTemplate(string path)
+    public static string DetectTemplate(string path) => DetectTemplate(path, out _);
+
+    /// <summary>模板识别；无法读取文件时 <paramref name="readError"/> 给出可读原因（不再把异常吞成「认不出」）。</summary>
+    public static string DetectTemplate(string path, out string readError)
     {
+        readError = "";
         try
         {
-            using var wb = new XLWorkbook(path);
+            using var wb = ExcelFile.OpenRead(path);
 
             // 0) 起点指标（T8，默认不接）：任一表里出现「A+起点 / A起点 / B+起点 / B起点」矩阵头。
             //    只做识别与拒导提示；要真正导入目标人数必须走 ImportStartTargets（老师明确选择）。
@@ -321,7 +326,7 @@ public static class GradeImporter
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { readError = ExcelFile.Explain(ex); }
         return "未知";
     }
 
@@ -332,7 +337,9 @@ public static class GradeImporter
         GradeStore.Normalize(book);
         try
         {
-            var tpl = DetectTemplate(path);
+            var tpl = DetectTemplate(path, out string readErr);
+            if (tpl == "未知" && readErr.Length > 0)
+                return new ImportSummary { Ok = false, Template = "错误", Message = $"读取失败：{readErr}" };
             return tpl switch
             {
                 "T5" => ImportItemSheet(path, book, opt),
@@ -452,7 +459,7 @@ public static class GradeImporter
     {
         var sum = new ImportSummary { Template = "T5 单科逐题表" };
         var fileName = Path.GetFileName(path);
-        using var wb = new XLWorkbook(path);
+        using var wb = ExcelFile.OpenRead(path);
         var ws = wb.Worksheets.First();
         int lastRow = ws.LastRowUsed()?.RowNumber() ?? 0;
         int lastCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
@@ -722,7 +729,7 @@ public static class GradeImporter
     {
         var sum = new ImportSummary { Template = "T6 考生成绩表" };
         var fileName = Path.GetFileName(path);
-        using var wb = new XLWorkbook(path);
+        using var wb = ExcelFile.OpenRead(path);
         var ws = wb.Worksheets.First();
         int lastRow = ws.LastRowUsed()?.RowNumber() ?? 0;
         int lastCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
@@ -1097,7 +1104,7 @@ public static class GradeImporter
     {
         var sum = new ImportSummary { Template = "T9 简明成绩表" };
         var fileName = Path.GetFileName(path);
-        using var wb = new XLWorkbook(path);
+        using var wb = ExcelFile.OpenRead(path);
         var version = BandVersionOf(fileName);
 
         var found = new List<(IXLWorksheet Ws, SimpleHeader H)>();
@@ -1283,7 +1290,7 @@ public static class GradeImporter
         try
         {
             info.Template = DetectTemplate(path);
-            using var wb = new XLWorkbook(path);
+            using var wb = ExcelFile.OpenRead(path);
             var ws0 = wb.Worksheets.First();
             int lastRow = ws0.LastRowUsed()?.RowNumber() ?? 0;
             int lastCol = ws0.LastColumnUsed()?.ColumnNumber() ?? 0;
@@ -1446,7 +1453,7 @@ public static class GradeImporter
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) { error = "请先选择年级统计表 Excel 文件。"; return false; }
         try
         {
-            using var wb = new XLWorkbook(path);
+            using var wb = ExcelFile.OpenRead(path);
             var ws = wb.Worksheets.First();
             int lastRow = ws.LastRowUsed()?.RowNumber() ?? 0;
             int lastCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
@@ -1592,7 +1599,7 @@ public static class GradeImporter
     {
         try
         {
-            using var wb = new XLWorkbook(path);
+            using var wb = ExcelFile.OpenRead(path);
             var ws = wb.Worksheets.First();
             int lastRowAll = ws.LastRowUsed()?.RowNumber() ?? 0;
             int lastRow = Math.Min(lastRowAll, 10);
@@ -1641,7 +1648,7 @@ public static class GradeImporter
         if (exam == null) { sum.Ok = false; sum.Message = "请先选定一场考试，再把「起点指标」当目标人数导入。"; return sum; }
         try
         {
-            using var wb = new XLWorkbook(path);
+            using var wb = ExcelFile.OpenRead(path);
             IXLWorksheet? ws = null;
             int hdr = 0;
             foreach (var shx in wb.Worksheets)

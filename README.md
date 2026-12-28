@@ -4,8 +4,8 @@
 > 导入全校总课表后选中班级，大屏即可显示当日课表、通知公告、作业公示、缺交名单与自定义便签；
 > 教师在办公室电脑上发布内容，多台教室机自动同步；断网、断电时教室机仍能凭本机数据继续显示。
 
-- **当前版本**：v1.0.40
-- **技术栈**：C# / WPF（.NET 8），自包含发布，目标机无需预装 .NET 运行时
+- **当前版本**：v1.0.59
+- **技术栈**：C# / WPF（.NET 10），自包含发布，目标机无需预装 .NET 运行时
 - **仓库**：[GitHub](https://github.com/zengsir1982/ClassBulletinApp) · [Gitee](https://gitee.com/zengsir1982/class-bulletin-app)（国内下载推荐）
 
 ---
@@ -194,10 +194,10 @@
 ```text
 ClassBulletinApp/
 ├── ClassBulletinApp.sln
-├── ScheduleCore/              # 纯业务逻辑与数据（net8.0）
+├── ScheduleCore/              # 纯业务逻辑与数据（net10.0）
 │   ├── Models/                # 课表、账号、设置、同步等模型
 │   └── Services/              # Store、校历、导入、权限、同步、更新服务
-├── ClassBulletinApp/          # WPF 界面（net8.0-windows）
+├── ClassBulletinApp/          # WPF 界面（net10.0-windows）
 │   ├── MainWindow.xaml(.cs)   # 控制面板
 │   ├── UpdateChecker.cs / UpdateDownloader.cs
 │   └── Resources/Help/        # 帮助正文与配图，以 Resource 内嵌
@@ -238,7 +238,7 @@ cd _diag && ./run_diag_172.sh     # 跑全部七项
 SDK 不在 PATH，需显式指定：
 
 ```bash
-DOTNET_ROOT=/f/dotnet8 /f/dotnet8/dotnet.exe publish \
+DOTNET_ROOT=/f/dotnet10 /f/dotnet10/dotnet.exe publish \
   ClassBulletinApp/ClassBulletinApp/ClassBulletinApp.csproj \
   -c Release -r win-x64 --self-contained true -o bin/relpubNNN
 ```

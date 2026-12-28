@@ -174,6 +174,10 @@
                 <Button x:Name="BtnGradesShortcut" Content="成绩中心" Tag="grades" Style="{StaticResource AppGhostButton}"
                         FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
                         Margin="0,0,8,0" Click="ActionButton_Click"/>
+                <Button x:Name="BtnRosterShortcut" Content="学生花名册" Tag="roster" Style="{StaticResource AppGhostButton}"
+                        FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
+                        Margin="0,0,8,0" Click="ActionButton_Click"
+                        ToolTip="任教班级学生花名册：从电子表格 / 成绩中心 / 座位表导入或同步，批量编辑，供成绩中心、座位表与按位置排座共用"/>
                 <Button Content="模块管理" Tag="modules" Style="{StaticResource AppGhostButton}"
                         FontSize="{DynamicResource WbActionFontSize}" Padding="{DynamicResource WbActionPadding}"
                         Margin="0,0,8,0" Click="ActionButton_Click" ToolTip="管理内置可选模块（成绩中心）的启停；所有教师可改"/>

@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Threading;
 using ScheduleCore.Grades;
 using ScheduleCore.Models;
+using ScheduleCore.Roster;
 using ScheduleCore.Seat;
 using ScheduleCore.Services;
 
@@ -2806,7 +2807,14 @@ public partial class App : System.Windows.Application
                 }
             }
 
-            Check("MainWindow", () => new MainWindow());
+            Check("MainWindow", () =>
+            {
+                var w = new MainWindow();
+                var issues = UiLayoutAudit.Inspect(w, "主窗口");
+                if (issues.Count > 0)
+                    throw new Exception("主窗口控件被吃掉 / 被裁切 " + issues.Count + " 处：\n" + string.Join("\n", issues.Take(20)));
+                return w;
+            });
 
             // 教室机班级锁定：顶栏必须没有班级入口，订阅 / 显示 / 数据归属只认 BoardSyncClassKey；
             // 周课表临时看别班默认只读，解除只读后仍受账号权限约束。全在内存里改设置，不写盘。
@@ -2840,6 +2848,33 @@ public partial class App : System.Windows.Application
                     string probe = w.DiagClassLockProbe();
                     File.AppendAllText(tracePath, probe);
                     if (!probe.Contains("RESULT=OK")) throw new Exception("班级锁定探针失败：" + probe);
+
+                    // r280 能力闸双向验证（只在内存替换角色策略，不写盘）：
+                    // 关「改课表」时本机锁定班也不能改课表；开「改课表」时白名单才放行；别班恒拒绝。
+                    var localOp = new ScheduleCore.Models.AppUser
+                    {
+                        Username = Store.LocalUserName,
+                        Role = ScheduleCore.Models.UserRole.Student
+                    };
+                    var offBook = new ScheduleCore.Models.UserBook { Schema = 6 };
+                    offBook.Policies[ScheduleCore.Models.UserRole.Student] = new ScheduleCore.Models.RolePolicy
+                    {
+                        EditSchedule = false, EditBoard = true
+                    };
+                    UserSession.SignIn(localOp, offBook);
+                    if (BoardSyncService.CanEditLocalClass("八22班") || !BoardSyncService.CanEditLocalBoard("八22班")
+                        || BoardSyncService.CanEditLocalClass("__诊断别班__") || BoardSyncService.CanEditLocalBoard("__诊断别班__"))
+                        throw new Exception("r280：关「改课表」能力后白名单不应放行课表，作业/缺交仍应只放行锁定班");
+                    var onBook = new ScheduleCore.Models.UserBook { Schema = 6 };
+                    onBook.Policies[ScheduleCore.Models.UserRole.Student] = new ScheduleCore.Models.RolePolicy
+                    {
+                        EditSchedule = true, EditBoard = true
+                    };
+                    UserSession.SignIn(localOp, onBook);
+                    if (!BoardSyncService.CanEditLocalClass("八22班") || !BoardSyncService.CanEditLocalBoard("八22班")
+                        || BoardSyncService.CanEditLocalClass("__诊断别班__") || BoardSyncService.CanEditLocalBoard("__诊断别班__"))
+                        throw new Exception("r280：开「改课表」能力后本机锁定班应放行，别班恒拒绝");
+                    UserSession.SignIn(localOp);   // 还原为盘上策略，继续后面的周课表探针
 
                     w.WeekViewManage.DiagSetBrowseClass("八23班");
                     string browse = w.WeekViewManage.DiagBrowseProbe();
@@ -4449,6 +4484,577 @@ public partial class App : System.Windows.Application
                 }
                 finally { try { File.Delete(csv); } catch { } }
                 return w;
+            });
+            // C1 / C2 / C3：主花名册（增改 / 字段 / 批量 / 粘贴 / 软删 / 备份恢复）→ 来源同步（差异 / 只补空 / 冲突 / 表格映射）
+            // → 按表格 / 图片位置排座的名单引导（无名单自动建册 / 有名单校对 / 主花名册沿用 / 跨班保护）
+            Check("C1-C3 花名册 / 来源同步 / 按位置排座名单引导", () =>
+            {
+                // ---------- C1：主花名册基础 ----------
+                var book = ClassRosterService.NewBook();
+                var vis0 = ClassRosterService.AllVisibleFields(book);
+                if (vis0.Count != 8 || vis0[0].Id != RosterConst.FName || vis0[1].Id != RosterConst.FStudentNo)
+                    throw new Exception("内置字段默认不齐或顺序不对：" + string.Join(",", vis0.Select(f => f.Id)));
+
+                var s1 = ClassRosterService.AddStudent(book, "张小明", out string e1, "20260101", "七年级1班", "男", "2026", RosterConst.SourceManual, "班长");
+                if (s1 == null || s1.StudentId != "2026|张小明|20260101" || s1.IdentityLevel != RosterConst.LevelStable)
+                    throw new Exception("新增学生稳定身份不对：" + (s1?.StudentId ?? "null") + " / " + e1);
+                var s2 = ClassRosterService.AddStudent(book, "李小红", out string e2, "", "七年级1班");
+                if (s2 == null || s2.StudentId != "nm:李小红" || s2.IdentityLevel != RosterConst.LevelName)
+                    throw new Exception("无学号学生弱身份不对：" + (s2?.StudentId ?? "null") + " / " + e2);
+                if (ClassRosterService.AddStudent(book, "张小明", out string dupErr, "20260102", "七年级1班") != null || dupErr.Length == 0)
+                    throw new Exception("同班同名应拒绝新增");
+                if (ClassRosterService.SetFieldValue(book, s2, RosterConst.FName, "张小明"))
+                    throw new Exception("改名撞同班同名应拒绝");
+                if (!ClassRosterService.SetFieldValue(book, s2, RosterConst.FEnrollYear, "2026"))
+                    throw new Exception("改入学届失败");
+                if (!ClassRosterService.SetFieldValue(book, s2, RosterConst.FClass, "七年级2班") || s2.History.Count < 2)
+                    throw new Exception("改班级应成功并记录班级轨迹：" + s2.History.Count);
+                if (ClassRosterService.SetFieldValue(book, s2, RosterConst.FName, "") || ClassRosterService.SetFieldValue(book, s2, RosterConst.FStatus, "bogus"))
+                    throw new Exception("姓名清空 / 非法状态应拒绝");
+
+                // 自定义字段：新增 / 同名拒绝 / 改名 / 显隐 / 排序 / 软删恢复（保留历史值）
+                var f1 = ClassRosterService.AddField(book, "家长联系", out string fe1);
+                if (f1 == null || f1.Id.Length == 0) throw new Exception("新增自定义字段失败：" + fe1);
+                if (ClassRosterService.AddField(book, "家长联系", out _) != null) throw new Exception("同名自定义字段应拒绝新增（不能建重复列）");
+                if (!ClassRosterService.SetFieldValue(book, s1, f1.Id, "13800000000")) throw new Exception("自定义字段写值失败");
+                if (!ClassRosterService.RenameField(book, f1.Id, "家长电话", out _) || f1.Name != "家长电话") throw new Exception("自定义字段改名失败");
+                if (ClassRosterService.RenameField(book, RosterConst.FName, "名字", out _)) throw new Exception("内置字段不应允许改名");
+                if (!ClassRosterService.SetFieldVisible(book, f1.Id, false) || ClassRosterService.AllVisibleFields(book).Any(f => f.Id == f1.Id))
+                    throw new Exception("隐藏列失败");
+                if (!ClassRosterService.SetFieldVisible(book, f1.Id, true)) throw new Exception("恢复显示列失败");
+                int idxBefore = ClassRosterService.AllVisibleFields(book).FindIndex(f => f.Id == f1.Id);
+                if (!ClassRosterService.MoveField(book, f1.Id, -1)
+                    || ClassRosterService.AllVisibleFields(book).FindIndex(f => f.Id == f1.Id) != idxBefore - 1)
+                    throw new Exception("字段上移失败");
+                if (!ClassRosterService.SoftDeleteField(book, f1.Id, out _) || ClassRosterService.CustomFields(book, true).Any(f => f.Id == f1.Id))
+                    throw new Exception("软删除自定义字段失败");
+                var restored = ClassRosterService.AddField(book, "家长电话", out _);
+                if (restored == null || restored.Id != f1.Id)
+                    throw new Exception("同名软删字段应恢复原列而不是新建：" + (restored?.Id ?? "null"));
+                if (!s1.Extra.TryGetValue(f1.Id, out var keepPhone) || keepPhone != "13800000000")
+                    throw new Exception("软删 / 恢复后历史值丢失");
+                if (ClassRosterService.SoftDeleteField(book, RosterConst.FName, out _)) throw new Exception("内置字段不应允许删除");
+                if (ClassRosterService.SetFieldVisible(book, RosterConst.FName, false)) throw new Exception("姓名列应恒显");
+
+                // 批量：转出（软删保留档案）/ 改回 / 批量填字段 / 彻底移除（仅删花名册条目）
+                if (ClassRosterService.BatchRemoveSoft(book, new[] { s1.StudentId }) != 1
+                    || ClassRosterService.FindById(book, s1.StudentId) == null || s1.Status != RosterConst.StatusLeft)
+                    throw new Exception("批量转出应为软删（档案保留）");
+                if (ClassRosterService.BatchSetStatus(book, new[] { s1.StudentId }, RosterConst.StatusActive) != 1 || s1.Status != RosterConst.StatusActive)
+                    throw new Exception("批量改回在册失败");
+                if (ClassRosterService.BatchSetExtra(book, new[] { s1.StudentId }, RosterConst.FNote, "转班") != 1 || s1.Note != "转班")
+                    throw new Exception("批量填字段失败");
+                if (ClassRosterService.BatchRemoveHard(book, new[] { s2.StudentId }) != 1 || ClassRosterService.FindById(book, s2.StudentId) != null)
+                    throw new Exception("彻底移除应只删花名册条目");
+                if (ClassRosterService.Query(book, "七年级1班", RosterConst.StatusActive, "张").Count != 1)
+                    throw new Exception("按班 + 状态 + 关键字查询结果不对");
+
+                // 批量粘贴新增：同一批 "new:列名" 只建一次字段；已有同名字段复用；同班同名跳过
+                var pr = ClassRosterService.SplitPasteRows("姓名\t学号\t家长电话\t兴趣小组\n王大力\t20260103\t139\t足球\n张小明\t20260101\t1\t\n赵小美\t20260104\t137\t绘画");
+                if (pr.Count != 4) throw new Exception("粘贴切分不对：" + pr.Count);
+                var (pAdded, pUpdated, pSkipped, pFields) = ClassRosterService.ImportPasteRows(book, pr.Skip(1).ToList(),
+                    new[] { RosterConst.FName, RosterConst.FStudentNo, "new:家长电话", "new:兴趣小组" }, "七年级1班");
+                if (pAdded != 2 || pUpdated != 0 || pSkipped != 1 || pFields != 1)
+                    throw new Exception($"粘贴新增统计不对：新增 {pAdded} 补全 {pUpdated} 跳过 {pSkipped} 建列 {pFields}");
+                if (book.Fields.Count(f => f.Name == "家长电话" && !f.Deleted) != 1)
+                    throw new Exception("「家长电话」列应复用已有列不重复建");
+                var clubDef = book.Fields.FirstOrDefault(f => f.Name == "兴趣小组" && !f.Deleted);
+                if (clubDef == null) throw new Exception("粘贴应新建「兴趣小组」列");
+                var wang = book.Students.FirstOrDefault(s => s.Name == "王大力");
+                if (wang == null || wang.StudentNo != "20260103"
+                    || !wang.Extra.TryGetValue(f1.Id, out var wPh) || wPh != "139"
+                    || !wang.Extra.TryGetValue(clubDef.Id, out var wCl) || wCl != "足球")
+                    throw new Exception("粘贴新增的自定义列值没写对");
+                if (ClassRosterService.Query(book, "", "", "13800000000").All(s => s.Name != "张小明")
+                    || ClassRosterService.Query(book, "", "", "139").All(s => s.Name != "王大力"))
+                    throw new Exception("关键字应能搜到自定义字段值");
+
+                // 粘贴补空（固化回归）：学号 / 入学届 / 性别 / 备注 / 自定义列都只补空、不覆盖手工值；弱身份升级
+                var fillBook = ClassRosterService.NewBook();
+                var phoneField = ClassRosterService.AddField(fillBook, "家长电话", out _);
+                if (phoneField == null) throw new Exception("补空断言无法建立自定义列");
+                var noNo = ClassRosterService.AddStudent(fillBook, "八年级学生甲", out _, "", "八年级22班");
+                var hasNo = ClassRosterService.AddStudent(fillBook, "八年级学生乙", out _, "20262202", "八年级22班");
+                if (noNo == null || hasNo == null || noNo.IdentityLevel != RosterConst.LevelName)
+                    throw new Exception("补空前提不成立");
+                var fillRows = ClassRosterService.SplitPasteRows(
+                    "姓名\t学号\t入学届\t性别\t备注\t家长电话\n"
+                    + "八年级学生甲\t20262201\t2026\t男\t班长\t13900000001\n"
+                    + "八年级学生乙\t20262299\t2027\t女\t学习委员\t13900000002\n"
+                    + "八年级新同学\t20262203\t2026\t男\t\t13900000003");
+                var fidList = new[] { RosterConst.FName, RosterConst.FStudentNo, RosterConst.FEnrollYear,
+                    RosterConst.FGender, RosterConst.FNote, phoneField.Id };
+                var (fa, fu, fs, ff) = ClassRosterService.ImportPasteRows(fillBook, fillRows.Skip(1).ToList(), fidList, "八年级22班");
+                if (fa != 1 || fu != 2 || fs != 0 || ff != 0)
+                    throw new Exception($"粘贴补空统计不对：新增 {fa} 补全 {fu} 跳过 {fs} 建列 {ff}");
+                if (noNo.StudentNo != "20262201" || noNo.IdentityLevel != RosterConst.LevelNo
+                    || noNo.EnrollYear != "2026" || noNo.Gender != "男" || noNo.Note != "班长"
+                    || !noNo.Extra.TryGetValue(phoneField.Id, out var ph1) || ph1 != "13900000001")
+                    throw new Exception("粘贴应补齐学号 / 入学届 / 性别 / 备注 / 自定义列并升级身份等级");
+                if (hasNo.StudentNo != "20262202" || hasNo.EnrollYear != "2027" || hasNo.Gender != "女"
+                    || hasNo.Note != "学习委员" || !hasNo.Extra.TryGetValue(phoneField.Id, out var ph2) || ph2 != "13900000002")
+                    throw new Exception("已有学号不应被覆盖，其余空字段应补齐");
+                // 再贴一遍不同值：所有已有字段应保持不动，不产生任何补全
+                var (fa2, fu2, fs2, _) = ClassRosterService.ImportPasteRows(fillBook, fillRows.Skip(1).Take(2).ToList(), fidList, "八年级22班");
+                if (fa2 != 0 || fu2 != 0 || fs2 != 2 || noNo.StudentNo != "20262201"
+                    || noNo.Extra[phoneField.Id] != "13900000001")
+                    throw new Exception("重复粘贴不应覆盖任何已有字段");
+
+                // 导出：.cbroster 身份文件 + Excel
+                var exFile = RosterSources.BuildExchangeFile(book, "七年级1班");
+                if (exFile.Schema != "cbbroster/1" || exFile.Students.Count < 3)
+                    throw new Exception("导出 .cbroster 内容不对：" + exFile.Schema + "/" + exFile.Students.Count);
+                string xlsx = Path.Combine(Path.GetTempPath(), "uicheck_roster_" + Guid.NewGuid().ToString("N") + ".xlsx");
+                try
+                {
+                    if (!RosterSources.ExportExcel(book, "七年级1班", xlsx, out string xerr, true) || !File.Exists(xlsx))
+                        throw new Exception("导出 Excel 失败：" + xerr);
+                }
+                finally { try { File.Delete(xlsx); } catch { } }
+
+                // 主花名册存储：保存 / 读取 / 备份 / 撤销恢复（隔离到临时目录，不碰数据副本）
+                string oldDir = Store.AppDir;
+                bool oldSuppress = Store.SuppressWrites;
+                bool oldPersist = Store.EnablePersistence;
+                string tmpDir = Path.Combine(Path.GetTempPath(), "cb_roster_diag_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(tmpDir);
+                    Store.SetAppDir(tmpDir);
+                    Store.SuppressWrites = false;
+                    Store.EnablePersistence = true;
+                    var sb1 = ClassRosterService.NewBook();
+                    ClassRosterService.AddStudent(sb1, "存档甲", out _, "", "七年级9班");
+                    if (!ClassRosterStore.Save(sb1, backup: false) || ClassRosterStore.Load().Students.Count != 1)
+                        throw new Exception("花名册保存 / 读取失败");
+                    var sb2 = ClassRosterStore.Load();
+                    ClassRosterService.AddStudent(sb2, "存档乙", out _, "", "七年级9班");
+                    if (!ClassRosterStore.Save(sb2, backup: true)) throw new Exception("花名册第二次保存失败（应轮转备份）");
+                    if (ClassRosterStore.BackupFiles().Count == 0) throw new Exception("保存后应产生备份");
+                    if (!ClassRosterStore.RestoreLatestBackup(out string rerr)) throw new Exception("撤销恢复失败：" + rerr);
+                    var sb3 = ClassRosterStore.Load();
+                    if (sb3.Students.Count != 1 || sb3.Students[0].Name != "存档甲")
+                        throw new Exception("撤销后应回到上一份（只剩存档甲）：" + sb3.Students.Count);
+                }
+                finally
+                {
+                    Store.SuppressWrites = oldSuppress;
+                    Store.EnablePersistence = oldPersist;
+                    try { Store.SetAppDir(oldDir); } catch { }
+                    try { Directory.Delete(tmpDir, true); } catch { }
+                }
+
+                // ---------- C2：来源同步（成绩 / 座位表 / 电子表格）----------
+                var book2 = ClassRosterService.NewBook();
+                var inc1 = new List<RosterIncomingStudent>
+                {
+                    new() { Name = "张小明", StudentNo = "20260101", ClassKey = "七年级1班", EnrollYear = "2026", StudentId = "2026|张小明|20260101", Source = RosterConst.SourceGrades },
+                    new() { Name = "李小红", StudentNo = "20260102", ClassKey = "七年级1班", Source = RosterConst.SourceGrades },
+                    new() { Name = "王大力", ClassKey = "七年级1班", Source = RosterConst.SourceGrades }
+                };
+                var diff1 = ClassRosterService.BuildDiff(book2, inc1, RosterConst.SourceGrades, "七年级1班");
+                if (diff1.Added != 3 || diff1.Conflict != 0) throw new Exception("首次同步差异不对：" + diff1.Summary);
+                var ap1 = ClassRosterService.ApplyDiff(book2, diff1, RosterConst.SourceGrades);
+                if (ap1.Added != 3 || book2.Students.Count != 3) throw new Exception("首次同步写入不对：" + ap1.Added);
+                var zhang = book2.Students.First(s => s.Name == "张小明");
+                if (zhang.StudentId != "2026|张小明|20260101") throw new Exception("同步应沿用来源 StableId：" + zhang.StudentId);
+
+                // 手工值不被覆盖；来源未出现者只提示不自动转出
+                var cf = ClassRosterService.AddField(book2, "家长联系", out _);
+                if (cf == null) throw new Exception("同步测试建列失败");
+                ClassRosterService.SetFieldValue(book2, zhang, RosterConst.FNote, "手工备注");
+                ClassRosterService.SetFieldValue(book2, zhang, cf.Id, "13800000000");
+                var inc2 = new List<RosterIncomingStudent>
+                {
+                    new()
+                    {
+                        Name = "张晓明", StudentNo = "20260101", ClassKey = "七年级1班", EnrollYear = "2026",
+                        StudentId = "2026|张小明|20260101", Note = "来源备注", Source = RosterConst.SourceGrades,
+                        Extra = new Dictionary<string, string>(StringComparer.Ordinal) { [cf.Id] = "999" }
+                    },
+                    new() { Name = "陈小东", ClassKey = "七年级1班", Source = RosterConst.SourceGrades }
+                };
+                var diff2 = ClassRosterService.BuildDiff(book2, inc2, RosterConst.SourceGrades, "七年级1班");
+                if (diff2.Renamed != 1 || diff2.Added != 1 || diff2.LeftPending != 2 || diff2.Conflict != 0)
+                    throw new Exception("第二次同步差异不对：" + diff2.Summary);
+                var ap2 = ClassRosterService.ApplyDiff(book2, diff2, RosterConst.SourceGrades, markLeftAsLeft: false);
+                zhang = ClassRosterService.FindById(book2, "2026|张小明|20260101");
+                if (zhang == null || zhang.Name != "张晓明") throw new Exception("同步改名没生效");
+                if (zhang.Note != "手工备注") throw new Exception("同步不应覆盖手工备注");
+                if (!zhang.Extra.TryGetValue(cf.Id, out var kept) || kept != "13800000000") throw new Exception("同步不应覆盖手工自定义字段值");
+                var li = book2.Students.First(s => s.Name == "李小红");
+                if (li.Status != RosterConst.StatusActive) throw new Exception("疑似转出默认不应改状态");
+                if (book2.SyncLogs.Count < 2) throw new Exception("同步日志应记录（最多 30 条）");
+
+                // 冲突：跨班同名不自动合并、不写入；多条同名同样冲突
+                var book3 = ClassRosterService.NewBook();
+                ClassRosterService.AddStudent(book3, "王芳", out _, "", "七年级1班");
+                var crossDiff = ClassRosterService.BuildDiff(book3,
+                    new[] { new RosterIncomingStudent { Name = "王芳", ClassKey = "七年级2班", Source = RosterConst.SourceExcel } },
+                    RosterConst.SourceExcel, "七年级2班");
+                if (crossDiff.Conflict != 1 || crossDiff.Added != 0) throw new Exception("跨班同名必须判冲突：" + crossDiff.Summary);
+                var crossApply = ClassRosterService.ApplyDiff(book3, crossDiff, RosterConst.SourceExcel);
+                if (crossApply.Added + crossApply.Renamed + crossApply.Updated != 0 || book3.Students.Count != 1)
+                    throw new Exception("冲突项不应被写入");
+
+                // 电子表格解析：未知列登记为自定义字段（同名复用不重复建）、序号列忽略、列值进 Extra
+                string csv = Path.Combine(Path.GetTempPath(), "uicheck_roster_" + Guid.NewGuid().ToString("N") + ".csv");
+                try
+                {
+                    File.WriteAllText(csv, "姓名,学号,班级,家长电话,序号\n周小强,20260201,七年级1班,135,1\n吴小丽,20260202,七年级1班,136,2\n", new UTF8Encoding(false));
+                    var sheet = RosterSources.ParseSheet(csv, "七年级1班");
+                    if (sheet.Error.Length > 0 || sheet.Rows.Count != 2) throw new Exception("表格解析行数不对：" + sheet.Error + "/" + sheet.Rows.Count);
+                    if (sheet.UnknownHeaders.Count != 1 || sheet.UnknownHeaders[0] != "家长电话") throw new Exception("未知列表头识别不对：" + string.Join(",", sheet.UnknownHeaders));
+                    if (!sheet.ColumnFieldIds.Contains("ignore")) throw new Exception("「序号」列应忽略");
+                    int created = RosterSources.MaterializeExtraFields(book3, sheet, sheet.UnknownHeaders);
+                    if (created != 1 && book3.Fields.Count(f => f.Name == "家长电话" && !f.Deleted) != 1)
+                        throw new Exception("未知列登记自定义字段失败");
+                    // 重复登记不新建重复列
+                    int phoneColsBefore = book3.Fields.Count(f => f.Name == "家长电话" && !f.Deleted);
+                    RosterSources.MaterializeExtraFields(book3, sheet, sheet.UnknownHeaders);
+                    if (book3.Fields.Count(f => f.Name == "家长电话" && !f.Deleted) != phoneColsBefore)
+                        throw new Exception("重复登记未知列不应再建同名重复字段");
+                    var sDiff = ClassRosterService.BuildDiff(book3, sheet.Rows, RosterConst.SourceExcel, "七年级1班");
+                    var sApply = ClassRosterService.ApplyDiff(book3, sDiff, RosterConst.SourceExcel);
+                    if (sApply.Added != 2) throw new Exception("表格导入新增数不对：" + sApply.Added);
+                    var zhou = book3.Students.FirstOrDefault(s => s.Name == "周小强");
+                    var phDef = book3.Fields.FirstOrDefault(f => f.Name == "家长电话" && !f.Deleted);
+                    if (zhou == null || phDef == null || !zhou.Extra.TryGetValue(phDef.Id, out var zph) || zph != "135")
+                        throw new Exception("表格自定义列的值没写进 Extra");
+                }
+                finally { try { File.Delete(csv); } catch { } }
+
+                // 成绩中心迁移：只迁在册（Active）学生，沿用 StableId
+                var gb = new GradeBook();
+                gb.Roster.Add(new RosterStudent { StableId = "2026|周小强|20260201", Name = "周小强", ExamNo = "20260201", EnrollYear = "2026", ClassKey = "七年级1班", Active = true });
+                gb.Roster.Add(new RosterStudent { StableId = "2026|已转走|20260000", Name = "已转走", ExamNo = "20260000", EnrollYear = "2026", ClassKey = "七年级1班", Active = false });
+                var book4 = ClassRosterService.NewBook();
+                var mig = ClassRosterService.MigrateFromGrades(book4, gb);
+                if (mig.Added != 1 || book4.Students.Count != 1 || book4.Students[0].StudentId != "2026|周小强|20260201")
+                    throw new Exception($"成绩迁移不对：Added={mig.Added} Count={book4.Students.Count}");
+                if (RosterSources.FromGradeBook(gb, "七年级1班").Count != 1) throw new Exception("FromGradeBook 应只取在册学生");
+                var seatSrc = new SeatRoster { ClassName = "七年级5班", ClassKey = "七年级5班" };
+                seatSrc.Students.Add(new SeatStudent { StudentId = "s1", Name = "甲" });
+                seatSrc.Students.Add(new SeatStudent { StudentId = "s2", Name = "乙", Removed = true });
+                if (RosterSources.FromSeatRoster(seatSrc).Count != 1) throw new Exception("FromSeatRoster 应排除已移除学生");
+
+                // ---------- C3：按位置排座的名单引导 ----------
+                if (SeatChartRosterBootstrap.IsNameCandidate("讲台") || SeatChartRosterBootstrap.IsNameCandidate("第一组")
+                    || SeatChartRosterBootstrap.IsNameCandidate("20260101") || SeatChartRosterBootstrap.IsNameCandidate("张小明 李四")
+                    || !SeatChartRosterBootstrap.IsNameCandidate("赵一"))
+                    throw new Exception("姓名候选过滤不对");
+
+                // 无名单：按座位表姓名自动建册（弱身份 nm:姓名），重复姓名默认忽略
+                var emptySeat = new SeatRoster { ClassName = "七年级5班", ClassKey = "七年级5班" };
+                var hitsEmpty = new List<SeatChartNameHit>
+                {
+                    new() { RawText = "赵一", R = 0, C = 0 },
+                    new() { RawText = "钱二", R = 0, C = 1 },
+                    new() { RawText = "孙三", R = 1, C = 0 },
+                    new() { RawText = "讲台", R = 2, C = 0 },
+                    new() { RawText = "第一组", R = 2, C = 1 },
+                    new() { RawText = "赵一", R = 1, C = 1 }
+                };
+                var mainEmpty = ClassRosterService.NewBook();
+                var decEmpty = SeatChartRosterBootstrap.BuildDecisions(hitsEmpty, emptySeat, mainEmpty, "七年级5班");
+                if (decEmpty.Count != 4 || decEmpty.Count(d => d.IsNew) != 3 || decEmpty.Count(d => d.IsIgnore) != 1)
+                    throw new Exception($"无名单校对建议不对：valid={decEmpty.Count} new={decEmpty.Count(d => d.IsNew)} ign={decEmpty.Count(d => d.IsIgnore)}");
+                var freshEmpty = SeatChartRosterBootstrap.FinalizeDecisions(decEmpty, emptySeat, "excel", out _);
+                if (freshEmpty.Count != 3 || freshEmpty.Any(s => s.StudentId != "nm:" + s.Name) || freshEmpty[0].Origin != "excel")
+                    throw new Exception("无名单自动建册的学生身份不对：" + string.Join(",", freshEmpty.Select(s => s.StudentId)));
+
+                // 有名单：姓名一致采用现有；主花名册同班同名沿用身份；跨班同名按新学生；相近姓名默认疑似采用
+                var seat5 = new SeatRoster { ClassName = "七年级5班", ClassKey = "七年级5班" };
+                seat5.Students.Add(new SeatStudent { StudentId = "2026|张小明|20260101", Name = "张小明", StudentNo = "20260101" });
+                var main5 = ClassRosterService.NewBook();
+                ClassRosterService.AddStudent(main5, "张小明", out _, "20260101", "七年级5班", "", "2026");
+                ClassRosterService.AddStudent(main5, "李小红", out _, "20260102", "七年级5班", "", "2026");
+                ClassRosterService.AddStudent(main5, "王芳", out _, "20260103", "七年级4班", "", "2026");
+                var hits5 = new List<SeatChartNameHit>
+                {
+                    new() { RawText = "张小明", R = 0, C = 0 },
+                    new() { RawText = "李小红", R = 0, C = 1 },
+                    new() { RawText = "陈小新", R = 1, C = 0 },
+                    new() { RawText = "王芳", R = 1, C = 1 },
+                    new() { RawText = "张晓明", R = 2, C = 0 }
+                };
+                var dec5 = SeatChartRosterBootstrap.BuildDecisions(hits5, seat5, main5, "七年级5班");
+                if (dec5.Count != 5) throw new Exception("校对建议条数不对：" + dec5.Count);
+                var dZm = dec5.First(d => d.RawText == "张小明");
+                var dLx = dec5.First(d => d.RawText == "李小红");
+                var dCx = dec5.First(d => d.RawText == "陈小新");
+                var dWf = dec5.First(d => d.RawText == "王芳");
+                var dZxm = dec5.First(d => d.RawText == "张晓明");
+                if (dZm.Action != "use" || dZm.UseId != "2026|张小明|20260101" || dZm.UseLevel != "high")
+                    throw new Exception("座位表姓名一致应采用现有");
+                if (dLx.Action != "new" || dLx.FromMainId != "2026|李小红|20260102")
+                    throw new Exception("主花名册同班同名应沿用其身份：" + dLx.Action + "/" + dLx.FromMainId);
+                if (dCx.Action != "new" || dCx.FromMainId.Length != 0) throw new Exception("无匹配应新建");
+                if (dWf.Action != "new" || dWf.FromMainId.Length != 0) throw new Exception("主花名册其他班同名不应跨班沿用");
+                if (dZxm.Action != "use" || dZxm.UseLevel != "mid" || dZxm.UseId != dZm.UseId)
+                    throw new Exception("姓名相近应默认疑似采用现有：" + dZxm.Action + "/" + dZxm.UseLevel);
+
+                var fresh5 = SeatChartRosterBootstrap.FinalizeDecisions(dec5, seat5, "excel", out _);
+                if (fresh5.Count != 3) throw new Exception("有名单时应新建 3 人（李小红 / 陈小新 / 王芳）：" + fresh5.Count);
+                if (fresh5.Any(s => s.StudentId == "2026|张小明|20260101")) throw new Exception("采用现有的学生不应重复新建");
+                if (fresh5.First(s => s.Name == "李小红").StudentId != "2026|李小红|20260102") throw new Exception("沿用主花名册身份时 StudentId 应一致");
+                if (fresh5.First(s => s.Name == "陈小新").StudentId != "nm:陈小新") throw new Exception("新学生弱身份不对");
+                if (dec5.First(d => d.RawText == "张晓明").StudentId != "2026|张小明|20260101")
+                    throw new Exception("疑似采用现有应映射到现有 StudentId");
+
+                // 回写主花名册：新学生新增；跨班同名按冲突拦截（不把 4 班的王芳改成 5 班）
+                var inc5 = fresh5.Select(s => new RosterIncomingStudent
+                {
+                    StudentId = s.StudentId, Name = s.Name, StudentNo = s.StudentNo ?? "",
+                    ClassKey = "七年级5班", Source = RosterConst.SourceSeat
+                }).ToList();
+                var wbDiff = ClassRosterService.BuildDiff(main5, inc5, RosterConst.SourceSeat, "七年级5班");
+                if (wbDiff.Added != 1 || wbDiff.Conflict != 1)
+                    throw new Exception($"回写主花名册差异不对：{wbDiff.Summary}");
+                var wbApply = ClassRosterService.ApplyDiff(main5, wbDiff, RosterConst.SourceSeat, false);
+                if (wbApply.Added != 1 || main5.Students.Count != 4 || main5.Students.Count(s => s.ClassKey == "七年级5班") != 3)
+                    throw new Exception("回写主花名册结果不对：" + wbApply.Added + "/" + main5.Students.Count);
+
+                // 身份冲突加后缀 / 同名重复并人
+                var seatDup = new SeatRoster();
+                seatDup.Students.Add(new SeatStudent { StudentId = "nm:赵一", Name = "赵壹" });
+                var dd = new List<SeatChartNameDecision> { new() { RawText = "赵一", Name = "赵一", Action = "new" } };
+                var ds = SeatChartRosterBootstrap.FinalizeDecisions(dd, seatDup, "excel", out _);
+                if (ds.Count != 1 || ds[0].StudentId == "nm:赵一" || !ds[0].StudentId.StartsWith("nm:赵一#", StringComparison.Ordinal))
+                    throw new Exception("身份冲突应加后缀：" + ds[0].StudentId);
+                var dd2 = new List<SeatChartNameDecision>
+                {
+                    new() { RawText = "钱二", Name = "钱二", Action = "new" },
+                    new() { RawText = "钱二", Name = "钱二", Action = "new", R = 1 }
+                };
+                var ds2 = SeatChartRosterBootstrap.FinalizeDecisions(dd2, new SeatRoster(), "excel", out _);
+                if (ds2.Count != 1 || dd2[1].Action != "use" || dd2[1].StudentId != ds2[0].StudentId)
+                    throw new Exception("同名重复应并为同一人");
+                return null;
+            });
+            Check("花名册全校班级目录 / 任教班维护子集 / 同步转出范围收敛", () =>
+            {
+                var prevUser = UserSession.Current;
+                try
+                {
+                    var book = ClassRosterService.NewBook();
+                    ClassRosterService.AddStudent(book, "甲一", out _, "20260101", "七年级1班");
+                    ClassRosterService.AddStudent(book, "乙二", out _, "20260102", "七年级2班");
+
+                    // 全校班级目录来自课表，空班也必须在内
+                    var school = RosterClassScope.SchoolClasses(book);
+                    var sched = Store.LoadSchedule();
+                    if (sched == null || sched.Classes.Count < 10)
+                        throw new Exception("诊断课表未就绪，无法验证全校班级目录");
+                    if (school.Count < sched.Classes.Count)
+                        throw new Exception($"全校班级目录少于课表班级：{school.Count} < {sched.Classes.Count}");
+                    if (!school.Contains("七年级1班") || !school.Contains("七年级3班"))
+                        throw new Exception("空班七年级3班或已有班七年级1班未出现在全校目录");
+                    if (RosterClassScope.GradeOf("七年级(1)班") != "七年级"
+                        || RosterClassScope.GroupByGrade(school).Select(g => g.Grade).First() != "七年级")
+                        throw new Exception("年级分组不对");
+
+                    // 管理员：全校全部班级
+                    UserSession.SignIn(new AppUser { Username = "diag_admin", Role = UserRole.Admin }, new UserBook());
+                    var adminVis = RosterClassScope.VisibleClasses(book);
+                    if (adminVis.Count != school.Count || !RosterBookWindow.CanAccess)
+                        throw new Exception("管理员应看全校班级目录且可访问花名册");
+
+                    // 科任老师：上限为任教班，可在任教班内勾选子集；空选择 = 恢复全部任教班
+                    var teacher = new AppUser
+                    {
+                        Username = "diag_subject", Role = UserRole.SubjectTeacher,
+                        ClassNames = new List<string> { "七年级(1)班", "七年级2班", "七年级3班" }
+                    };
+                    UserSession.SignIn(teacher, new UserBook());
+                    var ownedVis = RosterClassScope.VisibleClasses(book);
+                    if (ownedVis.Count != 3 || ownedVis[0] != "七年级1班" || ownedVis[2] != "七年级3班")
+                        throw new Exception("科任老师默认应只看任教班：" + string.Join(",", ownedVis));
+                    if (!RosterBookWindow.CanAccess) throw new Exception("科任老师应可访问花名册");
+
+                    RosterClassScope.SetMaintenanceClasses(book, new[] { "七年级1班", "七年级2班" });
+                    var picked = RosterClassScope.VisibleClasses(book);
+                    if (picked.Count != 2 || picked.Contains("七年级3班"))
+                        throw new Exception("勾选子集后未纳入班不应进入花名册：" + string.Join(",", picked));
+                    RosterClassScope.SetMaintenanceClasses(book, Array.Empty<string>());
+                    if (RosterClassScope.VisibleClasses(book).Count != 3 || RosterClassScope.SelectedMaintenanceClasses(book).Count != 0)
+                        throw new Exception("清空勾选应恢复全部任教班");
+
+                    // 勾选按账号存盘，换账号互不干扰
+                    RosterClassScope.SetMaintenanceClasses(book, new[] { "七年级2班" }, "u:diag_subject");
+                    RosterClassScope.SetMaintenanceClasses(book, new[] { "七年级1班" }, "u:diag_other");
+                    if (RosterClassScope.VisibleClasses(book).Single() != "七年级2班"
+                        || RosterClassScope.SelectedMaintenanceClasses(book, "u:diag_other").Single() != "七年级1班")
+                        throw new Exception("维护范围应按账号隔离");
+                    RosterClassScope.SetMaintenanceClasses(book, null, "u:diag_subject");
+                    RosterClassScope.SetMaintenanceClasses(book, null, "u:diag_other");
+
+                    // 同步疑似转出只统计指定来源范围内学生
+                    var inc = new List<RosterIncomingStudent>
+                    {
+                        new() { Name = "甲一", StudentNo = "20260101", ClassKey = "七年级1班" }
+                    };
+                    var diff1 = ClassRosterService.BuildDiff(book, inc, RosterConst.SourceGrades, null, null, new[] { "七年级1班" });
+                    if (diff1.LeftPending != 0) throw new Exception("来源班内学生齐全时不应有待转出");
+                    var diff2 = ClassRosterService.BuildDiff(book, inc, RosterConst.SourceGrades, null, null, new[] { "七年级2班" });
+                    if (diff2.LeftPending != 1 || diff2.Items.First(i => i.Kind == "left").Name != "乙二")
+                        throw new Exception("转出提示应仅限指定班级");
+                    var diff0 = ClassRosterService.BuildDiff(book, inc, RosterConst.SourceGrades, null, null, Array.Empty<string>());
+                    if (diff0.LeftPending != 0) throw new Exception("空转出范围不应标记任何学生");
+
+                    // 学生 / 游客不开放花名册
+                    UserSession.SignIn(new AppUser { Username = "diag_student", Role = UserRole.Student }, new UserBook());
+                    if (RosterBookWindow.CanAccess) throw new Exception("学生账号不应开放花名册");
+                    UserSession.SignOut();
+                    if (RosterBookWindow.CanAccess) throw new Exception("游客不应开放花名册");
+                }
+                finally
+                {
+                    if (prevUser == null) UserSession.SignOut();
+                    else UserSession.SignIn(prevUser);
+                }
+                return null;
+            });
+            Check("UI 控件无被吃掉 / 被裁切（花名册 / 同步预览 / 排座校对）", () =>
+            {
+                var prevUser = UserSession.Current;
+                var issues = new List<string>();
+                void Audit(Window w, string tag, Action<Window>? prepare = null)
+                {
+                    w.ShowInTaskbar = false;
+                    w.WindowStartupLocation = WindowStartupLocation.Manual;
+                    w.Left = -3000; w.Top = -3000;
+                    prepare?.Invoke(w);
+                    try { w.Show(); issues.AddRange(UiLayoutAudit.Inspect(w, tag)); }
+                    finally { w.Close(); }
+                }
+                try
+                {
+                    var book = ClassRosterService.NewBook();
+                    ClassRosterService.AddStudent(book, "甲一", out _, "20260101", "七年级1班");
+                    ClassRosterService.AddStudent(book, "乙二", out _, "20260102", "七年级2班");
+                    var diff = ClassRosterService.BuildDiff(book, new List<RosterIncomingStudent>
+                    {
+                        new() { Name = "甲一", StudentNo = "20260101", ClassKey = "七年级1班" },
+                        new() { Name = "丙三", StudentNo = "20260103", ClassKey = "七年级3班" }
+                    }, RosterConst.SourceGrades, null, null, new[] { "七年级1班", "七年级2班", "七年级3班" });
+
+                    UserSession.SignIn(new AppUser { Username = "diag_admin", Role = UserRole.Admin }, new UserBook());
+                    Audit(new RosterBookWindow(), "管理员花名册");
+
+                    var teacher = new AppUser
+                    {
+                        Username = "diag_subject", Role = UserRole.SubjectTeacher,
+                        ClassNames = new List<string> { "七年级(1)班", "七年级2班", "七年级3班", "八年级22班" }
+                    };
+                    UserSession.SignIn(teacher, new UserBook());
+                    RosterClassScope.SetMaintenanceClasses(book, new[] { "七年级1班", "七年级2班" });
+                    Audit(new RosterBookWindow(), "科任花名册");
+                    Audit(new RosterBookWindow(), "科任花名册（筛选条展开）",
+                        w => ((RosterBookWindow)w).DiagOpenFilterBar());
+                    Audit(new RosterScopeWindow(book), "维护班选择");
+                    var allowed = RosterClassScope.VisibleClasses(book);
+                    Audit(new RosterAddStudentWindow(book, "七年级1班", null, allowed), "新增学生");
+                    Audit(new RosterPasteWindow(book, "七年级1班", null, allowed), "批量粘贴");
+                    Audit(new RosterSyncWindow(null, diff, RosterConst.SourceGrades, true, "成绩中心花名册（在册 2 人）"), "同步预览");
+                    var dec = SeatChartRosterBootstrap.BuildDecisions(new List<SeatChartNameHit>
+                    {
+                        new() { RawText = "甲一", R = 0, C = 0 },
+                        new() { RawText = "丁四", R = 1, C = 1 }
+                    }, new SeatRoster(), book, "七年级1班");
+                    Audit(new SeatChartRosterReviewWindow(dec, new SeatRoster(), "excel", book, "七年级1班", null), "排座名单校对");
+                }
+                finally
+                {
+                    if (prevUser == null) UserSession.SignOut();
+                    else UserSession.SignIn(prevUser);
+                }
+                if (issues.Count > 0)
+                    throw new Exception("发现 " + issues.Count + " 处：\n" + string.Join("\n", issues.Take(25)));
+                return null;
+            });
+            Check("花名册列表排序与结构化筛选", () =>
+            {
+                var prevUser = UserSession.Current;
+                bool prevSuppress = Store.SuppressWrites, prevPersist = Store.EnablePersistence;
+                string prevDir = Store.AppDir;
+                string tmpDir = Path.Combine(Path.GetTempPath(), "cb_sortfilter_" + Guid.NewGuid().ToString("N")[..8]);
+                RosterBookWindow? w = null;
+                try
+                {
+                    Directory.CreateDirectory(tmpDir);
+                    Store.SetAppDir(tmpDir);
+                    Store.SuppressWrites = false;
+                    Store.EnablePersistence = true;
+                    var book = ClassRosterService.NewBook();
+                    var phone = ClassRosterService.AddField(book, "家长电话", out _)
+                                ?? throw new Exception("筛选断言建自定义列失败");
+                    ClassRosterService.AddStudent(book, "张三", out _, "20260102", "八年级22班", "男", "2026");
+                    ClassRosterService.AddStudent(book, "李四", out _, "20260101", "八年级22班", "男", "2026");
+                    ClassRosterService.AddStudent(book, "王五", out _, "", "七年级3班", "", "2026");
+                    ClassRosterService.AddStudent(book, "赵六", out _, "20260104", "七年级1班", "女", "2026");
+                    foreach (var s in book.Students)
+                        s.Extra[phone.Id] = s.Name switch { "张三" => "1391111", "李四" => "1392222", _ => "1393333" };
+                    if (!ClassRosterStore.Save(book, false)) throw new Exception("筛选断言写临时花名册失败：" + Store.LastWriteError);
+
+                    UserSession.SignIn(new AppUser { Username = "diag_admin", Role = UserRole.Admin }, new UserBook());
+                    w = new RosterBookWindow();
+                    w.DiagSortBy(RosterConst.FStudentNo, System.ComponentModel.ListSortDirection.Ascending);
+                    var byNoAsc = w.DiagGridViewNames();
+                    if (!(byNoAsc.IndexOf("李四") < byNoAsc.IndexOf("张三")
+                          && byNoAsc.IndexOf("张三") < byNoAsc.IndexOf("赵六")))
+                        throw new Exception("学号升序不对：" + string.Join(",", byNoAsc));
+                    w.DiagSortBy(RosterConst.FStudentNo, System.ComponentModel.ListSortDirection.Descending);
+                    var byNoDesc = w.DiagGridViewNames();
+                    if (!(byNoDesc.IndexOf("赵六") < byNoDesc.IndexOf("张三")
+                          && byNoDesc.IndexOf("张三") < byNoDesc.IndexOf("李四")))
+                        throw new Exception("学号降序不对：" + string.Join(",", byNoDesc));
+                    w.DiagSortBy(RosterConst.FClass, System.ComponentModel.ListSortDirection.Ascending);
+                    var byCls = w.DiagGridViewNames();
+                    if (!(byCls.IndexOf("赵六") < byCls.IndexOf("王五")
+                          && byCls.IndexOf("王五") < byCls.IndexOf("李四")))
+                        throw new Exception("班级排序未按年级班号：" + string.Join(",", byCls));
+
+                    // 真实点击列头（DataGrid.Sorting 事件）：不仅 _rows，界面上绑定的 ItemsSource 顺序也必须跟着变
+                    var clickAsc = w.DiagClickSortHeader(RosterConst.FStudentNo);
+                    if (!(clickAsc.IndexOf("李四") < clickAsc.IndexOf("张三")
+                          && clickAsc.IndexOf("张三") < clickAsc.IndexOf("赵六")))
+                        throw new Exception("点击列头升序后界面顺序没变：" + string.Join(",", clickAsc));
+                    var clickDesc = w.DiagClickSortHeader(RosterConst.FStudentNo);
+                    if (!(clickDesc.IndexOf("赵六") < clickDesc.IndexOf("张三")
+                          && clickDesc.IndexOf("张三") < clickDesc.IndexOf("李四")))
+                        throw new Exception("再次点击列头应切为降序：" + string.Join(",", clickDesc));
+
+                    w.DiagClearFilters();
+                    w.DiagAddFilter(RosterConst.FStudentNo, "为空", "");
+                    if (!w.DiagVisibleNames().SequenceEqual(new[] { "王五" }))
+                        throw new Exception("「学号为空」筛选不对：" + string.Join(",", w.DiagVisibleNames()));
+                    w.DiagClearFilters();
+                    w.DiagAddFilter(phone.Id, "包含", "1392");
+                    if (!w.DiagVisibleNames().SequenceEqual(new[] { "李四" }))
+                        throw new Exception("自定义字段包含筛选不对：" + string.Join(",", w.DiagVisibleNames()));
+                    w.DiagAddFilter(RosterConst.FClass, "等于", "八年级22班");
+                    if (!w.DiagVisibleNames().SequenceEqual(new[] { "李四" }))
+                        throw new Exception("多条件叠加筛选不对：" + string.Join(",", w.DiagVisibleNames()));
+                    w.DiagClearFilters();
+                    w.DiagAddFilter(RosterConst.FName, "不包含", "张");
+                    var notZhang = w.DiagVisibleNames();
+                    if (notZhang.Count != 3 || notZhang.Contains("张三"))
+                        throw new Exception("「不包含」筛选不对：" + string.Join(",", notZhang));
+                    w.DiagClearFilters();
+                    if (w.DiagVisibleNames().Count != 4) throw new Exception("清空筛选后应恢复 4 人");
+                }
+                finally
+                {
+                    try { w?.Close(); } catch { }
+                    Store.SetAppDir(prevDir);
+                    Store.SuppressWrites = prevSuppress;
+                    Store.EnablePersistence = prevPersist;
+                    if (prevUser == null) UserSession.SignOut();
+                    else UserSession.SignIn(prevUser);
+                    try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+                }
+                return null;
             });
             // r338：四角加权角标（D1 加权分 / D2 0 分留空）+ 抽人 / 手选自动切回点评卡片 +
             //       底部操作坞（正常 / 紧凑 / 专注 / 浮层嵌入）+ 导出座位表 xlsx
@@ -11946,14 +12552,23 @@ public partial class App : System.Windows.Application
                 try
                 {
                     w.Show();
-                    PumpMs(250);
+                    // 启动加载在窗口 Loaded 里同步完成，但首次 Show 后还有排队的 Dispatcher 任务；
+                    // 固定等 250ms 在冷启动 / 机器忙时可能落在初始化中途（刚好看得到旧的「当前显示：X」）。
+                    // 这里轮询到「我的课表」出现或超时，再进入断言（超时则由下面报错并打出诊断字段）。
+                    var modeEarly = (System.Windows.Controls.TextBlock)typeof(MainWindow).GetField("TxtCurrentMode", bf)!.GetValue(w)!;
+                    for (int i = 0; i < 40 && !(modeEarly.Text ?? "").Contains("我的课表", StringComparison.Ordinal); i++)
+                        PumpMs(100);
 
                     var cbClass = (System.Windows.Controls.ComboBox)typeof(MainWindow).GetField("CbClass", bf)!.GetValue(w)!;
                     var btnShow = (Button)typeof(MainWindow).GetField("BtnShowClassCombo", bf)!.GetValue(w)!;
                     var mode = (System.Windows.Controls.TextBlock)typeof(MainWindow).GetField("TxtCurrentMode", bf)!.GetValue(w)!;
                     var cbTeacher = (System.Windows.Controls.ComboBox)typeof(MainWindow).GetField("CbTeacher", bf)!.GetValue(w)!;
                     if (cbClass.Visibility != Visibility.Collapsed)
-                        throw new Exception("教师模式下班级下拉没收起（老师随手一点就丢了自己的课表）");
+                        throw new Exception("教师模式下班级下拉没收起（老师随手一点就丢了自己的课表）"
+                            + $"（classroom={ScheduleCore.Services.BoardSyncService.IsClassroomMachine} "
+                            + $"kind={s0.ScheduleKind} nowKind={Store.LoadSettings().ScheduleKind} "
+                            + $"role={UserSession.Role} cb={cbClass.Visibility} btn={btnShow.Visibility} "
+                            + $"mode=「{mode.Text}」 err=「{ClassBulletinApp.MainWindow.DiagModeIndicatorError}」）");
                     if (btnShow.Visibility != Visibility.Visible)
                         throw new Exception("教师模式下没有「改看班级课表」入口"
                             + $"（classroom={ScheduleCore.Services.BoardSyncService.IsClassroomMachine} "

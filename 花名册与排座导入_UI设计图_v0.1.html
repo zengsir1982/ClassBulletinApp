@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>学生花名册与排座导入 · UI 设计图 v0.1</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --primary:#1D4ED8; --primary-dark:#1E40AF; --primary-soft:#E8F0FE; --primary-line:#C3D7FA;
+  --bg:#F4F6FA; --card:#FFFFFF; --line:#E1E6EE; --line-soft:#EDF1F7;
+  --ink:#1B2836; --body:#475467; --muted:#667085; --hint:#98A2B3; --bar:#F1F4F9; --hover:#EDF1F7;
+  --ok:#15803D; --ok-soft:#E8F6EE; --warn:#B45309; --warn-soft:#FFF6E8; --err:#DC2626; --err-soft:#FEF0F0;
+  --shadow:0 1px 2px rgba(27,40,54,.05),0 3px 10px rgba(27,40,54,.05);
+}
+body{background:#E7EBF2;color:var(--ink);font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;font-size:12.5px}
+.wrap{width:1462px;margin:0 auto;padding:24px 28px 42px}
+.head{display:flex;justify-content:space-between;align-items:flex-end;padding:0 4px 14px}
+.badge{display:inline-block;background:var(--primary);color:#fff;font-size:11px;font-weight:600;padding:3px 9px;border-radius:4px;letter-spacing:.3px}
+h1{font-size:23px;font-weight:600;margin:8px 0 6px;color:#132238}
+.sub{color:#56657A;font-size:12.5px;line-height:1.6;max-width:940px}
+.meta{text-align:right;color:#74839A;font-size:11.5px;line-height:1.8;white-space:nowrap}
+.section-title{display:flex;align-items:center;gap:10px;margin:26px 2px 10px;font-size:15px;font-weight:600;color:#1E2F47}
+.section-title .num{width:22px;height:22px;border-radius:50%;background:var(--primary);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11.5px}
+.section-title small{font-weight:400;color:var(--muted);font-size:12px}
+
+.win{width:1366px;margin:0 auto;background:var(--bg);border:1px solid rgba(27,40,54,.16);border-radius:10px;overflow:hidden;box-shadow:0 20px 48px rgba(15,23,42,.18),0 2px 8px rgba(15,23,42,.08)}
+.titlebar{height:42px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:10px}
+.appmark{width:20px;height:20px;border-radius:5px;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px}
+.appname{font-weight:600;font-size:13px;color:var(--ink)}
+.tsep{width:1px;height:15px;background:#D8DFEA;margin:0 4px}
+.tcontext{font-size:12px;color:var(--muted)}
+.tright{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11.5px}
+.chip{background:var(--bar);border:1px solid var(--line);border-radius:5px;padding:3px 8px;color:var(--body);font-size:11.5px}
+.winbtns{display:flex;gap:14px;color:#667085;font-size:14px;margin-left:8px}
+
+.shell{display:flex;height:762px}
+.rail{width:56px;flex:0 0 56px;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding-top:10px;gap:4px}
+.ritem{width:42px;height:42px;border-radius:9px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);font-size:9.5px}
+.ritem svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7}
+.ritem.on{background:var(--primary-soft);color:var(--primary);font-weight:600;position:relative}
+.ritem.on::before{content:"";position:absolute;left:-7px;top:9px;bottom:9px;width:3px;background:var(--primary);border-radius:0 3px 3px 0}
+.rail .sp{flex:1}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.pagehead{height:60px;flex:0 0 60px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 22px;gap:14px}
+.pagehead h2{font-size:18px;font-weight:600;color:var(--ink)}
+.pagehead .desc{color:var(--muted);font-size:11.5px;margin-top:2px}
+.headbtns{margin-left:auto;display:flex;gap:8px;align-items:center}
+.btn{border:1px solid #CBD5E1;background:#fff;color:var(--ink);border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;white-space:nowrap;font-family:inherit}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+.btn.soft{background:var(--primary-soft);border-color:var(--primary-line);color:var(--primary);font-weight:600}
+.btn.sm{padding:4px 9px;font-size:11.5px}
+.btn.danger{color:var(--err);border-color:#F3C4C4}
+.btn:disabled{opacity:.5}
+
+.content{flex:1;padding:14px 20px 12px;display:flex;min-height:0;gap:14px}
+.side{width:196px;flex:0 0 196px;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
+.side h3{font-size:12px;color:var(--muted);font-weight:600;padding:11px 12px 8px;border-bottom:1px solid var(--line-soft)}
+.cls{padding:8px 11px;display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--body);cursor:pointer;border-left:3px solid transparent}
+.cls.on{background:var(--primary-soft);border-left-color:var(--primary);color:var(--primary);font-weight:600}
+.cls .n{color:var(--muted);font-size:11px}
+.cls.on .n{color:var(--primary)}
+.side .divider{height:1px;background:var(--line-soft);margin:6px 0}
+.side .note{margin-top:auto;padding:10px 11px;border-top:1px solid var(--line-soft);background:#FAFBFD;color:var(--muted);font-size:11px;line-height:1.55}
+
+.pane{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow)}
+.toolbar{padding:10px 12px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tbsep{width:1px;height:18px;background:var(--line);margin:0 3px}
+.search{margin-left:auto;border:1px solid #CBD5E1;border-radius:6px;padding:5px 10px;width:190px;color:var(--hint);font-size:11.5px;background:#fff}
+.gridwrap{flex:1;overflow:hidden;border-top:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{background:#F8FAFD;color:var(--muted);font-weight:600;text-align:left;padding:8px 9px;border-bottom:1px solid var(--line);white-space:nowrap;font-size:11.5px}
+td{padding:7px 9px;border-bottom:1px solid #EFF2F7;color:var(--body);white-space:nowrap}
+tr:nth-child(even) td{background:#FBFCFE}
+tr.sel td{background:#EEF4FF}
+tr.warn td{background:#FFF9EE}
+td.name{color:var(--ink);font-weight:600}
+td.editable{border-bottom:1px dashed #D7E0EE}
+.tag{display:inline-block;padding:2px 7px;border-radius:4px;font-size:10.5px;line-height:1.4;font-weight:600}
+.tag.ok{background:var(--ok-soft);color:var(--ok)}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}
+.tag.err{background:var(--err-soft);color:var(--err)}
+.tag.blue{background:var(--primary-soft);color:var(--primary)}
+.tag.gray{background:var(--bar);color:var(--muted)}
+.cb{width:14px;height:14px;border:1px solid #B9C5D6;border-radius:3px;display:inline-block;vertical-align:-2px;background:#fff}
+.cb.on{background:var(--primary);border-color:var(--primary);color:#fff;font-size:10px;line-height:12px;text-align:center}
+.cbv{width:14px;height:14px;border:1px solid #B9C5D6;border-radius:3px;display:inline-block;vertical-align:-2px}
+
+.batchbar{background:var(--primary-soft);border:1px solid var(--primary-line);border-radius:8px;padding:8px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.batchbar b{color:var(--primary);font-size:12.5px}
+.statusbar{height:34px;flex:0 0 34px;background:var(--bar);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 20px;color:var(--muted);font-size:11.5px}
+.statusbar .right{color:var(--hint)}
+
+.notes{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:10px}
+.note{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.note b{display:block;font-size:12.5px;color:var(--ink);margin-bottom:5px}
+.note p{font-size:11.5px;color:var(--muted);line-height:1.6}
+
+/* ===== 第二幅：向导弹窗 ===== */
+.modalstage{background:linear-gradient(180deg,#F4F6FA,#E9EEF6);border:1px solid rgba(27,40,54,.16);border-radius:10px;padding:26px 30px 30px;box-shadow:0 20px 48px rgba(15,23,42,.16);position:relative}
+.modalstage .stagehint{position:absolute;left:16px;top:12px;color:var(--hint);font-size:11px}
+.modal{width:1050px;margin:14px auto 0;background:#fff;border:1px solid #D5DEEC;border-radius:10px;box-shadow:0 18px 44px rgba(15,23,42,.20);overflow:hidden}
+.mhead{padding:14px 18px 12px;border-bottom:1px solid var(--line)}
+.mhead h2{font-size:16px;font-weight:600}
+.mhead .mtip{color:var(--muted);font-size:11.5px;margin-top:4px}
+.steps{display:flex;align-items:center;gap:8px;margin-top:11px}
+.step{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--hint)}
+.step i{width:19px;height:19px;border-radius:50%;background:var(--bar);color:var(--muted);display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-weight:600;font-size:10.5px}
+.step.on{color:var(--primary);font-weight:600}
+.step.on i{background:var(--primary);color:#fff}
+.step.done{color:var(--ok)}
+.step.done i{background:var(--ok-soft);color:var(--ok)}
+.sline{width:26px;height:1px;background:#D8DFEA}
+.mbody{display:flex;height:430px}
+.mleft{width:430px;flex:0 0 430px;border-right:1px solid var(--line);padding:12px 14px;display:flex;flex-direction:column;gap:10px;background:#FAFBFD}
+.srcbox{border:1px solid var(--primary-line);background:var(--primary-soft);border-radius:7px;padding:9px 11px;font-size:11.5px;color:var(--body);line-height:1.6}
+.srcbox b{color:var(--primary)}
+.seg{display:flex;background:var(--bar);border-radius:7px;padding:3px;gap:3px}
+.seg div{flex:1;text-align:center;padding:5px 8px;border-radius:5px;font-size:11.5px;color:var(--muted)}
+.seg div.on{background:#fff;color:var(--primary);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.08)}
+.gridpreview{flex:1;background:#fff;border:1px solid var(--line);border-radius:7px;padding:10px;overflow:hidden}
+.gridpreview .gt{font-size:11px;color:var(--muted);margin-bottom:8px;display:flex;justify-content:space-between}
+.podium{text-align:center;background:#F1F4F9;border:1px dashed #C8D3E4;border-radius:5px;padding:4px;color:var(--muted);font-size:11px;margin-bottom:8px}
+.seatgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.sc{border:1px solid #DCE4F0;background:#F8FAFD;border-radius:4px;height:28px;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--ink)}
+.sc.hit{background:#fff;border-color:#C3D7FA}
+.sc.new{background:#FFF8EA;border-color:#F0D6A8;color:#8A520C;font-weight:600}
+.sc.empty{background:#F3F5F9;color:#C4CEDC}
+.mright{flex:1;min-width:0;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.mright h3{font-size:12.5px;font-weight:600;color:var(--ink)}
+.reviewtbl{border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.reviewtbl th{font-size:11px;padding:6px 8px}
+.reviewtbl td{font-size:11.5px;padding:6px 8px}
+.opts{display:flex;gap:16px;align-items:center;flex-wrap:wrap;color:var(--body);font-size:11.5px}
+.mfoot{padding:11px 18px;border-top:1px solid var(--line);background:#FAFBFD;display:flex;align-items:center;gap:10px}
+.mfoot .sum{margin-right:auto;color:var(--muted);font-size:11.5px}
+.mfoot .sum b{color:var(--primary)}
+.legend{display:flex;gap:16px;margin-top:12px;font-size:11px;color:var(--muted);flex-wrap:wrap}
+.legend span{display:flex;align-items:center;gap:5px}
+.dot{width:10px;height:10px;border-radius:3px;display:inline-block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <span class="badge">UI 设计图 v0.1 · 讨论稿</span>
+      <h1>任教班级学生花名册 × 排座导入联动</h1>
+      <div class="sub">沿用现有配色与布局（非 Fluent 方案）：主花名册为跨模块唯一权威源；教师工作台维护，成绩中心 / 座位表按 StableId 对齐；表格与图片版座位表一次完成「名单生成或校对 + 按位置排座」。虚构数据仅作示意。</div>
+    </div>
+    <div class="meta">教师机 · admin / teacher / subject<br>配套文档：花名册统一管理与排座导入_设计方案_v0.1.md</div>
+  </div>
+
+  <!-- ==================== 图一：工作台花名册维护页 ==================== -->
+  <div class="section-title"><span class="num">1</span>教师工作台 · 学生花名册维护页 <small>快捷行新增「学生花名册」入口；宽表就地编辑 + 批量操作 + 字段管理</small></div>
+  <div class="win">
+    <div class="titlebar">
+      <div class="appmark">班</div><div class="appname">班级公布栏</div><div class="tsep"></div>
+      <div class="tcontext">工作台 / 学生花名册</div>
+      <div class="tright"><span class="chip">管理员 · 张老师</span><span class="chip">八年级(22)班</span><span class="winbtns">— □ ×</span></div>
+    </div>
+    <div class="shell">
+      <div class="rail">
+        <div class="ritem on"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>工作台</div>
+        <div class="ritem"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>课程表</div>
+        <div class="ritem"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h8M8 17h5"/></svg>座位表</div>
+        <div class="ritem"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></svg>成绩中心</div>
+        <div class="ritem"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>内容</div>
+        <div class="ritem"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 5l8 7 8-7"/></svg>消息</div>
+        <div class="ritem"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>设置</div>
+        <div class="sp"></div>
+        <div class="ritem" style="opacity:.7">🔒</div>
+      </div>
+      <div class="main">
+        <div class="pagehead">
+          <div>
+            <h2>学生花名册 <span class="tag blue">主数据</span></h2>
+            <div class="desc">一个学生一条稳定身份（StableId），成绩中心 / 座位表按此对齐与校对；仅教师账号可维护</div>
+          </div>
+          <div class="headbtns">
+            <button class="btn">导出 .cbroster</button>
+            <button class="btn">导出 Excel</button>
+            <button class="btn primary">+ 新增学生</button>
+          </div>
+        </div>
+        <!-- 快捷动作行（位置与现有一致，仅新增一个按钮） -->
+        <div style="background:#fff;border-bottom:1px solid var(--line);padding:8px 20px;display:flex;gap:8px;align-items:center">
+          <button class="btn sm">发布内容</button><button class="btn sm">消息台账</button><button class="btn sm">周课程表</button>
+          <button class="btn sm soft">学生花名册</button><button class="btn sm">座位表</button><button class="btn sm">成绩中心</button>
+          <button class="btn sm">模块管理</button>
+          <span style="margin-left:auto;color:var(--hint);font-size:11px">按住卡片标题可拖动换位置</span>
+        </div>
+
+        <div class="content">
+          <div class="side">
+            <h3>任教班级与筛选</h3>
+            <div class="cls on"><span>八年级22班</span><span class="n">51</span></div>
+            <div class="cls"><span>八年级23班</span><span class="n">49</span></div>
+            <div class="cls"><span>七年级05班</span><span class="n">48</span></div>
+            <div class="cls"><span>九年级02班</span><span class="n">50</span></div>
+            <div class="cls"><span>（全部班级）</span><span class="n">248</span></div>
+            <div class="divider"></div>
+            <div class="cls"><span>⚠ 待校对</span><span class="n" style="color:var(--warn);font-weight:600">3</span></div>
+            <div class="cls"><span>已转出 / 离校</span><span class="n">5</span></div>
+            <div class="note">班级范围取自登录账号的任教班级；管理员可跨班维护。删除默认标「已转出」，成绩与考勤历史不删。</div>
+          </div>
+
+          <div class="pane">
+            <div class="card toolbar">
+              <button class="btn sm soft">从电子表格导入…</button>
+              <button class="btn sm">从成绩中心同步…</button>
+              <button class="btn sm">从座位表同步…</button>
+              <div class="tbsep"></div>
+              <button class="btn sm">批量粘贴新增</button>
+              <button class="btn sm">字段管理 <span style="color:var(--muted)">3</span></button>
+              <button class="btn sm">撤销</button>
+              <div class="search">🔍 姓名 / 学号 / 自定义字段</div>
+            </div>
+
+            <div class="card" style="flex:1;display:flex;flex-direction:column;overflow:hidden">
+              <div style="padding:8px 12px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)">
+                <span>八年级22班 · 在册 51 人</span><span class="tag ok">已关联成绩 51</span><span class="tag gray">已同步座位 49</span>
+                <span style="margin-left:auto">列宽与显隐按账号记忆 · 单元格直接点击编辑</span>
+              </div>
+              <div class="gridwrap">
+                <table>
+                  <thead><tr>
+                    <th style="width:30px"><span class="cbv"></span></th>
+                    <th style="width:82px">姓名 *</th>
+                    <th style="width:98px">学号 / 考号</th>
+                    <th style="width:110px">班级</th>
+                    <th style="width:66px">入学届</th>
+                    <th style="width:54px">性别</th>
+                    <th style="width:84px">在册状态</th>
+                    <th style="width:76px">身份来源</th>
+                    <th style="width:118px">家长联系（自定义）</th>
+                    <th style="width:96px">备注（自定义）</th>
+                    <th>操作</th>
+                  </tr></thead>
+                  <tbody>
+                    <tr><td><span class="cb on">✓</span></td><td class="name">王小明</td><td class="editable">20252201</td><td>八年级22班</td><td>2025</td><td>男</td><td><span class="tag ok">在册</span></td><td><span class="tag blue">StableId</span></td><td class="editable">138****2201</td><td class="editable">—</td><td style="color:var(--primary)">详情</td></tr>
+                    <tr><td><span class="cb on">✓</span></td><td class="name">李小雨</td><td class="editable">20252202</td><td>八年级22班</td><td>2025</td><td>女</td><td><span class="tag ok">在册</span></td><td><span class="tag blue">StableId</span></td><td class="editable">139****2202</td><td class="editable">—</td><td style="color:var(--primary)">详情</td></tr>
+                    <tr><td><span class="cb on">✓</span></td><td class="name">陈子涵</td><td class="editable">20252203</td><td>八年级22班</td><td>2025</td><td>女</td><td><span class="tag ok">在册</span></td><td><span class="tag blue">StableId</span></td><td class="editable">137****2203</td><td class="editable">座位表新增</td><td style="color:var(--primary)">详情</td></tr>
+                    <tr class="warn"><td><span class="cbv"></span></td><td class="name">张浩然</td><td class="editable">—</td><td>八年级22班</td><td>2025</td><td>男</td><td><span class="tag warn">待校对</span></td><td><span class="tag warn">仅姓名</span></td><td class="editable">—</td><td class="editable">座位表照片识别，缺学号</td><td style="color:var(--primary)">校对</td></tr>
+                    <tr><td><span class="cbv"></span></td><td class="name">赵一诺</td><td class="editable">20252205</td><td>八年级22班</td><td>2025</td><td>女</td><td><span class="tag ok">在册</span></td><td><span class="tag blue">StableId</span></td><td class="editable">136****2205</td><td class="editable">—</td><td style="color:var(--primary)">详情</td></tr>
+                    <tr><td><span class="cbv"></span></td><td class="name">刘思远</td><td class="editable">20252206</td><td>八年级22班</td><td>2025</td><td>男</td><td><span class="tag ok">在册</span></td><td><span class="tag blue">StableId</span></td><td class="editable">135****2206</td><td class="editable">—</td><td style="color:var(--primary)">详情</td></tr>
+                    <tr><td><span class="cbv"></span></td><td class="name">周雨桐</td><td class="editable">20252207</td><td>八年级22班</td><td>2025</td><td>女</td><td><span class="tag gray">已转出</span></td><td><span class="tag blue">StableId</span></td><td class="editable">—</td><td class="editable">2026-09 转学</td><td style="color:var(--primary)">详情</td></tr>
+                    <tr><td colspan="11" style="text-align:center;color:var(--hint);padding:9px">…… 其余 44 人（可滚动 / 搜索 / 按列排序）……</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="batchbar">
+              <b>已选 3 人</b><span style="color:var(--muted)">·</span>
+              <button class="btn sm">批量改班级</button>
+              <button class="btn sm">批量改状态</button>
+              <button class="btn sm">批量填字段</button>
+              <button class="btn sm">批量加标签</button>
+              <button class="btn sm danger">批量删除（转出）</button>
+              <button class="btn sm" style="margin-left:auto">清空选择</button>
+            </div>
+          </div>
+        </div>
+        <div class="statusbar">
+          <span>主花名册共 248 人 · 待校对 3 人 · 自定义字段 3 个 · 上次同步：成绩中心 今天 09:42</span>
+          <span class="right">写入前自动备份 roster.bak-1 · 删除默认软删，不删成绩 / 考勤历史</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>字段自由增减</b><p>「字段管理」可新增文本 / 数字 / 日期 / 单选 / 标签字段，调整列顺序、显隐与列宽；删除为软删除（隐藏列、保留历史值），最多 20 个自定义字段以免表格横向溢出。</p></div>
+    <div class="note"><b>批量编辑与粘贴新增</b><p>勾选后批量改班级 / 状态 / 字段 / 标签；从 Excel 直接 Ctrl+V 多行多列追加为新学生，未知表头转成自定义字段候选；支持一步撤销与自动备份。</p></div>
+    <div class="note"><b>与主数据的关系</b><p>独立 <code>roster\roster.json</code> 为主花名册；成绩中心、座位表按 StableId 对齐与校对，来源同步只补空字段、不覆盖手工值、不静默合并同名。</p></div>
+  </div>
+
+  <!-- ==================== 图二：排座导入名单校对向导 ==================== -->
+  <div class="section-title"><span class="num">2</span>按表格 / 图片位置排座 · 名单校对向导 <small>「导入与排座」⑤ 与「按位置排座」共用同一向导；无名单自动生成，有名单先校对</small></div>
+  <div class="modalstage">
+    <div class="stagehint">示意：无名单模式（座位表当前在读人数 = 0） · 选择 Excel/CSV 座位表或座位表图片（OCR）</div>
+    <div class="modal">
+      <div class="mhead">
+        <h2>按表格 / 图片位置排座 · 名单校对</h2>
+        <div class="mtip">读取单元格或图片中的姓名位置：无名单时自动从表中姓名生成花名册并按原排列排座；已有名单时先校对差异再导入落位。写入前自动备份，只填座、不删名单。</div>
+        <div class="steps">
+          <span class="step done"><i>✓</i>① 选源</span><span class="sline"></span>
+          <span class="step on"><i>2</i>② 名单校对</span><span class="sline"></span>
+          <span class="step"><i>3</i>③ 位置预览</span><span class="sline"></span>
+          <span class="step"><i>4</i>④ 写入并排座</span>
+        </div>
+      </div>
+      <div class="mbody">
+        <div class="mleft">
+          <div class="srcbox"><b>座位表_八年级22班.xlsx</b> · 识别到 48 个姓名<br>当前座位名单：<b>空（无名单模式）</b> · 主花名册已匹配 46 人</div>
+          <div class="seg"><div class="on">无名单：自动生成名单</div><div>已有名单：先校对再导入</div></div>
+          <div class="gridpreview">
+            <div class="gt"><span>源表位置预览（讲台在上）</span><span>7 列 × 6 排</span></div>
+            <div class="podium">讲　台</div>
+            <div class="seatgrid">
+              <div class="sc hit">王小明</div><div class="sc hit">李小雨</div><div class="sc hit">陈子涵</div><div class="sc new">张浩然</div><div class="sc hit">赵一诺</div><div class="sc hit">刘思远</div><div class="sc empty">—</div>
+              <div class="sc hit">孙梦琪</div><div class="sc hit">吴梓萱</div><div class="sc hit">郑凯文</div><div class="sc hit">冯晓东</div><div class="sc hit">何语嫣</div><div class="sc hit">高俊杰</div><div class="sc empty">—</div>
+              <div class="sc hit">罗欣怡</div><div class="sc hit">梁子墨</div><div class="sc hit">宋佳宁</div><div class="sc hit">谢宇航</div><div class="sc hit">唐可欣</div><div class="sc hit">韩明轩</div><div class="sc empty">—</div>
+              <div class="sc hit">曹诗涵</div><div class="sc hit">彭浩然</div><div class="sc hit">曾悦然</div><div class="sc hit">肖子轩</div><div class="sc hit">田雨薇</div><div class="sc hit">董嘉豪</div><div class="sc empty">—</div>
+              <div class="sc hit">袁若曦</div><div class="sc hit">潘泽宇</div><div class="sc hit">于静怡</div><div class="sc hit">蒋天佑</div><div class="sc hit">蔡欣妍</div><div class="sc hit">余浩楠</div><div class="sc empty">—</div>
+              <div class="sc hit">杜婉清</div><div class="sc hit">叶承泽</div><div class="sc hit">程可儿</div><div class="sc hit">苏明哲</div><div class="sc hit">魏紫涵</div><div class="sc hit">吕子航</div><div class="sc empty">—</div>
+            </div>
+          </div>
+        </div>
+        <div class="mright">
+          <h3>名单校对（48 条 · 可按行忽略 / 改名 / 指定同名）</h3>
+          <div class="reviewtbl">
+            <table>
+              <thead><tr><th style="width:70px">源格</th><th style="width:80px">识别姓名</th><th style="width:150px">匹配主花名册</th><th style="width:96px">处理</th></tr></thead>
+              <tbody>
+                <tr><td>A1</td><td class="name">王小明</td><td>20252201 · 精确带出学号</td><td><span class="tag ok">采用</span></td></tr>
+                <tr><td>D1</td><td class="name">张浩然</td><td><span style="color:var(--warn)">主花名册无记录（姓名级身份）</span></td><td><span class="tag warn">新建待校对</span></td></tr>
+                <tr><td>A2</td><td class="name">孙梦琪</td><td>20252208 · 精确带出学号</td><td><span class="tag ok">采用</span></td></tr>
+                <tr><td>C4</td><td class="name">曾悦然</td><td>候选：曾悦然（八年级23班）</td><td><span class="tag warn">仅姓名需确认</span></td></tr>
+                <tr><td>F5</td><td class="name">吕子航</td><td>20252248 · 精确带出学号</td><td><span class="tag ok">采用</span></td></tr>
+                <tr><td>—</td><td style="color:var(--hint)">（误识别文本示例：值日生）</td><td>—</td><td><span class="tag gray">忽略</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="opts">
+            <label><span class="cb on">✓</span> 同时写回主花名册（新学生标「来源=座位表」）</label>
+            <label><span class="cb on">✓</span> 自动识别讲台方向并提示翻转</label>
+          </div>
+          <div style="background:var(--warn-soft);border:1px solid #F3DFC0;border-radius:6px;padding:8px 10px;color:#8A520C;font-size:11.5px;line-height:1.55">
+            <b>校对提醒：</b>1 条「仅姓名 + 跨班候选」与 1 条「姓名级新建」需确认；同名同班不会自动合并。若当前已有名单，此步改为「采用候选 / 新建学生 / 忽略」三态，源表未出现的学生保留档案不删除。
+          </div>
+        </div>
+      </div>
+      <div class="mfoot">
+        <div class="sum">将生成名单 <b>48</b> 人（带出主花名册 46 / 新建 2）· 落位 <b>48</b> 人 · 自动备份可撤销</div>
+        <button class="btn">上一步</button>
+        <button class="btn primary">写入名单并按位置排座</button>
+        <button class="btn">取消</button>
+      </div>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:#fff;border:1px solid #C3D7FA"></i>精确匹配主花名册</span>
+      <span><i class="dot" style="background:#FFF8EA;border:1px solid #F0D6A8"></i>姓名级新建 / 待确认</span>
+      <span><i class="dot" style="background:#F3F5F9"></i>空格（不占号）</span>
+      <span>图片版走腾讯云 OCR：沿用隐私告知与按校密钥，识别结果一律人工确认后才写入</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

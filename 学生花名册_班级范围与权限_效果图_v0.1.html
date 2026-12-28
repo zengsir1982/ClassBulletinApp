@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>学生花名册 · 班级范围与权限 效果图 v0.1</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;background:#eef1f6;color:#243044;padding:22px 26px 34px}
+  h1{font-size:19px;color:#1b2a44;margin-bottom:4px}
+  .sub{font-size:12px;color:#6b7a90;margin-bottom:18px;line-height:1.6}
+  .wrap{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+  .win{width:700px;background:#fff;border:1px solid #d8e0ec;border-radius:10px;box-shadow:0 6px 20px rgba(30,60,110,.08);overflow:hidden}
+  .bar{height:34px;background:#f7f9fc;border-bottom:1px solid #e4eaf3;display:flex;align-items:center;padding:0 12px;gap:8px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#d5deeb}
+  .dott{background:#e8a1a1}.doty{background:#e6cf8f}.dotg{background:#9fd1aa}
+  .title{font-size:12px;color:#4b5b72;margin-left:6px;font-weight:600}
+  .body{padding:12px 14px 10px}
+  .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
+  .head h2{font-size:17px;color:#1b2a44}
+  .head p{font-size:10.5px;color:#7b899e;margin-top:3px;line-height:1.5;max-width:470px}
+  .stat{font-size:11px;font-weight:600;color:#1e4fa3;white-space:nowrap;margin-top:3px}
+  .main{display:flex;gap:10px;height:448px}
+  .side{width:184px;flex:none;background:#fafbfd;border:1px solid #e4eaf3;border-radius:8px;padding:9px 8px;display:flex;flex-direction:column}
+  .lbl{font-size:10.5px;color:#7b899e;font-weight:600;margin:2px 2px 5px}
+  .lbl2{font-size:10.5px;color:#7b899e;font-weight:600;margin:10px 2px 5px;display:flex;justify-content:space-between;align-items:center}
+  .link{font-size:10px;color:#1e4fa3;cursor:pointer;font-weight:600}
+  .it{height:26px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;font-size:11.5px;color:#384760;margin-bottom:2px}
+  .it.on{background:#e9f0fb;border:1px solid #c6d8f5;color:#16418c;font-weight:600}
+  .it .n{font-size:10px;color:#93a0b3}.it.on .n{color:#3d6fc0}
+  .grp{font-size:10px;color:#8c99ad;font-weight:600;padding:6px 6px 2px;display:flex;align-items:center;gap:4px}
+  .grp .cnt{color:#aeb9c9;font-weight:400}
+  .empty{color:#b3bdcc}
+  .add{margin-top:auto;height:30px;border-radius:6px;background:#e9f0fb;border:1px solid #c6d8f5;color:#16418c;font-size:11.5px;font-weight:600;display:flex;align-items:center;justify-content:center}
+  .right{flex:1;display:flex;flex-direction:column;min-width:0}
+  .tools{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px}
+  .btn{height:26px;padding:0 8px;border-radius:6px;border:1px solid #dfe6f0;background:#fff;color:#3d4d66;font-size:10.5px;display:flex;align-items:center}
+  .btn.p{background:#1e4fa3;border-color:#1e4fa3;color:#fff;font-weight:600}
+  .btn.s{background:#e9f0fb;border-color:#c6d8f5;color:#16418c}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e1e7f0;font-size:11px}
+  th{height:28px;background:#f5f8fc;color:#60708a;font-weight:600;text-align:left;padding:0 7px;border-bottom:1px solid #e1e7f0}
+  td{height:29px;padding:0 7px;border-bottom:1px solid #eef2f7;color:#33425b}
+  tr:nth-child(even) td{background:#fbfcfe}
+  .pill{display:inline-block;padding:1px 6px;border-radius:9px;font-size:10px;background:#e8f4ec;color:#257a45}
+  .pill.gray{background:#f0f2f6;color:#8a97aa}
+  .foot{display:flex;justify-content:space-between;font-size:10px;color:#8b98ab;margin-top:6px}
+  .note{margin-top:10px;padding:8px 10px;border-radius:7px;background:#f4f7fc;border:1px solid #dde6f4;font-size:10.5px;color:#4f607c;line-height:1.6}
+  .note b{color:#16418c}
+  /* 勾选弹层 */
+  .pop{width:360px;background:#fff;border:1px solid #cfdbeb;border-radius:10px;box-shadow:0 10px 30px rgba(25,55,105,.12);padding:12px 14px;margin:14px auto 0}
+  table{table-layout:fixed}
+  th:nth-child(1),td:nth-child(1){width:26px}
+  th:nth-child(2),td:nth-child(2){width:140px}
+  th:nth-child(3),td:nth-child(3){width:100px}
+  th:nth-child(4),td:nth-child(4){width:90px}
+  th:nth-child(5),td:nth-child(5){width:66px}
+  th:nth-child(6),td:nth-child(6){width:88px}
+  .pop h3{font-size:13px;color:#1b2a44;margin-bottom:4px}
+  .pop .pdesc{font-size:10.5px;color:#7b899e;line-height:1.5;margin-bottom:9px}
+  .chk{display:flex;align-items:center;gap:7px;font-size:11.5px;padding:5px 2px;color:#33425b;border-bottom:1px dashed #edf1f7}
+  .box{width:14px;height:14px;border-radius:3px;border:1px solid #b9c6da;display:inline-flex;align-items:center;justify-content:center;font-size:10px;color:#fff}
+  .box.y{background:#1e4fa3;border-color:#1e4fa3}
+  .box.n{background:#fff}
+  .pop .pfoot{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+  .pop .pfoot span{font-size:10px;color:#8b98ab}
+  .pop .pbtn{height:26px;padding:0 12px;border-radius:6px;background:#1e4fa3;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center}
+  .tag{display:inline-block;font-size:10px;padding:2px 7px;border-radius:10px;background:#e9f0fb;color:#16418c;margin-left:6px;font-weight:600}
+  .tag2{background:#eef7f0;color:#2a7a4b}
+</style>
+</head>
+<body>
+<h1>学生花名册 · 班级范围与权限 效果图 <span class="tag">v0.1 讨论稿</span></h1>
+<div class="sub">改动要点：① 班级目录改取课表全校班级（空班也显示）；② 管理员看全部班，科任老师默认只看任教班并可在任教班内勾选要维护的班；③ 同步范围收敛，防止把未出现在来源里的班误标成「已转出」。</div>
+
+<div class="wrap">
+  <!-- 管理员 -->
+  <div class="win">
+    <div class="bar"><i class="dot dott"></i><i class="dot doty"></i><i class="dot dotg"></i><span class="title">学生花名册 · 管理员视图（全校班级）</span></div>
+    <div class="body">
+      <div class="head">
+        <div><h2>学生花名册</h2><p>跨模块唯一权威名单：成绩中心、座位表、按位置排座都从这里取名字与班级。班级目录来自课表，空班也可直接新增学生。</p></div>
+        <div class="stat">在册 1628 · 自定义列 2 个</div>
+      </div>
+      <div class="main">
+        <div class="side">
+          <div class="lbl">在册状态</div>
+          <div class="it on"><span>在册</span><span class="n">1628</span></div>
+          <div class="it"><span>待校对</span><span class="n">0</span></div>
+          <div class="it"><span>已转出</span><span class="n">12</span></div>
+          <div class="it"><span>全部</span><span class="n">1640</span></div>
+          <div class="lbl2"><span>班级（全校 90 个）</span><span class="link">按年级折叠</span></div>
+          <div class="it on"><span>全部班级</span><span class="n">1628</span></div>
+          <div class="grp">▾ 七年级 <span class="cnt">30 班</span></div>
+          <div class="it"><span>七年级1班</span><span class="n">56</span></div>
+          <div class="it"><span>七年级2班</span><span class="n">55</span></div>
+          <div class="it"><span>七年级3班</span><span class="n">0</span></div>
+          <div class="it"><span>七年级4班</span><span class="n">0</span></div>
+          <div class="it empty"><span>… 其余 26 个班</span></div>
+          <div class="grp">▸ 八年级 <span class="cnt">30 班</span></div>
+          <div class="grp">▸ 九年级 <span class="cnt">30 班</span></div>
+          <div class="add">＋ 新增学生</div>
+        </div>
+        <div class="right">
+          <div class="tools">
+            <span class="btn p">从电子表格导入…</span><span class="btn s">从成绩中心同步…</span><span class="btn s">从座位表同步…</span>
+            <span class="btn">批量粘贴新增…</span><span class="btn">字段管理…</span><span class="btn">导出 Excel</span><span class="btn">撤销上次修改…</span>
+          </div>
+          <table>
+            <tr><th style="width:26px">选</th><th>姓名</th><th>学号 / 考号</th><th>班级</th><th>状态</th><th>来源</th></tr>
+            <tr><td>□</td><td>张小明</td><td>20260101</td><td>七年级1班</td><td><span class="pill">在册</span></td><td>成绩中心</td></tr>
+            <tr><td>□</td><td>李小红</td><td>20260102</td><td>七年级1班</td><td><span class="pill">在册</span></td><td>成绩中心</td></tr>
+            <tr><td>□</td><td>陈小新</td><td></td><td>七年级2班</td><td><span class="pill">在册</span></td><td>座位表</td></tr>
+            <tr><td>□</td><td>— 选中「七年级3班（0 人）」后可在此新增 / 粘贴 —</td><td></td><td></td><td></td><td></td></tr>
+          </table>
+          <div class="foot"><span>最近同步：成绩中心 · 新增 1628</span><span>当前显示 3 人 · 共 1640 人</span></div>
+          <div class="note"><b>同步范围：</b>当来源只含部分班级时，「把未出现的学生标为已转出」默认只作用于本次来源涉及的班级，不会把其他班学生整批标成已转出。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 科任老师 -->
+  <div class="win">
+    <div class="bar"><i class="dot dott"></i><i class="dot doty"></i><i class="dot dotg"></i><span class="title">学生花名册 · 科任老师视图（任教班子集）</span></div>
+    <div class="body">
+      <div class="head">
+        <div><h2>学生花名册 <span class="tag tag2">仅任教班</span></h2><p>仅显示你选择维护的任教班级；其他班级不进入本页，也不能在此编辑。默认勾选全部任教班，可按需精简。</p></div>
+        <div class="stat">维护 2 / 任教 3 个班</div>
+      </div>
+      <div class="main">
+        <div class="side">
+          <div class="lbl">在册状态</div>
+          <div class="it on"><span>在册</span><span class="n">111</span></div>
+          <div class="it"><span>待校对</span><span class="n">0</span></div>
+          <div class="it"><span>已转出</span><span class="n">1</span></div>
+          <div class="it"><span>全部</span><span class="n">112</span></div>
+          <div class="lbl2"><span>班级（维护 2 / 任教 3）</span></div>
+          <div class="link" style="margin:0 2px 6px">选择维护班级…</div>
+          <div class="it on"><span>全部维护班</span><span class="n">111</span></div>
+          <div class="it"><span>七年级1班</span><span class="n">56</span></div>
+          <div class="it"><span>七年级2班</span><span class="n">55</span></div>
+          <div class="it empty" style="opacity:.65"><span>七年级3班（未纳入）</span><span class="n">—</span></div>
+          <div class="add">＋ 新增学生</div>
+        </div>
+        <div class="right">
+          <div class="tools">
+            <span class="btn p">从电子表格导入…</span><span class="btn s">从成绩中心同步…</span><span class="btn s">从座位表同步…</span>
+            <span class="btn">批量粘贴新增…</span><span class="btn">字段管理…</span><span class="btn">导出 Excel</span><span class="btn">撤销上次修改…</span>
+          </div>
+          <table>
+            <tr><th style="width:26px">选</th><th>姓名</th><th>学号 / 考号</th><th>班级</th><th>状态</th><th>来源</th></tr>
+            <tr><td>□</td><td>张小明</td><td>20260101</td><td>七年级1班</td><td><span class="pill">在册</span></td><td>成绩中心</td></tr>
+            <tr><td>□</td><td>李小红</td><td>20260102</td><td>七年级1班</td><td><span class="pill">在册</span></td><td>成绩中心</td></tr>
+            <tr><td>□</td><td>陈小新</td><td></td><td>七年级2班</td><td><span class="pill">在册</span></td><td>座位表</td></tr>
+          </table>
+          <div class="foot"><span>同步与导出同样只作用于维护班级</span><span>当前显示 3 人 · 维护范围共 112 人</span></div>
+          <div class="note"><b>权限边界：</b>「选择维护班级」只列出账号任教班；任教班之外的班级既看不到、也不出现在新增/粘贴/改班的下拉里。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="pop">
+  <h3>选择维护班级 · 王老师的任教班</h3>
+  <div class="pdesc">勾选需要进入「学生花名册」维护的班级。未勾选的班不在本页显示，也不会被同步、批量操作或导出覆盖。设置按账号保存在本机花名册中。</div>
+  <div class="chk"><i class="box y">✓</i><span>七年级1班（56 人）</span></div>
+  <div class="chk"><i class="box y">✓</i><span>七年级2班（55 人）</span></div>
+  <div class="chk"><i class="box n"></i><span>七年级3班（0 人）</span></div>
+  <div class="pfoot"><span>已选 2 / 3 · 不勾则默认全部任教班</span><span class="pbtn">保存</span></div>
+</div>
+
+</body>
+</html>

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using ClosedXML.Excel;
+using ScheduleCore.Services;
 
 namespace ScheduleCore.Seat;
 
@@ -82,7 +83,7 @@ public static class SeatImporter
     static List<RosterExchangeStudent> ImportXlsx(string path, out string error)
     {
         error = "";
-        using var wb = new XLWorkbook(path);
+        using var wb = ExcelFile.OpenRead(path);
         var ws = wb.Worksheets.FirstOrDefault();
         if (ws == null) { error = "Excel 无工作表"; return new(); }
         var used = ws.RangeUsed();

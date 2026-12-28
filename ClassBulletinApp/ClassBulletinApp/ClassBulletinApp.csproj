@@ -3,11 +3,11 @@
     <OutputType>WinExe</OutputType>
     <!--
       目标框架带 Windows 10 版本号：为了用 WinRT 的 Windows.UI.Input.Inking（系统手写识别）。
-      .NET 8 的 WPF 已移除 InkAnalyzer，只剩绘制类型，识别必须走 WinRT。
+      WPF 已移除 InkAnalyzer，只剩绘制类型，识别必须走 WinRT。
       SupportedOSPlatformVersion 压到 17763（Win10 1809），覆盖教室机实际版本；
       Windows.UI.Input.Inking 从 Windows 8.1 就有，运行时不会缺 API。
     -->
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -18,9 +18,9 @@
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
 
     <!-- 版本信息：发版时只需改这里 -->
-    <Version>1.0.58</Version>
-    <AssemblyVersion>1.0.58.0</AssemblyVersion>
-    <FileVersion>1.0.58.0</FileVersion>
+    <Version>1.0.59</Version>
+    <AssemblyVersion>1.0.59.0</AssemblyVersion>
+    <FileVersion>1.0.59.0</FileVersion>
     <Company>逆流的鱼</Company>
     <Product>班级公布栏</Product>
     <Title>班级公布栏</Title>
@@ -29,6 +29,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\ScheduleCore\ScheduleCore.csproj" />
+    <!-- .NET 10 的 WinForms 补齐了 DataGrid / ContextMenu / MenuItem，与 WPF 同名类型在
+         隐式 global using System.Windows.Forms 下产生 CS0104；移除该隐式 using，
+         需要 WinForms 类型的文件保留显式 using System.Windows.Forms。 -->
+    <Using Remove="System.Windows.Forms" />
   </ItemGroup>
   <!--
     帮助中心：正文与配图作为 Resource 内嵌（pack://application:,,,/Resources/Help/...）。
