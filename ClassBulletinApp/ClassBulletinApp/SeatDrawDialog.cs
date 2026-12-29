@@ -102,8 +102,9 @@ internal static class SeatDrawDialog
         // ---- 方式说明 / 层次选择 ----
         var modeExtra = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
 
-        // 层次编号开关（按层次时显示）；r343：按层次默认不选中任何组内编号，让老师自己勾选
-        var tierOn = new HashSet<int>(st.DrawTiers ?? new List<int>());
+        // 层次编号开关（按层次时显示）；r343/r349：每次打开按层次默认不选中任何组内编号，
+        // 让老师自己勾选；不沿用上次保存的 DrawTiers，避免上次号全抽过时一开就误报「本轮已全部抽过」。
+        var tierOn = new HashSet<int>();
         string effMode = mode;
         DrawRequest? result = null;
         var countHint = SeatUi.Lbl("", 11.5, false, SeatUi.Muted, wrap: TextWrapping.Wrap, margin: new Thickness(0, 0, 0, 2));
@@ -129,7 +130,6 @@ internal static class SeatDrawDialog
                 b.Click += (_, _) =>
                 {
                     if (tierOn.Contains(tn)) tierOn.Remove(tn); else tierOn.Add(tn);
-                    RebuildTierChips();
                     Refresh();
                 };
                 tierRow.Children.Add(b);
@@ -179,6 +179,12 @@ internal static class SeatDrawDialog
 
         void Refresh()
         {
+            // r349：先把当前勾选的组内编号同步给设置，再计算候选池。
+            // 原实现在 Refresh 末尾才写回 st.DrawTiers，勾选单个号后的第一次刷新仍按旧
+            // （通常为空）编号算池子 → 误报「本轮已全部抽过」、禁用「不放回随机」，
+            // 即使点了「重置本轮」也一样，必须再点一次别的号或重开窗才恢复。
+            st.DrawTiers = tierOn.OrderBy(x => x).ToList();
+
             // 分段按钮（三列等分）
             segRow.Children.Clear();
             int segIdx = 0;
@@ -254,9 +260,6 @@ internal static class SeatDrawDialog
                 : "少抽优先：关（只按设定倍率）。";
             helpTip.Text = modeDesc + "\n放回随机：本轮已抽过的学生仍可能再被抽中；不放回随机：本轮已抽过的学生本轮不再抽中。\n" + wNow + "\n" + rb;
 
-            // 把层次勾选写回设置
-            st.DrawTiers = tierOn.OrderBy(x => x).ToList();
-
             int maxForNoRepeat = bNoRepNow.Count;
             if (effMode == "group")
             {
@@ -273,6 +276,10 @@ internal static class SeatDrawDialog
                 bNoReplace.IsEnabled = bNoRepNow.Count > 0 && picked <= maxForNoRepeat;
                 if (effMode == "tier" && tierOn.Count == 0)
                     countHint.Text = "请先勾选组内编号（可多选）。";
+                else if (bReplaceNow.Count == 0)
+                    countHint.Text = effMode == "tier"
+                        ? "所选组内编号下没有可抽学生（请改选其他编号，或检查分组方案 / 排座 / 考勤 / 固定不抽）。"
+                        : "当前方式下没有可抽学生（请检查分组方案 / 排座 / 考勤 / 固定不抽）。";
                 else if (bNoRepNow.Count == 0)
                     countHint.Text = "本轮已全部抽过：可选「放回随机」，或回底坞点「重置本轮」。";
                 else if (effMode == "tier" && bNoRepNow.Count < picked)
@@ -334,6 +341,30 @@ internal static class SeatDrawDialog
                         b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                         CheckFit("方式" + (++mi));
                     }
+                    // r349 回归：按层次首次勾选一个编号，池子必须立刻按新编号重算，
+                    // 不能因 st.DrawTiers 滞后而误报「本轮已全部抽过」/ 禁用「不放回随机」。
+                    // 取一个本轮仍有未抽学生的编号，避免夹具本轮进度造成假失败。
+                    int? tierPick = SeatR342.PoolOf(roster, seating, groups, session, draw, st, false, "all")
+                        .Select(id => SeatService.TierOf(groups, id))
+                        .Where(t => t >= 1 && t <= 6).Cast<int?>().FirstOrDefault();
+                    if (tierPick.HasValue)
+                    {
+                        var chip = tierRow.Children.OfType<Button>()
+                            .FirstOrDefault(x => string.Equals(x.Content?.ToString(), tierPick.Value + "号", StringComparison.Ordinal));
+                        if (chip == null) DiagError += "[r349] 未找到层次编号按钮；";
+                        else
+                        {
+                            chip.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                            CheckFit("层次单选");
+                            if (!st.DrawTiers.Contains(tierPick.Value))
+                                DiagError += "[r349] 勾选后 st.DrawTiers 未同步；";
+                            if (countHint.Text.Contains("本轮已全部抽过"))
+                                DiagError += "[r349] 勾选单个号后误报本轮已全部抽过：" + countHint.Text + "；";
+                            if (!bNoReplace.IsEnabled || !bReplace.IsEnabled)
+                                DiagError += "[r349] 勾选有效层次编号后抽取按钮仍禁用（不放回=" + bNoReplace.IsEnabled + "）；";
+                        }
+                    }
+                    else DiagError += "[r349] 诊断夹具缺少可抽的层次编号学生，回归断言未执行；";
                     // 宽 / 窄各量一次：内容控件随窗口宽度伸缩、不被裁切
                     w.Width = 420; CheckFit("窄420");
                     w.Width = 700; CheckFit("宽700");

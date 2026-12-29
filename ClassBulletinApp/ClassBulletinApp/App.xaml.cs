@@ -17591,6 +17591,16 @@ public partial class App : System.Windows.Application
                 // r343：按层次默认不选中任何组内编号 → 未勾选时不可抽
                 if (SeatR342.PoolOf(roster, seating, groups, sess, new DrawFile(), new SeatSettings(), false, "tier").Count != 0)
                     throw new Exception("按层次未勾选组内编号时不应有可抽学生");
+                // r349：按层次抽完本轮 → 不放回池为 0；重置本轮后该编号应恢复可抽
+                var drawR = new DrawFile();
+                var stR = new SeatSettings { DrawTiers = new List<int> { 1 } };
+                var bR1 = SeatR342.Draw(roster, seating, groups, sess, drawR, stR, 2, rec, "tier", false, new Random(11));
+                if (bR1 == null || bR1.Count != 2) throw new Exception("按层次 1 号首次应抽出 2 人");
+                if (SeatR342.PoolOf(roster, seating, groups, sess, drawR, stR, false, "tier").Count != 0)
+                    throw new Exception("按层次 1 号本轮抽完后不放回池应为 0");
+                SeatService.ResetRound(drawR);
+                if (SeatR342.PoolOf(roster, seating, groups, sess, drawR, stR, false, "tier").Count != 2)
+                    throw new Exception("重置本轮后按层次 1 号应恢复 2 人可抽");
 
                 // ③ 范围导出 + 一学期清理
                 var att = new AttendanceFile();
