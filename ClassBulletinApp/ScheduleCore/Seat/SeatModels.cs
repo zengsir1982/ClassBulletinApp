@@ -254,6 +254,27 @@ public class DrawFile
     public DrawRound? Current => Rounds.LastOrDefault(r => r.EndedAt == null);
 }
 
+/// <summary>
+/// r348 评价方案：一套表扬 / 提醒标签及其权重（可保存多套切换）。
+/// 权重语义：每条该标签点评的得分 = 标签权重 × 分值倍数（Points，默认 1，可在面板 −/＋ 调 1~10）。
+/// 表扬标签权重为正（如 +2），提醒标签权重为负（如 -2）；未选标签或标签未设权重时回退方案默认分 PraiseWeight / RemindWeight。
+/// </summary>
+public class ReviewScheme
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "默认方案";
+    /// <summary>未选标签（或标签未设权重）时每条表扬默认分，正数，默认 1。</summary>
+    public int PraiseWeight { get; set; } = 1;
+    /// <summary>未选标签（或标签未设权重）时每条提醒默认分，负数，默认 -1。</summary>
+    public int RemindWeight { get; set; } = -1;
+    public List<string> PraiseTags { get; set; } = new();
+    public List<string> RemindTags { get; set; } = new();
+    /// <summary>表扬标签 → 每条分值（正数，1~10）。缺省 = PraiseWeight。</summary>
+    public Dictionary<string, int> PraiseTagWeights { get; set; } = new();
+    /// <summary>提醒标签 → 每条分值（负数，-1~-10）。缺省 = RemindWeight。</summary>
+    public Dictionary<string, int> RemindTagWeights { get; set; } = new();
+}
+
 public class SeatSettings
 {
     public int Schema { get; set; } = 1;
@@ -265,6 +286,10 @@ public class SeatSettings
     { "主动发言", "思路清晰", "专注认真", "进步明显", "作业优秀", "乐于助人" };
     public List<string> QuickRemindTags { get; set; } = new()
     { "走神", "说话", "未带材料", "未交作业" };
+    /// <summary>r348：评价方案列表（标签 + 标签权重 + 默认分）；至少 1 套，由 EnsureActiveReviewScheme 兜底。</summary>
+    public List<ReviewScheme> ReviewSchemes { get; set; } = new();
+    /// <summary>r348：当前生效的方案 Id；切换后计分与点评标签立即按该方案执行。</summary>
+    public string ActiveReviewSchemeId { get; set; } = "";
     /// <summary>praise（只展示表扬）| all</summary>
     public string DisplayMode { get; set; } = "praise";
     public int CarouselSeconds { get; set; } = 8;

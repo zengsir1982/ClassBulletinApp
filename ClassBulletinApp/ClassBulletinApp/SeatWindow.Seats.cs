@@ -482,6 +482,29 @@ public partial class SeatPage
         };
     }
 
+    /// <summary>
+    /// r346：点评界面本批选中 / 抽中学生的「大字姓名」——姓名自适应撑满卡片 90% 区域
+    /// （Viewbox 等比双向缩放，两字名占满宽度、单字名占满高度），后排也能看清；
+    /// 四角小标签与顶部状态位让位给姓名（完整语义仍在卡片 ToolTip）。
+    /// </summary>
+    UIElement BuildBigNameElement(string name, Brush fg, double cellW, double cellH)
+    {
+        double boxW = Math.Max(12, cellW * 0.9);
+        double boxH = Math.Max(12, cellH * 0.9);
+        return new Viewbox
+        {
+            Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both,
+            MaxWidth = boxW, MaxHeight = boxH,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false, Tag = "bigname",
+            Child = new TextBlock
+            {
+                Text = name, FontSize = 64, FontWeight = FontWeights.Bold, Foreground = fg,
+                FontFamily = NameFont, TextWrapping = TextWrapping.NoWrap
+            }
+        };
+    }
+
     // =====================================================================
     // r338 姓名卡四角槽位模型：
     //   左上 = 表扬加权分「表扬 +N」 / 右上 = 提醒加权分「提醒 -N」（0 留空）
@@ -492,6 +515,7 @@ public partial class SeatPage
     {
         public string TopLeft = "", TopRight = "", BottomLeft = "", BottomRight = "", Status = "";
         public string GroupColorKey = "";
+        public bool FixedNoDraw;   // r347：固定不抽（随机抽人跳过）
     }
 
     SeatCornerInfo CornerInfoOf(SeatCell cell)
@@ -527,11 +551,12 @@ public partial class SeatPage
                               && _draw.Current?.Drawn.Any(d => d.StudentId == sid) == true;
         int batchNo = _mode == "review" && !string.IsNullOrEmpty(sid) ? _batch.IndexOf(sid) + 1 : 0;
         bool fixedNoDraw = !string.IsNullOrEmpty(sid) && _seating.FixedNotDrawn.Contains(sid, StringComparer.Ordinal);
-        if (selected && _editMode) info.Status = "✓";
+        info.FixedNoDraw = fixedNoDraw;
+        if (selected && (_editMode || !fixedNoDraw)) info.Status = "✓";   // r347：查看态选中也给 ✓（已固定者保留「不抽」角标）
         else if (batchNo > 0) info.Status = batchNo.ToString();
         else if (drawnThisRound) info.Status = "已抽";
         else if (preHere) info.Status = "预填";
-        else if (fixedNoDraw) info.Status = "固定";
+        else if (fixedNoDraw) info.Status = "不抽";
         return info;
     }
 
@@ -559,7 +584,8 @@ public partial class SeatPage
             : $"{seatLabel} · {name}"
               + (ci.BottomLeft.Length > 0 ? $" · {ci.BottomLeft}{(ci.BottomRight.Length > 0 ? " " + ci.BottomRight : "")}" : " · 未分组")
               + (ci.TopLeft.Length > 0 ? $" · {ci.TopLeft}" : "")
-              + (ci.TopRight.Length > 0 ? $" · {ci.TopRight}" : "");
+              + (ci.TopRight.Length > 0 ? $" · {ci.TopRight}" : "")
+              + (ci.FixedNoDraw ? " · 固定不抽（随机抽人跳过）" : "");
 
         var btn = new Button
         {
@@ -613,13 +639,20 @@ public partial class SeatPage
                 else if (drawnThisRound) { bg = DrawnBg; edge = DrawnEdge; dashed = true; nameFg = SeatUi.Muted; }
             }
             if (selected && _mode != "seat") { bg = SeatUi.PrimarySoft; edge = SeatUi.Primary; bw = 1.5; dashed = false; }
-
-            var inner = new Grid { Margin = new Thickness(8, 8, 6, 6) };
-            var corners = new Grid { Margin = new Thickness(4, 3, 4, 3), IsHitTestVisible = false };
+            // r346：点评界面本批选中 / 抽中的学生 → 姓名放大自适应撑满卡片 90% 空间（四角小标签让位给大字姓名）
+            bool bigName = _mode == "review" && batchNo > 0;
+            if (bigName) bw = 2;
 
             double cellW = podium ? 88 : _estCellW;
             double cellH = podium ? 50 : _estCellH;
-            UIElement nameEl = BuildNameElement(name, nameFg, cellW, cellH);
+            var inner = bigName
+                ? new Grid { Margin = new Thickness(Math.Round(cellW * 0.05), Math.Round(cellH * 0.05), Math.Round(cellW * 0.05), Math.Round(cellH * 0.05)) }
+                : new Grid { Margin = new Thickness(8, 8, 6, 6) };
+            var corners = new Grid { Margin = new Thickness(4, 3, 4, 3), IsHitTestVisible = false };
+
+            UIElement nameEl = bigName
+                ? BuildBigNameElement(name, nameFg, cellW, cellH)
+                : BuildNameElement(name, nameFg, cellW, cellH);
 
             if (_mode == "attendance")
             {
@@ -789,7 +822,10 @@ public partial class SeatPage
                 else if (ci.Status == "预填")
                     badge = SmallTag("预填", SeatUi.Warn, SeatUi.WarnSoft, SeatUi.WarnBorder, tagSize, tagPadX, 1);
                 else
-                    badge = SmallTag("固定", SeatUi.PrimaryDark, SeatUi.PrimarySoft, SeatUi.PrimaryBorder, tagSize, tagPadX, 1);
+                {
+                    badge = SmallTag("不抽", SeatUi.PrimaryDark, SeatUi.PrimarySoft, SeatUi.PrimaryBorder, tagSize, tagPadX, 1);
+                    if (badge is FrameworkElement fbn) fbn.ToolTip = "固定不抽：随机抽人时自动跳过该学生（再点选卡片可取消）";
+                }
                 if (badge is FrameworkElement bfe)
                 {
                     bfe.HorizontalAlignment = HorizontalAlignment.Center;
@@ -802,7 +838,7 @@ public partial class SeatPage
 
             var layers = new Grid();
             layers.Children.Add(inner);
-            layers.Children.Add(corners);
+            if (!bigName) layers.Children.Add(corners);
             UIElement visual = dashed
                 ? SeatUi.DashedBox(layers, edge, bg, 10, 1, 3.5, 2.5)
                 : new Border { Background = bg, BorderBrush = edge, BorderThickness = new Thickness(bw), CornerRadius = new CornerRadius(10), Child = layers };
@@ -1044,21 +1080,36 @@ public partial class SeatPage
         left.Children.Add(SeatUi.Lbl($"已选 {_pickedCells.Count} 个座位", 13.5, true, SeatUi.PrimaryDark));
         left.Children.Add(new Border { Width = 1, Height = 20, Background = SeatUi.Line, Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
 
-        Button Add(string text, Action act, string kind = "ghost", bool enabled = true)
+        Button Add(string text, Action act, string kind = "ghost", bool enabled = true, string tip = "")
         {
             var b = SeatUi.BtnKind(text, 34, kind, 11, 8, 13);
             b.Margin = new Thickness(0, 0, 6, 0);
             b.IsEnabled = enabled;
+            if (tip.Length > 0) b.ToolTip = tip;
             b.Click += (_, _) => act();
             left.Children.Add(b);
             return b;
         }
-        Add("交换位置", SwapPickedCells, "ghost", _pickedCells.Count == 2);
-        Add("移出座位", ClearPickedSeats);
-        Add("整组对调…", SwapPickedGroups, "ghost", PickedGroupIds().Count == 2);
-        Add(PickedAllFixed() ? "取消固定不抽" : "固定不抽", MarkPickedFixed, "soft");
-        if (_pickedCells.Any(i => { var cc = SeatService.CellOf(_seating, i); return cc != null && cc.Row >= 0 && SeatService.IsBandCell(_seating, cc.Row, cc.Col); }))
-            Add("取消加座标注", UnmarkPickedBand, "ghost");
+        bool allFixed = PickedAllFixed();
+        string fixedLabel = allFixed ? "取消固定不抽" : "设为固定不抽";
+        string fixedTip = allFixed
+            ? "取消后这几位恢复参与随机抽人"
+            : "随机抽人（点评页底坞「随机抽人」）时自动跳过这几位学生";
+        if (_editMode)
+        {
+            Add("交换位置", SwapPickedCells, "ghost", _pickedCells.Count == 2);
+            Add("移出座位", ClearPickedSeats);
+            Add("整组对调…", SwapPickedGroups, "ghost", PickedGroupIds().Count == 2);
+            Add(fixedLabel, MarkPickedFixed, "soft", true, fixedTip);
+            if (_pickedCells.Any(i => { var cc = SeatService.CellOf(_seating, i); return cc != null && cc.Row >= 0 && SeatService.IsBandCell(_seating, cc.Row, cc.Col); }))
+                Add("取消加座标注", UnmarkPickedBand, "ghost");
+        }
+        else
+        {
+            // r347：查看态选中 → 只给「固定不抽」这一件事（交换 / 移出等排座操作去「调整座位」）
+            Add(fixedLabel, MarkPickedFixed, "primary", true, fixedTip);
+            left.Children.Add(SeatUi.Lbl(allFixed ? "取消后恢复参与随机抽人" : "随机抽人时自动跳过这几位", 11.5, false, SeatUi.Muted));
+        }
 
         Grid.SetColumn(left, 0);
         g.Children.Add(left);
@@ -1146,7 +1197,7 @@ public partial class SeatPage
     void MarkPickedFixed()
     {
         var sids = PickedStudentIds();
-        if (sids.Count == 0) { SetStatus("请先选中带学生的座位，再设置 / 取消固定不抽"); return; }
+        if (sids.Count == 0) { SetStatus("请先点选带学生的座位（点一下学生卡即可选中），再设固定不抽"); return; }
         bool cancel = PickedAllFixed();
         int n = 0;
         foreach (var sid in sids)
@@ -1383,20 +1434,32 @@ public partial class SeatPage
                 SetStatus($"这是 OCR 预填候选「{SafeStudentName(pre.StudentId)}」：点底坞「调整座位」后可点此格采纳，或点卡片「全部写入座位」");
                 return;
             }
-            if (!_editMode)
+            // r347：查看态也能点选「带学生的座位」（选中后可设「固定不抽」或恢复参与抽人）；空位仍回「调整座位」再操作
+            if (!_editMode && string.IsNullOrEmpty(sid))
             {
-                SetStatus("当前为查看模式：点底坞「调整座位」后可拖拽对调或点选排座；也可直接点「导入 / 排座」");
+                SetStatus("空位：点底坞「调整座位」后可排座 / 选座对调；点带姓名的座位卡即可选中并设「固定不抽」");
                 return;
             }
-            // 先点学生再点座槽：直接落位
+            // 先点学生再点座槽：直接落位（调整座位时）
             if (!string.IsNullOrEmpty(_pendingStudentId) && TryCommitPendingAt(cellIndex)) return;
             if (_pickedCells.Contains(cellIndex)) _pickedCells.Remove(cellIndex);
             else _pickedCells.Add(cellIndex);
-            RenderSeats();
-            SetStatus(_pickedCells.Count == 0
-                ? "已取消选中座槽"
-                : $"已选中 {_pickedCells.Count} 个座槽：{string.Join("、", _pickedCells.Select(i => SeatNoText(SeatService.CellOf(_seating, i) ?? new SeatCell { Index = i })).Take(8))}"
-                  + "；拖拽可直接对调，或点底部条操作 / 右侧未排座学生落位");
+            // r347：改 RenderAll —— 原来只 RenderSeats，底坞上方的「选中操作条」要等下一次整页重绘才出现（时而看不到）
+            RenderAll();
+            if (_pickedCells.Count == 0)
+            {
+                SetStatus(_editMode ? "已取消选中座槽" : "已取消选中");
+                return;
+            }
+            if (_editMode)
+            {
+                SetStatus($"已选中 {_pickedCells.Count} 个座槽：{string.Join("、", _pickedCells.Select(i => SeatNoText(SeatService.CellOf(_seating, i) ?? new SeatCell { Index = i })).Take(8))}"
+                          + "；拖拽可直接对调，或点底部条操作 / 右侧未排座学生落位");
+            }
+            else
+            {
+                SetStatus($"已选 {_pickedCells.Count} 个座位：{string.Join("、", _pickedCells.Select(SeatNameAt).Take(8))}（再点卡片可取消选中）");
+            }
             return;
         }
 
@@ -1596,5 +1659,49 @@ public partial class SeatPage
         _statusText = "";
         RenderAll();
         SetStatus($"已切换到 {_date:yyyy-MM-dd} 第 {_period} 节 · 记录人：{_recorder.Display}");
+    }
+
+    // =====================================================================
+    // r346 诊断：点评界面本批大字姓名（选中 / 抽中学生）
+    // =====================================================================
+    static Viewbox? FindBigNameViewbox(DependencyObject d)
+    {
+        if (d is Viewbox v && string.Equals(v.Tag as string, "bigname", StringComparison.Ordinal)) return v;
+        int n = VisualTreeHelper.GetChildrenCount(d);
+        for (int i = 0; i < n; i++)
+        {
+            var r = FindBigNameViewbox(VisualTreeHelper.GetChild(d, i));
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 诊断：某学生座位卡的大字姓名信息。返回 "big:卡WxH:大字WxH:宽比:高比"（本批选中 / 抽中）、
+    /// "small:卡WxH"（普通卡片）、"nocell" / "nobtn"（找不到卡）。
+    /// </summary>
+    internal string DiagBigNameInfo(string sid)
+    {
+        if (string.IsNullOrEmpty(sid)) return "none";
+        var cell = _seating.Cells.FirstOrDefault(x => string.Equals(x.StudentId, sid, StringComparison.Ordinal));
+        if (cell == null) return "nocell";
+        Button? btn = null;
+        void Walk(DependencyObject d)
+        {
+            if (btn != null) return;
+            if (d is Button b && b.Tag is string tg && string.Equals(tg, "cell:" + cell.Index, StringComparison.Ordinal)) { btn = b; return; }
+            int n = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < n && btn == null; i++) Walk(VisualTreeHelper.GetChild(d, i));
+        }
+        Walk(_seatHost);
+        if (btn == null) return "nobtn";
+        btn.UpdateLayout();
+        var vb = FindBigNameViewbox(btn);
+        if (vb == null)
+            return string.Create(CultureInfo.InvariantCulture, $"small:{btn.ActualWidth:0.#}x{btn.ActualHeight:0.#}");
+        double cw = btn.ActualWidth, ch = btn.ActualHeight;
+        double rw = cw > 0 ? vb.ActualWidth / cw : 0, rh = ch > 0 ? vb.ActualHeight / ch : 0;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"big:{cw:0.#}x{ch:0.#}:{vb.ActualWidth:0.#}x{vb.ActualHeight:0.#}:{rw:0.###}:{rh:0.###}");
     }
 }

@@ -61,9 +61,19 @@ internal sealed class SeatChartRaw
 /// </summary>
 internal sealed class SeatChartImportDialog : Window
 {
-    readonly SeatRoster _roster;
-    readonly SeatingLayout _seating;
+    SeatRoster _roster;
+    SeatingLayout _seating;
+    readonly SeatRoster _initialRoster;
+    readonly SeatingLayout _initialSeating;
     readonly bool _canConfigOcr;
+    string _initialKey = "";
+    string _initialName = "";
+    string _targetKey = "";
+    string _targetName = "";
+    readonly List<SeatClassOption> _classOptions = new();
+    readonly ComboBox _classCombo = new() { Width = 190, Height = 30, FontSize = 12.5, VerticalContentAlignment = VerticalAlignment.Center };
+    readonly TextBlock _targetNote = SeatUi.Lbl("", 11.5, false, SeatUi.Muted);
+    bool _suppressClassEvents;
     readonly TextBlock _summary = SeatUi.Lbl("请选择座位表文件（Excel / CSV，或含姓名的座位照片）。", 12, false, SeatUi.Body, wrap: TextWrapping.Wrap);
     readonly TextBlock _ocrState = SeatUi.Lbl("", 11.5, false, SeatUi.Muted, margin: new Thickness(12, 0, 0, 0));
     readonly WrapPanel _unmatched = new();
@@ -119,12 +129,22 @@ internal sealed class SeatChartImportDialog : Window
     public List<SeatStudent> NewStudents => _newStudents;
     /// <summary>C3：是否把新建学生同步写回主花名册（默认勾选）。</summary>
     public bool WriteBackMainRoster => _writeBackMain;
+    /// <summary>导入目标班级（归一班级键，如「七年级1班」）；默认当前座位表班级。</summary>
+    public string TargetClassKey => _targetKey;
+    public string TargetClassName => _targetName;
+    public bool TargetIsOtherClass => !string.Equals(_targetKey, _initialKey, StringComparison.Ordinal);
 
     public SeatChartImportDialog(Window? owner, SeatRoster roster, SeatingLayout seating, bool canConfigOcr)
     {
         _roster = roster;
         _viewRoster = roster;
         _seating = seating;
+        _initialRoster = roster;
+        _initialSeating = seating;
+        _initialKey = SeatStore.NormClassKey(string.IsNullOrWhiteSpace(roster.ClassKey) ? roster.ClassName : roster.ClassKey);
+        _initialName = string.IsNullOrWhiteSpace(roster.ClassName) ? _initialKey : roster.ClassName.Trim();
+        _targetKey = _initialKey;
+        _targetName = _initialName;
         _canConfigOcr = canConfigOcr;
         SeatUi.SetupWindow(this, "按表格 / 图片位置排座", 820, 640, owner);
         MinWidth = 680; MinHeight = 520;
@@ -142,7 +162,16 @@ internal sealed class SeatChartImportDialog : Window
         var title = new StackPanel();
         title.Children.Add(SeatUi.Lbl("按表格 / 图片位置排座", 17, true, SeatUi.Ink));
         title.Children.Add(SeatUi.Lbl("读取表格单元格或图片中的学生姓名位置，映射到当前主阵列并预览；同时识别已开启的加座带与讲台侧加座。写入前自动备份，只填座、不删名单。",
-            11.5, false, SeatUi.Muted, wrap: TextWrapping.Wrap, margin: new Thickness(0, 4, 0, 8)));
+            11.5, false, SeatUi.Muted, wrap: TextWrapping.Wrap, margin: new Thickness(0, 4, 0, 6)));
+        var targetRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) };
+        targetRow.Children.Add(SeatUi.Lbl("目标班级", 12, true, SeatUi.Body, margin: new Thickness(0, 0, 8, 0)));
+        _classCombo.SelectionChanged += (_, _) => OnClassComboChanged();
+        _classCombo.ToolTip = "这份座位表是哪个班的：按该班名单核对姓名并写入该班座位表；每个班的数据独立保存";
+        targetRow.Children.Add(_classCombo);
+        _targetNote.VerticalAlignment = VerticalAlignment.Center;
+        _targetNote.Margin = new Thickness(10, 0, 0, 0);
+        targetRow.Children.Add(_targetNote);
+        title.Children.Add(targetRow);
         Grid.SetRow(title, 0);
         root.Children.Add(title);
 
@@ -224,6 +253,7 @@ internal sealed class SeatChartImportDialog : Window
         root.Children.Add(footer);
 
         Content = root;
+        ReloadClassOptions();
         RefreshOcrState();
         Loaded += (_, _) =>
         {
@@ -237,6 +267,115 @@ internal sealed class SeatChartImportDialog : Window
 
     /// <summary>由「导入与排座 → ⑤ 座位表版」预先指定文件：窗口显示后自动读取 + 名单校对。</summary>
     internal void PreloadFile(string path, bool image) => _pendingPreload = (path, image);
+
+    // =====================================================================
+    // 目标班级：导入别班座位表时先选班（核对名单 / 映射布局 / 写入都按目标班）
+    // =====================================================================
+
+    void ReloadClassOptions()
+    {
+        _suppressClassEvents = true;
+        try
+        {
+            _classOptions.Clear();
+            var all = SeatClassCatalog.Options(_initialKey, _initialName, _targetKey);
+            bool onlyCurrent = !SeatClassCatalog.SwitchAllowed || _initialKey.Length == 0;
+            if (onlyCurrent)
+                all = all.Where(o => _initialKey.Length > 0 && string.Equals(o.Key, _initialKey, StringComparison.Ordinal)).ToList();
+            _classOptions.AddRange(all);
+            _classCombo.Items.Clear();
+            int sel = 0;
+            for (int i = 0; i < _classOptions.Count; i++)
+            {
+                var o = _classOptions[i];
+                string label = string.Equals(o.Key, _initialKey, StringComparison.Ordinal) ? o.Name + "（当前）" : o.Name;
+                _classCombo.Items.Add(label);
+                if (string.Equals(o.Key, _targetKey, StringComparison.Ordinal)) sel = i;
+            }
+            if (_classOptions.Count > 0) _classCombo.SelectedIndex = sel;
+            else
+            {
+                _classCombo.Items.Add("（当前未选班级）");
+                _classCombo.SelectedIndex = 0;
+            }
+            _classCombo.IsEnabled = SeatClassCatalog.SwitchAllowed && _classOptions.Count > 1;
+        }
+        finally { _suppressClassEvents = false; }
+        UpdateTargetNote();
+    }
+
+    void OnClassComboChanged()
+    {
+        if (_suppressClassEvents) return;
+        int i = _classCombo.SelectedIndex;
+        if (i < 0 || i >= _classOptions.Count) return;
+        var opt = _classOptions[i];
+        if (string.Equals(opt.Key, _targetKey, StringComparison.Ordinal)) return;
+        ApplyTargetClass(opt);
+    }
+
+    void ApplyTargetClass(SeatClassOption opt)
+    {
+        _targetKey = opt.Key;
+        _targetName = opt.Name;
+        bool isCurrent = string.Equals(_targetKey, _initialKey, StringComparison.Ordinal);
+        _roster = isCurrent ? _initialRoster : SeatStore.LoadRosterOrDefault(_targetKey, _targetName);
+        _seating = isCurrent ? _initialSeating : SeatStore.LoadSeatingOrDefault(_targetKey);
+        _filePath = null;
+        UpdateTargetNote();
+        ShowEmpty(isCurrent
+            ? "请选择座位表文件（Excel / CSV，或含姓名的座位照片）。"
+            : $"目标班级「{_targetName}」：请选择该班的座位表文件（Excel / CSV，或含姓名的座位照片）。");
+    }
+
+    void UpdateTargetNote()
+    {
+        bool isCurrent = string.Equals(_targetKey, _initialKey, StringComparison.Ordinal);
+        if (isCurrent)
+        {
+            _targetNote.Text = _targetName.Length > 0 ? $"写入当前座位表班级「{_targetName}」" : "写入当前座位表";
+            _targetNote.Foreground = SeatUi.Muted;
+        }
+        else if (!SeatClassCatalog.SwitchAllowed)
+        {
+            _targetNote.Text = "本机锁定班级，不能切换到其他班";
+            _targetNote.Foreground = SeatUi.Warn;
+        }
+        else if (SeatStore.HasClassData(_targetKey))
+        {
+            _targetNote.Text = $"将切换到「{_targetName}」并写入该班座位表（原班数据保留）";
+            _targetNote.Foreground = SeatUi.Warn;
+        }
+        else
+        {
+            _targetNote.Text = $"将新建「{_targetName}」空座位表并写入（原班数据保留）";
+            _targetNote.Foreground = SeatUi.Warn;
+        }
+    }
+
+    internal string DiagTargetNote => _targetNote.Text;
+    internal int DiagTargetRosterCount => _roster.Students.Count;
+    internal string DiagTargetRosterClassKey => _roster.ClassKey;
+    internal bool DiagTargetComboEnabled => _classCombo.IsEnabled;
+    internal int DiagTargetOptionCount => _classOptions.Count;
+
+    /// <summary>诊断：选择导入目标班级（与下拉框同一套上下文切换，不落盘）。</summary>
+    internal void DiagSetTargetClass(string clsKey)
+    {
+        string key = SeatStore.NormClassKey(clsKey);
+        var opt = _classOptions.FirstOrDefault(o => string.Equals(o.Key, key, StringComparison.Ordinal));
+        if (opt == null)
+        {
+            opt = new SeatClassOption { Key = key, Name = SeatClassCatalog.DisplayNameFor(key, clsKey), HasData = SeatStore.HasClassData(key) };
+            _classOptions.Add(opt);
+            _classCombo.Items.Add(opt.Name);
+        }
+        if (string.Equals(opt.Key, _targetKey, StringComparison.Ordinal)) return;
+        _suppressClassEvents = true;
+        try { _classCombo.SelectedIndex = _classOptions.IndexOf(opt); }
+        finally { _suppressClassEvents = false; }
+        ApplyTargetClass(opt);
+    }
 
     internal void DiagLoadCsv(string path)
     {
@@ -332,6 +471,13 @@ internal sealed class SeatChartImportDialog : Window
     internal string DiagAutoNote => _autoNote.Text;
     internal string DiagSummaryText => _summary.Text;
     internal List<SeatChartPlacement> DiagPlacements => _valid;
+    /// <summary>诊断：模拟点「写入座位（自动备份）」的确认结果（不走模态 ShowDialog）。</summary>
+    internal bool DiagAcceptResult()
+    {
+        if (_valid == null || _valid.Count == 0) return false;
+        Result = _valid;
+        return true;
+    }
     internal int DiagPendingMarkCount => _bandPendingMark.Count;
     internal int DiagPreviewCellCount => _preview.Children.Count;
     internal int DiagZonePreviewCount => _zonePreview.Children.Count;

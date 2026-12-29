@@ -266,10 +266,16 @@ internal static class SeatDialogs
         void BuildTags()
         {
             tags.Children.Clear();
-            var pool = rbPraise.IsChecked == true ? st.QuickPraiseTags : st.QuickRemindTags;
+            bool isPraise = rbPraise.IsChecked == true;
+            // r348：标签与权重取当前评价方案；标签按钮带出该标签权重
+            var sch = SeatService.ActiveReviewScheme(st);
+            var pool = isPraise ? SeatService.ActivePraiseTags(st) : SeatService.ActiveRemindTags(st);
+            rbPraise.Content = $"表扬（{SeatService.SignedScore(sch.PraiseWeight)}）";
+            rbRemind.Content = $"提醒（{SeatService.SignedScore(sch.RemindWeight)}）";
             foreach (var t in pool)
             {
-                var b = SeatUi.Btn(t, 26, pad: 9);
+                int w = SeatService.ReviewWeight(st, isPraise ? "praise" : "reminder", t);
+                var b = SeatUi.Btn($"{t} {SeatService.SignedScore(w)}", 26, pad: 9);
                 b.Margin = new Thickness(0, 0, 6, 6);
                 b.Tag = t;
                 b.Click += (_, _) => { activeTag = t; txtTag.Text = t; };

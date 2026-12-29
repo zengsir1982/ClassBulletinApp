@@ -552,7 +552,13 @@ internal sealed class SeatDisplayFloatWindow : Window
             long t = e.CreatedAt.Ticks;
             if (t > lastTicks) lastTicks = t;
         }
-        return $"{_tab}|{evs.Count}|{live}|{revoked}|{lastTicks}|{_st.PraiseWeight}|{_st.RemindWeight}|{_roster.ActiveStudents.Count}";
+        // r348：指纹含当前评价方案与标签权重（只改标签权重时展示窗也要刷新）
+        var sch = SeatService.ActiveReviewScheme(_st);
+        string tagSig = string.Join(",", (sch.PraiseTagWeights ?? new Dictionary<string, int>()).OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => kv.Key + "=" + kv.Value)
+            .Concat((sch.RemindTagWeights ?? new Dictionary<string, int>()).OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => kv.Key + "=" + kv.Value)));
+        return $"{_tab}|{evs.Count}|{live}|{revoked}|{lastTicks}|{_st.PraiseWeight}|{_st.RemindWeight}|{_st.ActiveReviewSchemeId}|{tagSig}|{_roster.ActiveStudents.Count}";
     }
 
     /// <summary>数据有变化（或强制）时重建榜单并自适应窗口高度。</summary>

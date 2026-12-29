@@ -248,6 +248,8 @@ public static class SeatTests
         Check(scores.First().Score == 0 && scores.First().Praise == 1 && scores.First().Remind == 1,
             "小组点评得分默认 表扬+1/提醒-1");
         st.RemindWeight = 0;
+        // r348：默认分存于当前评价方案（旧字段 RemindWeight 为镜像）；直接改旧字段不再影响计分，改方案默认分
+        SeatService.EnsureActiveReviewScheme(st, false).RemindWeight = 0;
         Check(SeatService.ComputeGroupScores(groups, rvf, st).First().Score == 1, "提醒权重可设为 0");
         Check(SeatService.TodayPraise(rvf, DateTime.Today, st).Count == 1, "展示默认只取今日表扬");
 
@@ -351,6 +353,112 @@ public static class SeatTests
             Store.EnablePersistence = oldPersist;
             Store.SetAppDir(null);
             try { Directory.Delete(temp, true); } catch { }
+        }
+
+        // 13b. 座位表按班级分库：旧单库自动迁移（留原样副本）+ 班级切换互不串 + 教室机锁定班级
+        string tempCls = Path.Combine(Path.GetTempPath(), "cb-seat-class-" + Guid.NewGuid().ToString("N"));
+        string tempLock = Path.Combine(Path.GetTempPath(), "cb-seat-lock-" + Guid.NewGuid().ToString("N"));
+        bool oldPersistCls = Store.EnablePersistence;
+        try
+        {
+            string seatRoot = Path.Combine(tempCls, "seat");
+            Directory.CreateDirectory(seatRoot);
+            var legacyRoster = new SeatRoster { ClassName = "八年级(22)班" };
+            legacyRoster.Students.Add(new SeatStudent { StudentId = "S01", Name = "张三" });
+            legacyRoster.Students.Add(new SeatStudent { StudentId = "S02", Name = "李四" });
+            var jopt = new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            };
+            File.WriteAllText(Path.Combine(seatRoot, "roster.json"), System.Text.Json.JsonSerializer.Serialize(legacyRoster, jopt));
+            File.WriteAllText(Path.Combine(seatRoot, "attendance.json"), "{}");
+            string oldBk = Path.Combine(seatRoot, "backups", "20260101-000000-000");
+            Directory.CreateDirectory(oldBk);
+            File.WriteAllText(Path.Combine(oldBk, "_reason.txt"), "旧备份");
+
+            Store.SetAppDir(tempCls);
+            Store.EnablePersistence = true;
+            Store.SuppressWrites = false;
+            SeatStore.ResetClassCache();
+
+            var migrated = SeatStore.LoadRoster();
+            Check(SeatStore.ActiveClassKey == "八年级22班" && migrated.Students.Count == 2
+                  && migrated.ClassKey == "八年级22班" && migrated.ClassName == "八年级(22)班",
+                "旧单库自动迁移：当前班=八年级22班，原名单 2 人保留并补班级键");
+            string clsDir = SeatStore.ClassDirOf("八年级22班");
+            Check(File.Exists(Path.Combine(clsDir, "roster.json")) && !File.Exists(Path.Combine(seatRoot, "roster.json"))
+                  && !File.Exists(Path.Combine(seatRoot, "attendance.json")),
+                "迁移后 7 份数据移到 seat\\classes\\八年级22班\\，根目录旧文件已移走");
+            Check(Directory.GetDirectories(seatRoot, "legacy-before-class-*").Length == 1
+                  && File.Exists(Path.Combine(seatRoot, "active_class.json")),
+                "迁移前留旧根目录原样副本，并写入 active_class.json 当前班指针");
+            Check(Directory.Exists(Path.Combine(clsDir, "backups", "20260101-000000-000"))
+                  && SeatStore.BackupNames().Contains("20260101-000000-000"),
+                "旧根目录 backups 一并迁入班级目录（旧备份仍可撤销）");
+
+            var lay = SeatService.CreateDefaultLayout();
+            SeatService.SetCellStudent(lay, SeatService.MainCellIndex(0, 0), "S01");
+            Check(SeatStore.SaveSeating(lay), "八年级22班 保存座位布局");
+            Check(SeatStore.SwitchClass("七年级1班", "七年级(1)班", createIfMissing: true)
+                  && SeatStore.ActiveClassKey == "七年级1班",
+                "切到 七年级1班：只移指针并建空座位表目录");
+            var emptyR = SeatStore.LoadRoster();
+            Check(emptyR.Students.Count == 0 && emptyR.ClassKey == "七年级1班" && emptyR.ClassName == "七年级(1)班",
+                "新班初始名单为空且带班级键/名");
+            var r71 = SeatStore.LoadRoster();
+            r71.Students.Add(new SeatStudent { StudentId = "T01", Name = "王五" });
+            Check(SeatStore.SaveRoster(r71) && SeatStore.LoadRoster().Students.Count == 1
+                  && SeatStore.LoadSeating().Cells.All(c => c.StudentId == null),
+                "七年级1班 名单/座位与 八年级22班 隔离（初始座位空）");
+            var lCls = SeatStore.ListClasses();
+            Check(lCls.Count == 2 && lCls.Any(x => x.ClassKey == "八年级22班" && x.ClassName == "八年级(22)班")
+                  && lCls.Any(x => x.ClassKey == "七年级1班"),
+                "本机班级目录列出两个班及各自显示名");
+            var catOpts = SeatClassCatalog.Options("八年级22班", "八年级(22)班");
+            Check(catOpts.Any(o => o.Key == "八年级22班" && o.HasData && o.IsCurrent)
+                  && catOpts.Any(o => o.Key == "七年级1班" && o.HasData),
+                "班级目录合并本机已有班级并标出当前班");
+            Check(SeatStore.SwitchClass("八年级22班", "八年级(22)班") && SeatStore.LoadRoster().Students.Count == 2
+                  && SeatStore.LoadSeating().Cells.Any(c => c.StudentId == "S01")
+                  && SeatStore.LoadRoster().Students.All(s => s.StudentId != "T01"),
+                "切回 八年级22班：原名单与座位原样保留，不串入 七年级1班 学生");
+            Check(SeatStore.SwitchClass("七年级1班") && SeatStore.LoadRoster().Students.Count == 1
+                  && SeatStore.LoadRoster().Students[0].Name == "王五",
+                "再切到 七年级1班：各自数据互不影响");
+            SeatStore.SwitchClass("八年级22班", "八年级(22)班");
+            string bkA = SeatStore.Backup("迁移后备份");
+            Check(bkA.Length > 0 && File.Exists(Path.Combine(clsDir, "backups", bkA, "roster.json"))
+                  && !Directory.Exists(Path.Combine(SeatStore.ClassDirOf("七年级1班"), "backups", bkA)),
+                "备份只落在当前班目录（不写到其他班）");
+
+            // 教室机锁定班级：只能看锁定班，拒绝切到其他班
+            Directory.CreateDirectory(Path.Combine(tempLock, "seat"));
+            Store.SetAppDir(tempLock);
+            Store.EnablePersistence = true;
+            Store.SuppressWrites = false;
+            var stC = Store.LoadSettings();
+            stC.BoardSyncIsClassroom = true;
+            stC.BoardSyncClassKey = "九年级5班";
+            stC.SelectedClass = "七年级(1)班";
+            Store.SaveSettings(stC);
+            SeatStore.ResetClassCache();
+            Check(SeatStore.IsClassroomLocked && !SeatStore.SwitchAllowed
+                  && SeatStore.ActiveClassKey == "九年级5班",
+                "教室机锁定班级：当前座位表班级恒取锁定班（不被 SelectedClass 带偏）");
+            Check(!SeatStore.SwitchClass("七年级1班", "七年级(1)班", createIfMissing: true)
+                  && SeatStore.ActiveClassKey == "九年级5班",
+                "教室机锁定班级：拒绝切到其他班");
+            Check(SeatStore.SwitchClass("九年级5班", null, createIfMissing: true) && SeatStore.HasClassData("九年级5班"),
+                "教室机可确保锁定班自身数据目录存在");
+        }
+        finally
+        {
+            Store.EnablePersistence = oldPersistCls;
+            Store.SetAppDir(null);
+            SeatStore.ResetClassCache();
+            try { Directory.Delete(tempCls, true); } catch { }
+            try { Directory.Delete(tempLock, true); } catch { }
         }
 
         // 14. v0.4 总网格 + 外侧加座带 + 讲台侧独立加座（schema 4）
@@ -963,6 +1071,102 @@ public static class SeatTests
             var mF = SeatChartOcrMapper.Map(ocrF, chartLay);
             Check(mF.Count == 48 && MainGrid(mF),
                 $"OCR 图片版：同列被抖动拆成两簇时自动并回、后续列不错位（共 {mF.Count} 处）");
+        }
+
+        // 21. r348 评价方案：按标签权重计分 + 多方案保存切换
+        {
+            var rs = new SeatSettings();
+            var rsch = SeatService.EnsureActiveReviewScheme(rs);
+            Check(rs.ReviewSchemes.Count == 1 && rsch.Name == "默认方案"
+                  && rsch.PraiseTags.SequenceEqual(rs.QuickPraiseTags) && rs.PraiseWeight == 1 && rs.RemindWeight == -1,
+                "r348 评价方案：无方案时由旧字段迁出「默认方案」，旧标签 / 权重同步镜像");
+
+            // 给「主动发言」+2、「说话」-3 设权重
+            rsch.PraiseTagWeights["主动发言"] = 2;
+            rsch.RemindTagWeights["说话"] = -3;
+            SeatService.EnsureActiveReviewScheme(rs);
+            Check(SeatService.ReviewWeight(rs, "praise", "主动发言") == 2
+                  && SeatService.ReviewWeight(rs, "praise", "思路清晰") == 1
+                  && SeatService.ReviewWeight(rs, "praise", "") == 1
+                  && SeatService.ReviewWeight(rs, "reminder", "说话") == -3
+                  && SeatService.ReviewWeight(rs, "reminder", "走神") == -1,
+                "r348 标签权重：命中标签按标签权重，未命中标签 / 未选标签回退方案默认分");
+
+            var rv = new ReviewsFile();
+            ReviewEvent E2(string id, string sid, string kind, string tag, int pts, bool revoked = false) => new()
+            {
+                Id = id, StudentId = sid, Kind = kind, Tag = tag, Points = pts, Revoked = revoked,
+                CreatedAt = DateTime.Today.AddHours(9)
+            };
+            rv.Events.Add(E2("a1", "T1", "praise", "主动发言", 1));       // +2
+            rv.Events.Add(E2("a2", "T1", "praise", "思路清晰", 1));       // +1
+            rv.Events.Add(E2("a3", "T1", "praise", "主动发言", 2));       // +4（2 × 2 倍）
+            rv.Events.Add(E2("a4", "T1", "reminder", "说话", 1));         // -3
+            rv.Events.Add(E2("a5", "T1", "reminder", "走神", 1));         // -1
+            rv.Events.Add(E2("a6", "T1", "praise", "主动发言", 1, revoked: true));
+            Check(SeatService.ReviewScore(rs, rv.Events[0]) == 2 && SeatService.ReviewScore(rs, rv.Events[2]) == 4
+                  && SeatService.ReviewScore(rs, rv.Events[3]) == -3,
+                "r348 单条计分：标签权重 × 分值倍数（主动发言 +2、2 倍 +4、说话 -3）");
+            var tRoster = new SeatRoster();
+            tRoster.Students.Add(new SeatStudent { StudentId = "T1", Name = "甲", Status = "active" });
+            var tGroups = SeatService.EnsureDefaultScheme(new MemberGroupsFile());
+            string tGid = tGroups.Active!.Groups[0].Id;
+            SeatService.SetGroupMembers(tGroups, tGid, new[] { "T1" });
+            var tBoard = SeatService.ComputeStudentScores(tRoster, tGroups, rv, rs, null);
+            Check(tBoard.Count == 1 && tBoard[0].Score == 3,
+                $"r348 个人榜按标签权重汇总（应 = 3，实际 {tBoard.FirstOrDefault()?.Score}）");
+            var gs = SeatService.ComputeGroupScores(tGroups, rv, rs, null);
+            Check(gs.First(g => g.GroupId == tGid).Score == tBoard[0].Score,
+                "r348 小组得分与个人分之和一致");
+            var tw = SeatService.StudentReviewWeights(rv, "T1", rs);
+            Check(tw.PraiseScore == 7 && tw.RemindScore == -4,
+                $"r348 四角加权分同口径（表扬 +7 / 提醒 -4，实际 {tw.PraiseScore}/{tw.RemindScore}）");
+
+            // 多方案：新建「复习课」（默认 3 / -2，标签权重不同）并切换
+            rs.ReviewSchemes.Add(new ReviewScheme
+            {
+                Id = "rs_review", Name = "复习课", PraiseWeight = 3, RemindWeight = -2,
+                PraiseTags = new List<string> { "主动发言", "抢答" },
+                RemindTags = new List<string> { "说话" },
+                PraiseTagWeights = new Dictionary<string, int> { ["抢答"] = 4 },
+                RemindTagWeights = new Dictionary<string, int> { ["说话"] = -5 }
+            });
+            rs.ActiveReviewSchemeId = "rs_review";
+            SeatService.EnsureActiveReviewScheme(rs);
+            Check(rs.PraiseWeight == 3 && rs.RemindWeight == -2 && rs.QuickPraiseTags.Contains("抢答")
+                  && SeatService.ReviewWeight(rs, "praise", "抢答") == 4
+                  && SeatService.ReviewWeight(rs, "praise", "主动发言") == 3
+                  && SeatService.ReviewWeight(rs, "reminder", "说话") == -5
+                  && SeatService.ReviewWeight(rs, "reminder", "走神") == -2,
+                "r348 切换评价方案：标签、标签权重、默认分立即按新方案生效并镜像旧字段");
+            var tBoard2 = SeatService.ComputeStudentScores(tRoster, tGroups, rv, rs, null);
+            // 主动发言（1+2 倍）×3 = 9；思路清晰未设权重 ×3 = 3；说话 -5；走神 -2 → 5
+            Check(tBoard2[0].Score == 5, $"r348 切换方案后历史得分按新方案重算（应 = 5，实际 {tBoard2[0].Score}）");
+
+            // 归一化：负号纠正（表扬正 / 提醒负）、权重表缺标签自动补、权重 0 清除、Id 补齐
+            var dirty = new SeatSettings
+            {
+                ReviewSchemes = new List<ReviewScheme>
+                {
+                    new()
+                    {
+                        Id = "", Name = "  手改  ", PraiseWeight = -2, RemindWeight = 4,
+                        PraiseTags = new List<string> { " 认真 ", "认真", "" },
+                        RemindTags = new List<string> { "迟到" },
+                        PraiseTagWeights = new Dictionary<string, int> { ["认真"] = -5, ["草稿"] = 3, ["零"] = 0 },
+                        RemindTagWeights = new Dictionary<string, int> { ["迟到"] = 6 }
+                    }
+                }
+            };
+            var nd = SeatStore.Normalize(dirty);
+            var nsch = nd.ReviewSchemes[0];
+            Check(nd.ReviewSchemes.Count == 1 && nd.ActiveReviewSchemeId == nsch.Id && nsch.Id.Length > 0
+                  && nsch.Name == "手改" && nsch.PraiseWeight == 2 && nsch.RemindWeight == -4,
+                "r348 Normalize：方案 Id / 名称 / 默认分符号规范化");
+            Check(nsch.PraiseTags.SequenceEqual(new[] { "认真", "草稿" }) && nsch.PraiseTagWeights["认真"] == 5
+                  && nsch.PraiseTagWeights["草稿"] == 3 && !nsch.PraiseTagWeights.ContainsKey("零")
+                  && nsch.RemindTagWeights["迟到"] == -6,
+                "r348 Normalize：标签去重去空白、权重表缺的标签补进标签池、权重符号按类型纠正、0 权重清除");
         }
 
         Console.WriteLine($"=== 座位表断言：{_pass} 通过 / {_fail} 失败 ===");

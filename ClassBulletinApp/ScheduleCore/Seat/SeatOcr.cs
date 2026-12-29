@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -191,7 +191,8 @@ public class TencentSeatOcrProvider : ISeatOcrProvider
 
 public static class SeatOcrConfigStore
 {
-    public static string Path => System.IO.Path.Combine(SeatStore.Dir, "ocr_config.json");
+    /// <summary>OCR 密钥配置是整机共用的（不随班级分库）：固定在 seat 根目录。</summary>
+    public static string Path => System.IO.Path.Combine(SeatStore.RootDir, "ocr_config.json");
 
     public static SeatOcrConfig Load() => SeatStore.Read<SeatOcrConfig>(Path) ?? new SeatOcrConfig();
 
@@ -199,7 +200,7 @@ public static class SeatOcrConfigStore
     {
         try
         {
-            Directory.CreateDirectory(SeatStore.Dir);
+            Directory.CreateDirectory(SeatStore.RootDir);
             File.WriteAllText(Path, JsonSerializer.Serialize(cfg,
                 new JsonSerializerOptions { WriteIndented = true }));
             return true;
@@ -305,7 +306,7 @@ public class SeatOcrPrefillFile
     public List<SeatOcrPrefillItem> Items { get; set; } = new();
 }
 
-/// <summary>预填候选层存储：seat\ocr_prefill.json（与 7 份正式数据分文件，不随座位包同步）。</summary>
+/// <summary>预填候选层存储：seat\classes\&lt;班级&gt;\ocr_prefill.json（随班级分库，与 7 份正式数据分文件，不随座位包同步）。</summary>
 public static class SeatOcrPrefillStore
 {
     public static string Path => System.IO.Path.Combine(SeatStore.Dir, "ocr_prefill.json");

@@ -618,12 +618,19 @@ public partial class App : System.Windows.Application
                     "chartimportflip" => DiagChartImportFlipShot(),
                     // r330：多人随机抽中后的统一评价卡 + 勾选行；记录人弹窗（方案 A 常显输入）
                     "reviewbatch" => new MainWindow { InitialTabIndex = 15 },
+                    // r347：座位查看态点选学生卡 → 上方「固定不抽」操作条 + 已固定卡片的「不抽」角标（seatfixededit = 调整座位态批量条）
+                    "seatfixed" => new MainWindow { InitialTabIndex = 15 },
+                    "seatfixededit" => new MainWindow { InitialTabIndex = 15 },
+                    // r348：评价方案——带权重的标签 chip 与自动带出分值（点评统一评价卡）
+                    "reviewscheme" => new MainWindow { InitialTabIndex = 15 },
                     // r331：侧栏展开态整窗样张（顶栏图标展开成 152px 完整导航）
                     "navopen" => new MainWindow { InitialTabIndex = 15, Width = 1366, Height = 768 },
                     // r332：分组方案编辑窗（方案条：下拉 / 重命名 / 删除方案 / 从位置小组转存）
                     "membergroups" => DiagMemberGroupsShot(),
                     // r334：自定义组名实景（第 1 组 = 火箭组、第 2 组 = 猎鹰队），验序号徽标 + 名称胶囊排版
                     "membergroupsnamed" => DiagMemberGroupsShot(named: true),
+                    // r346：整卡浮起拖拽实景（浮卡悬停在别组卡上，验浮卡 / 原行淡出 / 目标高亮 / 插入线）
+                    "membergroupsdrag" => DiagMemberGroupsShot(),
                     "recorder" => DiagRecorderShot(),
                     // r335 课堂浮层四种状态 + 右下把手（CB_SHOT_SIZE=1366x768 出样张）
                     "overlayseat" => DiagOverlayShot("seat"),
@@ -709,6 +716,8 @@ public partial class App : System.Windows.Application
                     "teacherdrop" => DiagTeacherComboView(),
                     "workbenchsettings" => DiagWorkbenchSettingsWindow(),
                     "workbenchsettingsadmin" => DiagWorkbenchSettingsWindow(admin: true),
+                    // r348：点评设置窗（评价方案下拉 + 每标签权重编辑）
+                    "reviewsettings" => DiagReviewSettingsShot(),
                     // r225：教室机 + 电教管理员的设置页（列数默认 2 列）
                     "workbenchsettingsclassroom" => DiagClassroomSettingsWindow(),
                     "maininfoteacher" => DiagTeacherInfoView(),
@@ -1053,6 +1062,74 @@ public partial class App : System.Windows.Application
                     }
                     catch (Exception ex) { try { File.WriteAllText(shotLog, "REVIEWFAIL " + ex.Message); } catch { } }
                 }
+                // r348：评价方案——带权重的标签 chip 与选标签自动带出分值（点评统一评价卡）
+                if (w0 is MainWindow shotSchemeWin
+                    && string.Equals(e.Args[1], "reviewscheme", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var pframe2 = new DispatcherFrame();
+                        Dispatcher.CurrentDispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                            new Action(() => pframe2.Continue = false));
+                        Dispatcher.PushFrame(pframe2);
+                        shotSchemeWin.DiagEnterSeat();
+                        if (shotSchemeWin.SeatPageHost.Content is SeatPage sscheme)
+                        {
+                            sscheme.DiagSetReviewTagWeight("praise", "主动发言", 2);
+                            sscheme.DiagSetReviewTagWeight("praise", "作业优秀", 3);
+                            sscheme.DiagSetReviewTagWeight("reminder", "说话", 2);
+                            var ssids = sscheme.DiagFirstOccupiedSeats.Take(3).Select(sscheme.DiagStudentIdOf)
+                                .Where(x => x.Length > 0).ToList();
+                            if (ssids.Count >= 3)
+                            {
+                                sscheme.DiagStartDrawAnimation(ssids[0], ssids[1], ssids[2]);
+                                sscheme.DiagFinishDrawAnimation();
+                                sscheme.DiagSetMode("review");
+                                sscheme.DiagReviewKind = "praise";
+                                sscheme.DiagReviewTag = "主动发言";
+                            }
+                        }
+                        w0.UpdateLayout();
+                    }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "SCHEMEFAIL " + ex.Message); } catch { } }
+                }
+                // r347：座位查看态点选学生卡 → 上方「固定不抽」操作条 + 已固定卡片的「不抽」角标
+                if (w0 is MainWindow shotFixedWin
+                    && (string.Equals(e.Args[1], "seatfixed", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(e.Args[1], "seatfixededit", StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        var ffix = new DispatcherFrame();
+                        Dispatcher.CurrentDispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                            new Action(() => ffix.Continue = false));
+                        Dispatcher.PushFrame(ffix);
+                        shotFixedWin.DiagEnterSeat();
+                        if (shotFixedWin.SeatPageHost.Content is SeatPage sfix)
+                        {
+                            var fcells = sfix.DiagFirstOccupiedSeats.Where(x => sfix.DiagStudentIdOf(x).Length > 0).Take(3).ToList();
+                            if (fcells.Count >= 3)
+                            {
+                                if (string.Equals(e.Args[1], "seatfixededit", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    sfix.DiagSetEditMode(true);
+                                    sfix.DiagClickCell(fcells[0]);
+                                    sfix.DiagClickCell(fcells[1]);
+                                }
+                                else
+                                {
+                                    sfix.DiagPickCell("");
+                                    sfix.DiagClickCell(fcells[0]);
+                                    sfix.DiagMarkPickedFixed();     // 第 1 人设为固定不抽（卡片顶部出现「不抽」）
+                                    sfix.DiagClickCell(fcells[1]);  // 再点选两人 → 上方操作条（设为固定不抽）
+                                    sfix.DiagClickCell(fcells[2]);
+                                }
+                            }
+                        }
+                        w0.UpdateLayout();
+                    }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "SEATFIXEDFAIL " + ex.Message); } catch { } }
+                }
                 // 可选等待：CB_SHOT_WAIT_MS=8000 让窗口先跑一会儿再截图。
                 // 有些状态是异步才出现的（比如启动后探测共享目录、网络超时后的红字提示），
                 // 不等就截只能拍到初始画面，会误判成"功能没生效"。
@@ -1134,6 +1211,14 @@ public partial class App : System.Windows.Application
                     try { gmw.DiagShowDragCard(); }
                     catch (Exception ex) { try { File.WriteAllText(shotLog, "CARDFAIL " + ex.Message); } catch { } }
                     w0.UpdateLayout();
+                }
+
+                // r346：分组窗整卡浮起拖拽实景（浮卡停在别组小组卡上方，验浮卡 / 原行淡出 / 目标高亮）
+                if (w0 is SeatMemberGroupDialog gds
+                    && string.Equals(e.Args[1], "membergroupsdrag", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { gds.DiagShowDragForShot(); w0.UpdateLayout(); }
+                    catch (Exception ex) { try { File.WriteAllText(shotLog, "GROUPDRAGFAIL " + ex.Message); } catch { } }
                 }
 
                 var frame0 = new DispatcherFrame();
@@ -3312,7 +3397,19 @@ public partial class App : System.Windows.Application
                     if (new[] { "gA", "gB", "gC" }.Any(g => dlg.DiagGroupMemberIds(g).Contains("stu2")))
                         throw new Exception("拖出到未分组后仍留在小组里");
                     if (!dlg.DiagDragFeedbackSmoke("stu3", "gB"))
-                        throw new Exception("拖动反馈（跟手浮签 / 落点高亮 / 恢复）自检失败");
+                        throw new Exception("拖动反馈（整卡浮起 / 原行淡出 / 落点高亮 / 恢复）自检失败：" + SeatMemberGroupDialog.DiagDragSmokeDetail);
+                    // r346：分组窗改为整卡浮起拖拽（同座位表）——拖到本组行上半 / 下半 / 别组行下半均按插入序号落位
+                    if (!dlg.DiagLiftDropOnRow("stu3", "gB", 0, after: false)
+                        || string.Join(",", dlg.DiagGroupMemberIds("gB")) != "stu3,stu1")
+                        throw new Exception("整卡拖到本组第 1 行上半应排到最前：" + string.Join(",", dlg.DiagGroupMemberIds("gB")));
+                    if (!dlg.DiagLiftDropOnRow("stu3", "gB", 1, after: true)
+                        || string.Join(",", dlg.DiagGroupMemberIds("gB")) != "stu1,stu3")
+                        throw new Exception("整卡拖到本组第 2 行下半应排到末尾：" + string.Join(",", dlg.DiagGroupMemberIds("gB")));
+                    if (!dlg.DiagLiftDropOnRow("stu1", "gC", 0, after: true)
+                        || string.Join(",", dlg.DiagGroupMemberIds("gC")) != "stu4,stu1"
+                        || string.Join(",", dlg.DiagGroupMemberIds("gB")) != "stu3")
+                        throw new Exception("整卡拖到别组行下半应插入该行之后：gC=" + string.Join(",", dlg.DiagGroupMemberIds("gC"))
+                                            + " gB=" + string.Join(",", dlg.DiagGroupMemberIds("gB")));
                     dlg.Close();
                 }
                 finally { try { dlg.Close(); } catch { } }
@@ -4403,6 +4500,125 @@ public partial class App : System.Windows.Application
                 }
                 finally { try { w.Close(); } catch { } }
             });
+            Check("r348 评价方案：标签权重自动带出分值、多方案切换后按新方案计分", () =>
+            {
+                static void Pump()
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                var w = new MainWindow
+                {
+                    ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -3000, Top = -3000, Width = 1000, Height = 680
+                };
+                try
+                {
+                    w.Show();
+                    Pump();
+                    w.DiagEnterSeat();
+                    Pump();
+                    if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                    var cells = page.DiagFirstOccupiedSeats;
+                    if (cells.Count < 2) throw new Exception("已排座学生不足 2 人");
+                    string sid0 = page.DiagStudentIdOf(cells[0]);
+                    string sid1 = page.DiagStudentIdOf(cells[1]);
+                    if (sid0.Length == 0 || sid1.Length == 0) throw new Exception("取不到已排座学生");
+
+                    // ① 默认方案存在，标签默认权重 +1 / -1
+                    if (page.DiagReviewSchemeCount < 1) throw new Exception("启动后应至少有 1 套评价方案");
+                    if (page.DiagReviewWeight("praise", "主动发言") != 1) throw new Exception("默认表扬标签权重应为 +1");
+                    if (page.DiagReviewWeight("reminder", "说话") != -1) throw new Exception("默认提醒标签权重应为 -1");
+
+                    // ② 给「主动发言」设 +2：只有该标签变，其余回退默认
+                    int wSet = page.DiagSetReviewTagWeight("praise", "主动发言", 2);
+                    if (wSet != 2 || page.DiagReviewWeight("praise", "主动发言") != 2)
+                        throw new Exception("设置「主动发言」权重 +2 未生效：" + wSet);
+                    if (page.DiagReviewWeight("praise", "思路清晰") != 1)
+                        throw new Exception("未设权重的标签应回退默认 +1");
+                    if (page.DiagReviewWeight("reminder", "说话") != -1)
+                        throw new Exception("表扬标签权重不该影响提醒标签");
+
+                    // ③ 点评面板：选标签自动按权重带出分值（倍数 1 → +2；倍数 2 → +4）
+                    page.DiagEnterReview("cards");
+                    page.DiagReviewKind = "praise";
+                    page.DiagReviewTag = "主动发言";
+                    Pump();
+                    if (page.DiagReviewTotalPoints != 2)
+                        throw new Exception("选中「主动发言」应自动带出 +2 分，实际 " + page.DiagReviewTotalPoints);
+                    page.DiagReviewPoints = 2;
+                    if (page.DiagReviewTotalPoints != 4)
+                        throw new Exception("倍数 2 时「主动发言」应为 +4 分，实际 " + page.DiagReviewTotalPoints);
+                    page.DiagReviewPoints = 1;
+                    // 未选标签 → 默认 +1
+                    page.DiagReviewTag = "";
+                    if (page.DiagReviewTotalPoints != 1)
+                        throw new Exception("未选标签应回退默认 +1，实际 " + page.DiagReviewTotalPoints);
+                    // 提醒标签权重 -3
+                    if (page.DiagSetReviewTagWeight("reminder", "说话", 3) != -3)
+                        throw new Exception("提醒标签「说话」权重应为 -3");
+                    page.DiagReviewKind = "reminder";
+                    page.DiagReviewTag = "说话";
+                    if (page.DiagReviewTotalPoints != 3)
+                        throw new Exception("选中提醒标签「说话」应自动按 −3 分，实际 " + page.DiagReviewTotalPoints);
+
+                    // ④ 统一评价：选「主动发言」记一条 → 新增 2 条事件（Tag / Points 正确）
+                    page.DiagStartDrawAnimation(sid0, sid1);
+                    page.DiagFinishDrawAnimation();
+                    page.DiagSetMode("review");
+                    Pump();
+                    if (page.DiagBatchCount != 2) throw new Exception("本批应为 2 人：" + page.DiagBatchCount);
+                    int before = page.DiagReviewEventCount;
+                    int n = page.DiagApplyBatchReview("praise", 1, "主动发言");
+                    if (n != 2 || page.DiagReviewEventCount != before + 2)
+                        throw new Exception("按标签权重点评写入失败：" + n);
+                    if (page.DiagReviewStudentIdsByTag("主动发言", 1).Count < 2)
+                        throw new Exception("点评记录未带上标签 / 倍数");
+
+                    // ⑤ 新建并切到「复习课」（默认 3 / -2）：权重立即按新方案；方案内设标签权重再覆盖
+                    page.DiagAddReviewScheme("复习课", 3, 2, activate: true);
+                    if (page.DiagReviewSchemeCount != 2) throw new Exception("应能保存 2 套评价方案");
+                    if (page.DiagActiveReviewSchemeName != "复习课") throw new Exception("切换方案未生效");
+                    if (page.DiagReviewWeight("praise", "") != 3 || page.DiagReviewWeight("reminder", "") != -2)
+                        throw new Exception("新方案默认分应为 +3 / -2");
+                    page.DiagReviewKind = "praise";
+                    page.DiagReviewTag = "主动发言";
+                    if (page.DiagReviewTotalPoints != 3)
+                        throw new Exception("新方案里「主动发言」未设权重应回退新默认 +3，实际 " + page.DiagReviewTotalPoints);
+                    page.DiagSetReviewTagWeight("praise", "主动发言", 4);
+                    if (page.DiagReviewTotalPoints != 4)
+                        throw new Exception("新方案「主动发言」权重 +4 后应得 +4，实际 " + page.DiagReviewTotalPoints);
+
+                    // ⑥ 切回「默认方案」：原权重 +2 仍在（方案互不影响）
+                    if (!page.DiagUseReviewScheme("默认方案")) throw new Exception("切回默认方案失败");
+                    if (page.DiagReviewWeight("praise", "主动发言") != 2)
+                        throw new Exception("切回默认方案后「主动发言」权重应仍为 +2");
+                    page.DiagReviewKind = "praise";
+                    page.DiagReviewTag = "主动发言";
+                    if (page.DiagReviewTotalPoints != 2)
+                        throw new Exception("切回后分值应回到 +2，实际 " + page.DiagReviewTotalPoints);
+
+                    // ⑦ 点评设置窗按评价方案（含多方案 / 标签权重）重建不抛异常（不弹窗）
+                    var probeSt = new global::ScheduleCore.Seat.SeatSettings();
+                    var probeSch = global::ScheduleCore.Seat.SeatService.EnsureActiveReviewScheme(probeSt);
+                    probeSch.PraiseTagWeights["主动发言"] = 2;
+                    probeSt.ReviewSchemes.Add(new global::ScheduleCore.Seat.ReviewScheme
+                    {
+                        Id = "rs_probe", Name = "复习课",
+                        PraiseTags = new List<string> { "抢答" },
+                        PraiseTagWeights = new Dictionary<string, int> { ["抢答"] = 4 },
+                        RemindTags = new List<string> { "说话" }
+                    });
+                    var probeDlg = new SeatSettingsDialog(probeSt, false, null);
+                    if (probeDlg.Content is not System.Windows.Controls.DockPanel)
+                        throw new Exception("点评设置窗未用 DockPanel 固定底部保存按钮");
+                    return w;
+                }
+                finally { try { w.Close(); } catch { } }
+            });
             Check("r3xx 优化：按表格位置排座支持上下 / 左右翻转与讲台方向自动识别", () =>
             {
                 var w = new MainWindow();
@@ -4711,6 +4927,136 @@ public partial class App : System.Windows.Application
                 finally { try { dlg?.Close(); } catch { } }
                 return w;
             });
+            Check("按班级分库：座位表页头可切班 + 导入向导选目标班级后按该班核对 / 落位 / 写入（原班数据保留）", () =>
+            {
+                // 本项验证真实落盘（分库目录 / active_class.json / 原班数据独立保留），
+                // 仅在 CB_DATA_DIR 隔离副本上临时放开写盘，finally 还原为诊断静默状态。
+                if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CB_DATA_DIR")))
+                    throw new Exception("按班分库落盘验证需要 CB_DATA_DIR 指向数据副本");
+                bool oldSuppress = Store.SuppressWrites, oldPersist = Store.EnablePersistence;
+                Store.SuppressWrites = false;
+                Store.EnablePersistence = true;
+                SeatStore.ResetClassCache();
+                string origKey = "", origName = "", testKey = "七年级99班";
+                string targetDir = SeatStore.ClassDirOf(testKey);
+                bool targetExisted = Directory.Exists(targetDir);
+                MainWindow w = null!;
+                SeatPage page = null!;
+                SeatChartImportDialog? dlg = null;
+                try
+                {
+                    w = new MainWindow();
+                    w.DiagEnterSeat();
+                    if (w.SeatPageHost.Content is not SeatPage page0) throw new Exception("座位页未创建");
+                    page = page0;
+                    origKey = page.DiagActiveClassKey;
+                    origName = page.DiagClassLabel;
+                    if (string.IsNullOrEmpty(origKey)) throw new Exception("座位表当前班为空，无法验证分库");
+                if (!page.DiagClassSwitchAllowed) throw new Exception("非教室机锁定场景应允许切换座位表班级");
+                if (page.DiagClassSwitchButtonText != origName + " ▾")
+                    throw new Exception("座位表页头缺少班级切换按钮：" + page.DiagClassSwitchButtonText);
+                var opts = page.DiagClassOptions();
+                if (opts.Count < 2 || !opts.Contains(origKey))
+                    throw new Exception("班级切换目录为空或缺少当前班：" + string.Join(",", opts.Take(8)));
+                int beforeCount = page.DiagRoster.Students.Count;
+                int beforeSeats = page.DiagSeating.Cells.Count(c => !string.IsNullOrWhiteSpace(c.StudentId));
+                if (beforeCount == 0) throw new Exception("当前班名单为空，无法验证原班保留");
+                if (targetExisted) throw new Exception("诊断班名已被本机占用：" + testKey);
+                    // 1) 页头切到新班：建空座位表（默认 8×6）
+                    if (!page.DiagSwitchClassTo(testKey)) throw new Exception("页头切到新班失败");
+                    if (page.DiagActiveClassKey != testKey || page.DiagClassLabel != testKey)
+                        throw new Exception($"切班后当前班不对：{page.DiagActiveClassKey}/{page.DiagClassLabel}");
+                    if (page.DiagClassSwitchButtonText != testKey + " ▾")
+                        throw new Exception("切班后页头班级按钮未刷新：" + page.DiagClassSwitchButtonText);
+                    if (page.DiagRoster.Students.Count != 0 || page.DiagRoster.ClassKey != testKey)
+                        throw new Exception("新班应是从零开始的空名单");
+                    if (page.DiagSeating.Cells.Count != 48)
+                        throw new Exception("新班应套用默认 8×6 布局（48 格），实际 " + page.DiagSeating.Cells.Count);
+
+                    // 给新班准备 2 名在册学生（之后导入向导要按该班名单核对）
+                    page.DiagRoster.Students.Add(new SeatStudent { StudentId = "dg71-1", Name = "席测甲" });
+                    page.DiagRoster.Students.Add(new SeatStudent { StudentId = "dg71-2", Name = "席测乙" });
+                    if (!SeatStore.SaveRoster(page.DiagRoster)) throw new Exception("新班名单保存失败");
+
+                    // 2) 切回原班：名单与座位原样保留
+                    if (!page.DiagSwitchClassTo(origKey)) throw new Exception("切回原班失败");
+                    if (page.DiagActiveClassKey != origKey || page.DiagClassLabel != origName)
+                        throw new Exception("切回原班后当前班不对：" + page.DiagActiveClassKey + "/" + page.DiagClassLabel);
+                    if (page.DiagRoster.Students.Count != beforeCount
+                        || page.DiagSeating.Cells.Count(c => !string.IsNullOrWhiteSpace(c.StudentId)) != beforeSeats)
+                        throw new Exception("切回原班后名单 / 座位被改动");
+
+                    // 3) 导入向导：默认当前班；选目标班后按目标班名单核对、按目标班布局映射
+                    dlg = new SeatChartImportDialog(null, page.DiagRoster, page.DiagSeating, false);
+                    if (dlg.TargetIsOtherClass || dlg.TargetClassKey != origKey)
+                        throw new Exception("导入向导默认目标班应为当前班：" + dlg.TargetClassKey);
+                    if (!dlg.DiagTargetComboEnabled || dlg.DiagTargetOptionCount < 2)
+                        throw new Exception("导入向导目标班级下拉不可用或选项不足");
+                    if (!dlg.DiagTargetNote.Contains("写入当前座位表班级"))
+                        throw new Exception("导入向导当前班提示不对：" + dlg.DiagTargetNote);
+                    dlg.DiagSetTargetClass(testKey);
+                    if (!dlg.TargetIsOtherClass || dlg.TargetClassKey != testKey)
+                        throw new Exception("导入向导选目标班未生效：" + dlg.TargetClassKey);
+                    if (dlg.DiagTargetRosterCount != 2 || dlg.DiagTargetRosterClassKey != testKey)
+                        throw new Exception($"导入向导未切到目标班名单：{dlg.DiagTargetRosterCount} 人 / {dlg.DiagTargetRosterClassKey}");
+                    if (!dlg.DiagTargetNote.Contains("将切换到") || dlg.DiagTargetNote.Contains("新建"))
+                        throw new Exception("导入向导目标班提示不对（已有数据班不应提示新建）：" + dlg.DiagTargetNote);
+                    var cands = new List<SeatOcrCandidate>
+                    {
+                        new() { Text = "席测甲", X = 140, Y = 130, W = 84, H = 36, Confidence = 0.95 },
+                        new() { Text = "席测乙", X = 250, Y = 130, W = 84, H = 36, Confidence = 0.95 },
+                        new() { Text = "讲台", X = 520, Y = 60, W = 160, H = 36, Confidence = 0.95 }
+                    };
+                    dlg.DiagLoadOcr(cands);
+                    if (dlg.DiagPlacements.Count != 2
+                        || !dlg.DiagSummaryText.Contains("命中在读名单 2 人") || !dlg.DiagSummaryText.Contains("主阵列 2"))
+                        throw new Exception("选目标班后导入预演没按该班名单落位：" + dlg.DiagSummaryText);
+                    var pA = dlg.DiagPlacements.FirstOrDefault(p => p.StudentId == "dg71-1");
+                    var pB = dlg.DiagPlacements.FirstOrDefault(p => p.StudentId == "dg71-2");
+                    if (pA == null || pB == null || pA.Row != 0 || pA.Col != 0 || pB.Row != 0 || pB.Col != 1)
+                        throw new Exception("目标班导入预演行列不对");
+
+                    // 4) 确认写入：自动切到目标班并落位；原班数据仍完好
+                    if (!dlg.DiagAcceptResult()) throw new Exception("导入向导没有确认结果可写入");
+                    page.ApplyChartImportDialog(dlg, true);
+                    if (page.DiagActiveClassKey != testKey || page.DiagClassLabel != testKey)
+                        throw new Exception("写入后应切到目标班：" + page.DiagActiveClassKey + "/" + page.DiagClassLabel);
+                    if (page.DiagRoster.Students.Count != 2)
+                        throw new Exception("写入后目标班名单人数不对：" + page.DiagRoster.Students.Count);
+                    var occ = page.DiagFirstOccupiedSeats;
+                    if (occ.Count != 2) throw new Exception("目标班应落位 2 人，实际 " + occ.Count);
+                    string nm0 = page.DiagStudentNameOf(SeatService.CellIndex(page.DiagSeating, 0, 0));
+                    string nm1 = page.DiagStudentNameOf(SeatService.CellIndex(page.DiagSeating, 0, 1));
+                    if (nm0 != "席测甲" || nm1 != "席测乙")
+                        throw new Exception($"目标班落位姓名不对：{nm0}/{nm1}");
+
+                    // 5) 切回原班验证原数据保留；再核对目标班数据已独立落盘
+                    if (!page.DiagSwitchClassTo(origKey)) throw new Exception("写入后切回原班失败");
+                    if (page.DiagRoster.Students.Count != beforeCount
+                        || page.DiagSeating.Cells.Count(c => !string.IsNullOrWhiteSpace(c.StudentId)) != beforeSeats)
+                        throw new Exception("导入别班后原班名单 / 座位被改动");
+                    var savedTargetRoster = SeatStore.LoadRoster(testKey);
+                    var savedTargetSeating = SeatStore.LoadSeating(testKey);
+                    if (savedTargetRoster.Students.Count != 2
+                        || savedTargetSeating.Cells.Count(c => !string.IsNullOrWhiteSpace(c.StudentId)) != 2)
+                        throw new Exception("目标班数据没有独立落盘");
+                    return w;
+                }
+                catch
+                {
+                    try { w?.Close(); } catch { }
+                    throw;
+                }
+                finally
+                {
+                    try { dlg?.Close(); } catch { }
+                    try { if (origKey.Length > 0 && page.DiagActiveClassKey != origKey) page.DiagSwitchClassTo(origKey); } catch { }
+                    try { if (!targetExisted && Directory.Exists(targetDir)) Directory.Delete(targetDir, true); } catch { }
+                    Store.SuppressWrites = oldSuppress;
+                    Store.EnablePersistence = oldPersist;
+                    SeatStore.ResetClassCache();
+                }
+            });
             Check("r3xx 优化：专注同位置 / 固定不抽双向 / 标记笔 / 分数步进 / 全天导出 / 按位置排座", () =>
             {
                 var w = new MainWindow();
@@ -4722,15 +5068,40 @@ public partial class App : System.Windows.Application
                 if (page.DiagFocusToggleText != "‹ 退出专注") throw new Exception("专注态退出按钮文案 / 位置不对：" + page.DiagFocusToggleText);
                 w.DiagSetFocusMode(false);
                 if (page.DiagFocusToggleText != "⛶ 专注") throw new Exception("退出专注后按钮没还原");
-                // 3-1 固定不抽可设可取消
+                // 3-1 固定不抽可设可取消（r347：座位查看态也能点选学生卡 → 上方操作条「设为固定不抽」）
                 var cells = page.DiagFirstOccupiedSeats;
                 if (cells.Count == 0) throw new Exception("没有已排座学生可供诊断");
                 string c0 = cells[0], sid = page.DiagStudentIdOf(c0);
                 page.DiagFixedNotDrawn.Remove(sid);
-                page.DiagPickCell(c0); page.DiagMarkPickedFixed();
+                page.DiagPickCell("");
+                page.DiagClickCell(c0);   // 查看态点学生卡 = 选中（不再提示「当前为查看模式」）
+                if (!page.DiagStatusText.Contains("已选 1 个座位"))
+                    throw new Exception("查看态点学生卡应选中并提示「已选 1 个座位」，实际：[" + page.DiagStatusText + "]");
+                if (!page.DiagHasDockButton("设为固定不抽"))
+                    throw new Exception("查看态选中后上方操作条应有「设为固定不抽」：" + string.Join(" | ", page.DiagDockButtons));
+                if (page.DiagHasDockButton("交换位置"))
+                    throw new Exception("查看态操作条不应出现排座按钮「交换位置」：" + string.Join(" | ", page.DiagDockButtons));
+                page.DiagMarkPickedFixed();   // 点操作条「设为固定不抽」
                 if (!page.DiagFixedNotDrawn.Contains(sid)) throw new Exception("没能把选中学生设为固定不抽");
-                page.DiagPickCell(c0); page.DiagMarkPickedFixed();
+                if (page.DiagCellCorners(c0).Status != "不抽")
+                    throw new Exception("固定不抽的卡片状态位应为「不抽」，实际：" + page.DiagCellCorners(c0).Status);
+                if (page.DiagHasDockButton("设为固定不抽") || page.DiagHasDockButton("取消固定不抽"))
+                    throw new Exception("设置后应清空选中并收起操作条：" + string.Join(" | ", page.DiagDockButtons));
+                // 已固定学生再点选 → 操作条按钮变成「取消固定不抽」→ 可取消
+                page.DiagClickCell(c0);
+                if (!page.DiagHasDockButton("取消固定不抽"))
+                    throw new Exception("已固定学生选中时操作条应显示「取消固定不抽」：" + string.Join(" | ", page.DiagDockButtons));
+                page.DiagMarkPickedFixed();
                 if (page.DiagFixedNotDrawn.Contains(sid)) throw new Exception("没能取消固定不抽");
+                // 查看态点空位不选中（提示「空位…」）
+                var emptySeat = page.DiagSeating.Cells.FirstOrDefault(c => string.IsNullOrEmpty(c.StudentId));
+                if (emptySeat != null)
+                {
+                    page.DiagClickCell(emptySeat.Index);
+                    if (!page.DiagStatusText.Contains("空位"))
+                        throw new Exception("查看态点空位应提示「空位…」且不选中，实际：[" + page.DiagStatusText + "]");
+                    page.DiagPickCell("");
+                }
                 // 4-1 标记笔刷状态（不再循环）
                 page.DiagSetMode("attendance");
                 page.DiagAttPen = "late";
@@ -5438,6 +5809,11 @@ public partial class App : System.Windows.Application
                         Pump();
                         if (!page.DiagStatusText.Contains("已选中 1 个座槽"))
                             throw new Exception("r339 状态栏应显示「已选中 1 个座槽：…」，实际：[" + page.DiagStatusText + "]");
+                        // r347：点选后底坞上方批量条应立刻刷新（原来只重绘座位，批量条要等下一次整页重绘才出现）
+                        if (!page.DiagHasDockButton("交换位置") || !page.DiagHasDockButton("固定不抽")
+                            || !page.DiagHasDockButton("移出座位") || !page.DiagHasDockButton("取消选择"))
+                            throw new Exception("r347 编辑态点选座位后批量条应立刻出现（交换位置 / 移出座位 / 固定不抽 / 取消选择）："
+                                                + string.Join(" | ", page.DiagDockButtons));
                         page.DiagPickCell("");
                         page.DiagSetEditMode(false);
                         Pump();
@@ -5486,6 +5862,28 @@ public partial class App : System.Windows.Application
                         if (bCell == null) throw new Exception("抽中学生找不到座槽");
                         var bCi = page.DiagCellCorners(bCell.Index);
                         if (bCi.Status != "1") throw new Exception("本批第 1 人顶部状态位应为序号 1：" + bCi.Status);
+                        // r346：点评界面抽中 / 选中学生的姓名加大自适应撑满卡片约 90% 空间（后排也看得清）；非本批学生不变
+                        page.UpdateLayout();
+                        string bigInfo = page.DiagBigNameInfo(b0);
+                        if (!bigInfo.StartsWith("big:", StringComparison.Ordinal))
+                            throw new Exception("点评界面抽中学生的姓名应为大字姓名（撑满卡片约 90%）：" + bigInfo);
+                        var bp = bigInfo.Split(':');
+                        if (bp.Length < 5
+                            || !double.TryParse(bp[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double bigRw)
+                            || !double.TryParse(bp[4], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double bigRh)
+                            || Math.Max(bigRw, bigRh) < 0.78 || Math.Max(bigRw, bigRh) > 0.97)
+                            throw new Exception("大字姓名应占卡片约 90% 空间（实测比例应 0.78~0.97）：" + bigInfo);
+                        string otherSid = "";
+                        foreach (var sc in page.DiagSeating.Cells)
+                        {
+                            if (string.IsNullOrEmpty(sc.StudentId)) continue;
+                            if (page.DiagBatchStudentIds.Contains(sc.StudentId)) continue;
+                            otherSid = sc.StudentId; break;
+                        }
+                        if (otherSid.Length == 0) throw new Exception("找不到本批外的已排座学生");
+                        string smallInfo = page.DiagBigNameInfo(otherSid);
+                        if (!smallInfo.StartsWith("small:", StringComparison.Ordinal))
+                            throw new Exception("非本批学生的姓名不应放大（应保持普通卡片字号）：" + smallInfo);
                         // 右栏切到小组得分：左区仍保留本批序号（与 _reviewTab 解耦）
                         page.DiagSetReviewTab("scores");
                         if (page.DiagCellCorners(bCell.Index).Status != "1")
@@ -5505,6 +5903,11 @@ public partial class App : System.Windows.Application
                             throw new Exception("D3：在个人榜页签手动点座位后应自动切回点评卡片，实际：" + page.DiagReviewTab);
                         if (page.DiagBatchCount != 3)
                             throw new Exception("手选本批外学生后本批应为 3 人：" + page.DiagBatchCount);
+                        page.UpdateLayout();
+                        string manualSid = page.DiagStudentIdOf(manualCell);
+                        string manualInfo = page.DiagBigNameInfo(manualSid);
+                        if (!manualInfo.StartsWith("big:", StringComparison.Ordinal))
+                            throw new Exception("点评界面点击选定学生的姓名也应放大撑满卡片（约 90%）：" + manualInfo);
                         page.DiagSetReviewTab("cards");
 
                         // ⑥ 专注模式：底坞换成底部居中悬浮操作坞（退出专注 + 分段 + 当前模式操作）
@@ -21624,6 +22027,27 @@ public partial class App : System.Windows.Application
             catch { }
         };
         return w;
+    }
+
+    /// <summary>r348 截图：点评设置窗（评价方案 + 每标签权重编辑；样张里两套方案并存）。</summary>
+    private static Window DiagReviewSettingsShot()
+    {
+        var st = SeatStore.LoadSettings();
+        var sch = SeatService.EnsureActiveReviewScheme(st);
+        sch.PraiseTagWeights["主动发言"] = 2;
+        sch.PraiseTagWeights["作业优秀"] = 3;
+        sch.RemindTagWeights["说话"] = 2;
+        st.ReviewSchemes.Add(new ScheduleCore.Seat.ReviewScheme
+        {
+            Id = "rs_shot", Name = "复习课", PraiseWeight = 2, RemindWeight = -2,
+            PraiseTags = new List<string> { "主动发言", "抢答正确", "板演规范" },
+            PraiseTagWeights = new Dictionary<string, int> { ["抢答正确"] = 3 },
+            RemindTags = new List<string> { "说话", "走神" },
+            RemindTagWeights = new Dictionary<string, int> { ["说话"] = -2 }
+        });
+        st.ActiveReviewSchemeId = "rs_shot";
+        SeatService.EnsureActiveReviewScheme(st);
+        return new SeatSettingsDialog(st, true, null);
     }
 
     private static Window DiagWorkbenchSettingsWindow(bool admin = false)

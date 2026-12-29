@@ -166,9 +166,71 @@ public partial class SeatPage
         CornerRadius = new CornerRadius(12), Padding = new Thickness(13, 12, 13, 10), Child = child
     };
 
+    /// <summary>r348：当前生效的评价方案（标签权重）。</summary>
+    ReviewScheme CurReviewScheme => SeatService.ActiveReviewScheme(_settings);
+
+    /// <summary>r348：得分口径说明（按当前评价方案：标签权重优先，未选标签回退默认分）。</summary>
+    string ScoreRuleText(string tail)
+    {
+        var sch = CurReviewScheme;
+        int n = (sch.PraiseTagWeights?.Count ?? 0) + (sch.RemindTagWeights?.Count ?? 0);
+        string tagPart = n > 0 ? $"按标签权重计分（{n} 个标签已设权重）" : "按默认分计分";
+        return $"得分口径：评价方案「{sch.Name}」· {tagPart} · 未选标签 表扬 +{sch.PraiseWeight} / 提醒 {sch.RemindWeight}（选标签按权重 × 倍数 1~10）· {tail}";
+    }
+
+    /// <summary>r348：本次点评最终计入分值 = |标签权重（或默认）| × 倍数。</summary>
+    int ReviewTotalPoints(string kind, string tag, int mult)
+        => Math.Abs(SeatService.ReviewWeight(_settings, kind, tag)) * Math.Clamp(mult, 1, 10);
+
+    /// <summary>r348：点评面板顶部的评价方案切换条（下拉切换 + 设置入口）。</summary>
+    UIElement BuildReviewSchemeBar()
+    {
+        var schemes = _settings.ReviewSchemes;
+        if (schemes == null || schemes.Count == 0) SeatService.EnsureActiveReviewScheme(_settings);
+        schemes = _settings.ReviewSchemes;
+        var bar = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var lab = SeatUi.Lbl("评价方案", 10.5, false, SeatUi.Muted, margin: new Thickness(0, 0, 6, 0));
+        lab.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(lab, 0);
+        bar.Children.Add(lab);
+        var cmb = new ComboBox
+        {
+            ItemsSource = schemes.Select(s => s.Name).ToList(),
+            SelectedIndex = Math.Max(0, schemes.FindIndex(s => s.Id == _settings.ActiveReviewSchemeId)),
+            Height = 26, FontSize = 11.5, VerticalContentAlignment = VerticalAlignment.Center,
+            Background = SeatUi.Paper, BorderBrush = SeatUi.CardEdge,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ToolTip = "切换评价方案：标签、标签权重与默认分随方案生效（历史得分按当前方案计分）"
+        };
+        cmb.SelectionChanged += (_, _) =>
+        {
+            if (cmb.SelectedIndex < 0 || cmb.SelectedIndex >= _settings.ReviewSchemes.Count) return;
+            var pick = _settings.ReviewSchemes[cmb.SelectedIndex];
+            if (pick == null || string.Equals(pick.Id, _settings.ActiveReviewSchemeId, StringComparison.Ordinal)) return;
+            _settings.ActiveReviewSchemeId = pick.Id;
+            SeatService.EnsureActiveReviewScheme(_settings);
+            if (!(CurReviewScheme.PraiseTags.Contains(_reviewTag) || CurReviewScheme.RemindTags.Contains(_reviewTag))) _reviewTag = "";
+            Save("切换评价方案：" + pick.Name);
+            RenderAll();
+        };
+        Grid.SetColumn(cmb, 1);
+        bar.Children.Add(cmb);
+        var bSet = SeatUi.BtnKind("设置", 24, "link", 4, 4, 11);
+        bSet.VerticalAlignment = VerticalAlignment.Center;
+        bSet.ToolTip = "评价方案与标签权重设置";
+        bSet.Click += (_, _) => { if (AskReviewSettings()) RenderAll(); };
+        Grid.SetColumn(bSet, 2);
+        bar.Children.Add(bSet);
+        return bar;
+    }
+
     UIElement BuildReviewPanel()
     {
         var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -217,6 +279,10 @@ public partial class SeatPage
         Grid.SetRow(tabs, 0);
         root.Children.Add(tabs);
 
+        var schemeBar = BuildReviewSchemeBar();
+        Grid.SetRow(schemeBar, 1);
+        root.Children.Add(schemeBar);
+
         var body = new StackPanel();
         body.Children.Add(_reviewTab == "scores" ? BuildGroupScores()
             : _reviewTab == "students" ? BuildStudentScores()
@@ -226,7 +292,7 @@ public partial class SeatPage
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = body, Margin = new Thickness(0, 0, -4, 0)
         };
-        Grid.SetRow(sv, 1);
+        Grid.SetRow(sv, 2);
         root.Children.Add(sv);
 
         string footText = _reviewTab == "scores"
@@ -235,7 +301,7 @@ public partial class SeatPage
                 ? "个人榜含未分组学生 · 同分并列名次 · 撤销的点评不计入"
                 : "随机抽人按「本轮不重复」；手选学生不计入本轮已抽。";
         var foot = SeatUi.Lbl(footText, 10.5, false, SeatUi.Hint, wrap: TextWrapping.Wrap, margin: new Thickness(0, 4, 0, 0));
-        Grid.SetRow(foot, 2);
+        Grid.SetRow(foot, 3);
         root.Children.Add(foot);
 
         return ReviewPanelFrame(root);
@@ -337,7 +403,8 @@ public partial class SeatPage
         _batchId = null;
         _batchSource = "manual";
         _expandedCard = -1;
-        Save($"统一点评 {done} 人 · {kindName} {(kind == "praise" ? "+" : "-")}{points} 分");
+        int total = ReviewTotalPoints(kind, tag, points);
+        Save($"统一点评 {done} 人 · {kindName} {(kind == "praise" ? "+" : "-")}{total} 分（{points} 倍）");
         RenderAll();
         return done;
     }
@@ -415,7 +482,7 @@ public partial class SeatPage
                 if (_reviewKind == kind) return;
                 _reviewKind = kind;
                 _reviewPoints = 1;
-                if (!(_reviewKind == "praise" ? _settings.QuickPraiseTags : _settings.QuickRemindTags).Contains(_reviewTag)) _reviewTag = "";
+                if (!(_reviewKind == "praise" ? SeatService.ActivePraiseTags(_settings) : SeatService.ActiveRemindTags(_settings)).Contains(_reviewTag)) _reviewTag = "";
                 RenderAll();
             };
             return b;
@@ -430,13 +497,13 @@ public partial class SeatPage
 
         // 快捷标签
         var tagRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var pool = _reviewKind == "praise" ? _settings.QuickPraiseTags : _settings.QuickRemindTags;
+        var pool = _reviewKind == "praise" ? SeatService.ActivePraiseTags(_settings) : SeatService.ActiveRemindTags(_settings);
         foreach (var t in pool)
         {
             bool on = string.Equals(_reviewTag, t, StringComparison.Ordinal);
             var chip = new Button
             {
-                Content = t, Height = 26, FontSize = 11.5, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(0, 0, 5, 5),
+                Content = $"{t} {SeatService.SignedScore(SeatService.ReviewWeight(_settings, _reviewKind, t))}", Height = 26, FontSize = 11.5, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(0, 0, 5, 5),
                 Cursor = Cursors.Hand, Style = SeatUi.FlatBtnStyle(6), FocusVisualStyle = null, BorderThickness = new Thickness(1)
             };
             if (on)
@@ -449,6 +516,7 @@ public partial class SeatPage
             chip.Click += (_, _) =>
             {
                 _reviewTag = string.Equals(_reviewTag, tag, StringComparison.Ordinal) ? "" : tag;
+                _reviewPoints = 1;   // r348：选标签按该标签权重计分（倍数回到 1）
                 RenderAll();
             };
             tagRow.Children.Add(chip);
@@ -465,9 +533,12 @@ public partial class SeatPage
         tb.TextChanged += (_, _) => _reviewDraft = tb.Text;
         cp.Children.Add(tb);
 
-        // 分值步进：− [表扬 +N分] ＋
+        // 分值步进：− [表扬 +N分] ＋（r348：实际分 = 标签权重 × 倍数，倍数 1~10 可调）
         string kindName = _reviewKind == "praise" ? "表扬" : "提醒";
         string sign = _reviewKind == "praise" ? "+" : "-";
+        int totalPts = ReviewTotalPoints(_reviewKind, _reviewTag, _reviewPoints);
+        int unitW = Math.Abs(SeatService.ReviewWeight(_settings, _reviewKind, _reviewTag));
+        string wLabel = _reviewTag.Length > 0 ? $"标签「{_reviewTag}」权重 {SeatService.SignedScore(SeatService.ReviewWeight(_settings, _reviewKind, _reviewTag))}" : $"未选标签默认 {sign}{unitW}";
         var scoreRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
         Button Step(string mark, int delta, string tip)
         {
@@ -485,39 +556,41 @@ public partial class SeatPage
             };
             return b;
         }
-        var bMinus = Step("−", -1, "少 1 分（最低 1 分）");
-        var bPlus = Step("＋", 1, "多 1 分（最高 10 分）");
+        var bMinus = Step("−", -1, "倍数减 1（最低 1 倍）");
+        var bPlus = Step("＋", 1, "倍数加 1（最高 10 倍）");
         var scoreLabel = new Border
         {
-            Width = 62, Height = 36, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(8),
+            MinWidth = 62, Height = 36, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 0, 6, 0),
             Background = _reviewKind == "praise" ? SeatUi.SuccessSoft : SeatUi.WarnSoft,
             BorderBrush = _reviewKind == "praise" ? SeatUi.SuccessBorder : SeatUi.WarnBorder,
             BorderThickness = new Thickness(1),
-            Child = SeatUi.Lbl($"({sign}{_reviewPoints}分)", 12.5, true,
+            Child = SeatUi.Lbl($"({sign}{totalPts}分)", 12.5, true,
                 _reviewKind == "praise" ? SeatUi.Success : SeatUi.Warn, TextAlignment.Center),
-            ToolTip = "用左右 − / ＋ 调整每人加几分或扣几分（1~10 分）"
+            ToolTip = $"{wLabel} × {_reviewPoints} 倍 = {sign}{totalPts} 分\n用左右 − / ＋ 调整倍数（1~10）；直接点标签按标签权重自动带出分值"
         };
         scoreRow.Children.Add(bMinus); scoreRow.Children.Add(scoreLabel); scoreRow.Children.Add(bPlus);
-        var perHint = SeatUi.Lbl("每人同分", 10.5, false, SeatUi.Hint, margin: new Thickness(2, 0, 0, 0));
+        var perHint = SeatUi.Lbl(_reviewPoints > 1 ? $"每人 ×{_reviewPoints} 倍" : "每人同分", 10.5, false, SeatUi.Hint, margin: new Thickness(2, 0, 0, 0));
         perHint.VerticalAlignment = VerticalAlignment.Center;
         scoreRow.Children.Add(perHint);
         cp.Children.Add(scoreRow);
 
         int chosen = selected.Count;
-        var save = SeatUi.BtnKind($"记{kindName} {sign}{_reviewPoints} 分（已选 {chosen} 人）", 36, "primary", 8, 8, 13.5);
+        var save = SeatUi.BtnKind($"记{kindName} {sign}{totalPts} 分（已选 {chosen} 人）", 36, "primary", 8, 8, 13.5);
         save.HorizontalAlignment = HorizontalAlignment.Stretch;
         save.Margin = new Thickness(0, 8, 0, 0);
         save.IsEnabled = chosen > 0;
         save.ToolTip = chosen > 0
-            ? $"给已勾选的 {chosen} 人各记一条{kindName} {sign}{_reviewPoints} 分（同标签 / 同补充）· 记录人 {_recorder.Display}"
+            ? $"给已勾选的 {chosen} 人各记一条{kindName} {sign}{totalPts} 分（{wLabel} × {_reviewPoints} 倍；同标签 / 同补充）· 记录人 {_recorder.Display}"
             : "先在下面勾选要加分的学生（取消勾选 = 本次不加分）";
         save.Click += (_, _) =>
         {
             // 点击时再读当前状态（补充文字是边打边存的，不能用在建卡时捕获的旧值）
             string k = _reviewKind;
             int pts = _reviewPoints;
-            int n = ApplyBatchReview(k, pts, _reviewTag.Trim(), _reviewDraft.Trim());
-            if (n > 0) SetStatus($"已给 {n} 人各记一条{(k == "praise" ? "表扬" : "提醒")} {(k == "praise" ? "+" : "-")}{pts} 分");
+            string tagNow = _reviewTag.Trim();
+            int tot = ReviewTotalPoints(k, tagNow, pts);
+            int n = ApplyBatchReview(k, pts, tagNow, _reviewDraft.Trim());
+            if (n > 0) SetStatus($"已给 {n} 人各记一条{(k == "praise" ? "表扬" : "提醒")} {(k == "praise" ? "+" : "-")}{tot} 分");
         };
         cp.Children.Add(save);
 
@@ -585,7 +658,7 @@ public partial class SeatPage
                 if (_reviewKind == kind) return;
                 _reviewKind = kind;
                 _reviewPoints = 1;
-                if (!(_reviewKind == "praise" ? _settings.QuickPraiseTags : _settings.QuickRemindTags).Contains(_reviewTag)) _reviewTag = "";
+                if (!(_reviewKind == "praise" ? SeatService.ActivePraiseTags(_settings) : SeatService.ActiveRemindTags(_settings)).Contains(_reviewTag)) _reviewTag = "";
                 RenderAll();
             };
             return b;
@@ -600,13 +673,13 @@ public partial class SeatPage
 
         // 快捷标签
         var tagRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var pool = _reviewKind == "praise" ? _settings.QuickPraiseTags : _settings.QuickRemindTags;
+        var pool = _reviewKind == "praise" ? SeatService.ActivePraiseTags(_settings) : SeatService.ActiveRemindTags(_settings);
         foreach (var t in pool)
         {
             bool on = string.Equals(_reviewTag, t, StringComparison.Ordinal);
             var chip = new Button
             {
-                Content = t, Height = 26, FontSize = 11.5, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(0, 0, 5, 5),
+                Content = $"{t} {SeatService.SignedScore(SeatService.ReviewWeight(_settings, _reviewKind, t))}", Height = 26, FontSize = 11.5, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(0, 0, 5, 5),
                 Cursor = Cursors.Hand, Style = SeatUi.FlatBtnStyle(6), FocusVisualStyle = null, BorderThickness = new Thickness(1)
             };
             if (on)
@@ -619,6 +692,7 @@ public partial class SeatPage
             chip.Click += (_, _) =>
             {
                 _reviewTag = string.Equals(_reviewTag, tag, StringComparison.Ordinal) ? "" : tag;
+                _reviewPoints = 1;   // r348：选标签按该标签权重计分（倍数回到 1）
                 RenderAll();
             };
             tagRow.Children.Add(chip);
@@ -636,10 +710,14 @@ public partial class SeatPage
         cp.Children.Add(tb);
 
         // 内联分数步进 + 保存按钮（不另开弹窗，少一步点击）：− [加/扣 N 分] + 记一条表扬/提醒
+        // r348：实际分 = 标签权重（未选标签用默认分）× 倍数（_reviewPoints 1~10）
         string kindName = _reviewKind == "praise" ? "表扬" : "提醒";
+        int totalPts = ReviewTotalPoints(_reviewKind, _reviewTag, _reviewPoints);
+        int unitW = Math.Abs(SeatService.ReviewWeight(_settings, _reviewKind, _reviewTag));
+        string wLabel = _reviewTag.Length > 0 ? $"标签「{_reviewTag}」权重 {SeatService.SignedScore(SeatService.ReviewWeight(_settings, _reviewKind, _reviewTag))}" : $"未选标签默认 {(_reviewKind == "praise" ? "+" : "-")}{unitW}";
         var scoreRow = new Grid { Margin = new Thickness(0, 7, 0, 0) };
         scoreRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-        scoreRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+        scoreRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
         scoreRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
         scoreRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Button Step(string sign, int delta, string tip)
@@ -658,32 +736,34 @@ public partial class SeatPage
             };
             return b;
         }
-        var bMinus = Step("−", -1, "少 1 分（最低 1 分）");
-        var bPlus = Step("＋", 1, "多 1 分（最高 10 分）");
+        var bMinus = Step("−", -1, "倍数减 1（最低 1 倍）");
+        var bPlus = Step("＋", 1, "倍数加 1（最高 10 倍）");
         Grid.SetColumn(bMinus, 0); Grid.SetColumn(bPlus, 2);
         scoreRow.Children.Add(bMinus); scoreRow.Children.Add(bPlus);
 
         var scoreLabel = new Border
         {
-            Height = 36, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(8),
+            Height = 36, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(8), Padding = new Thickness(4, 0, 4, 0),
             Background = _reviewKind == "praise" ? SeatUi.SuccessSoft : SeatUi.WarnSoft,
             BorderBrush = _reviewKind == "praise" ? SeatUi.SuccessBorder : SeatUi.WarnBorder,
             BorderThickness = new Thickness(1),
-            Child = SeatUi.Lbl($"({(_reviewKind == "praise" ? "+" : "-")}{_reviewPoints}分)", 12.5, true,
+            Child = SeatUi.Lbl($"({(_reviewKind == "praise" ? "+" : "-")}{totalPts}分)", 12.5, true,
                 _reviewKind == "praise" ? SeatUi.Success : SeatUi.Warn, TextAlignment.Center),
-            ToolTip = "用左右 − / ＋ 调整本次加几分或扣几分（1~10 分）"
+            ToolTip = $"{wLabel} × {_reviewPoints} 倍 = {(_reviewKind == "praise" ? "+" : "-")}{totalPts} 分\n用左右 − / ＋ 调整倍数（1~10）；直接点标签按标签权重自动带出分值"
         };
         Grid.SetColumn(scoreLabel, 1);
         scoreRow.Children.Add(scoreLabel);
 
-        var save = SeatUi.BtnKind($"记一条{kindName}", 36, "primary", 6, 6, 13.5);
+        var save = SeatUi.BtnKind($"记一条{kindName} {(_reviewKind == "praise" ? "+" : "-")}{totalPts}分", 36, "primary", 6, 6, 13.5);
         save.HorizontalAlignment = HorizontalAlignment.Stretch;
-        save.ToolTip = $"记 {nm} 一条{kindName}：{(_reviewKind == "praise" ? "+" : "-")}{_reviewPoints} 分（按点评权重计入）· 记录人 {_recorder.Display}";
+        save.ToolTip = $"记 {nm} 一条{kindName}：{(_reviewKind == "praise" ? "+" : "-")}{totalPts} 分（{wLabel} × {_reviewPoints} 倍）· 记录人 {_recorder.Display}";
         string kind = _reviewKind;
         int points = _reviewPoints;
         save.Click += (_, _) =>
         {
-            SeatService.AddReview(_reviews, _session!, sid, kind, _reviewTag.Trim(), _reviewDraft.Trim(),
+            string tagNow = _reviewTag.Trim();
+            int tot = ReviewTotalPoints(kind, tagNow, points);
+            SeatService.AddReview(_reviews, _session!, sid, kind, tagNow, _reviewDraft.Trim(),
                 _recorder, _batchId, _batchSource, points);
             _reviewDraft = "";
             _reviewTag = "";
@@ -695,7 +775,7 @@ public partial class SeatPage
             _batchId = null;
             _batchSource = "manual";
             _expandedCard = -1;
-            Save($"点评 {nm} · {kindName} {(_reviewKind == "praise" ? "+" : "-")}{points} 分");
+            Save($"点评 {nm} · {kindName} {(kind == "praise" ? "+" : "-")}{tot} 分");
             RenderAll();
         };
         Grid.SetColumn(save, 3);
@@ -847,8 +927,7 @@ public partial class SeatPage
     {
         var host = new StackPanel();
         host.Children.Add(BuildScoreRangeBar());
-        host.Children.Add(SeatUi.Lbl(
-            $"得分口径：表扬 +{_settings.PraiseWeight}/分 · 提醒 {_settings.RemindWeight}/分（每条 1~10 分可调）· 含未分组 · 同分并列名次 · 撤销不计入",
+        host.Children.Add(SeatUi.Lbl(ScoreRuleText("含未分组 · 同分并列名次 · 撤销不计入"),
             10.5, false, SeatUi.Muted, wrap: TextWrapping.Wrap, margin: new Thickness(0, 0, 0, 6)));
 
         var students = SeatService.ComputeStudentScores(_roster, _groups, _reviews, _settings, SinceForRange(_scoreRange));
@@ -952,7 +1031,7 @@ public partial class SeatPage
 
         host.Children.Add(BuildScoreRangeBar());
 
-        host.Children.Add(SeatUi.Lbl($"得分口径：表扬 +{_settings.PraiseWeight}/分 · 提醒 {_settings.RemindWeight}/分（每条 1~10 分可调，权重可在点评设置里改）· 换座不影响分组",
+        host.Children.Add(SeatUi.Lbl(ScoreRuleText("权重可在「评价方案」或点评设置里改 · 换座不影响分组"),
             10.5, false, SeatUi.Muted, wrap: TextWrapping.Wrap, margin: new Thickness(0, 0, 0, 6)));
 
         var scores = SeatService.ComputeGroupScores(_groups, _reviews, _settings, SinceForRange(_scoreRange));
@@ -1549,7 +1628,10 @@ public partial class SeatPage
         Item("按表格 / 图片位置排座…", OpenChartImport);
         Item("从位置小组转存分组方案", TransferPositionGroupsToMembers);
         menu.Items.Add(new Separator());
-        Item(PickedAllFixed() ? "取消选中座位的「固定不抽」" : "设置选中座位为「固定不抽」", MarkPickedFixed);
+        // r347：查看态也可点选学生卡；没选中时菜单直接说明要先点选，不再让人点了才被告知
+        Item(PickedStudentIds().Count == 0
+                ? "固定不抽：先点选学生卡，再点这里"
+                : PickedAllFixed() ? "取消选中座位的「固定不抽」" : "设置选中座位为「固定不抽」", MarkPickedFixed);
         Item("新增学生…", AddStudentPrompt);
         Item("彻底移除选中学生", RemovePickedStudent);
         menu.PlacementTarget = (UIElement?)anchor ?? _pageHeadHost;
@@ -1609,6 +1691,26 @@ public partial class SeatPage
             if (!string.IsNullOrWhiteSpace(dlg.CompareFallbackImage))
                 EnterCompareMode(dlg.CompareFallbackImage!);
             return;
+        }
+        // 导入向导里选了别班：先切到目标班的座位表（无数据时建空表）；原班数据完整保留
+        string curKey = SeatStore.NormClassKey(string.IsNullOrWhiteSpace(_roster.ClassKey) ? _roster.ClassName : _roster.ClassKey);
+        string targetKey = SeatStore.NormClassKey(dlg.TargetClassKey);
+        if (targetKey.Length > 0 && !string.Equals(targetKey, curKey, StringComparison.Ordinal))
+        {
+            if (!SeatStore.SwitchClass(targetKey, dlg.TargetClassName, createIfMissing: true))
+            {
+                MessageBox.Show(OwnerWin, $"无法切换到目标班级「{dlg.TargetClassName}」：本机锁定班级或写盘失败，本次未写入。",
+                    "按表格 / 图片位置排座", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            _lastBackup = "";
+            _pendingStudentId = "";
+            _pickedCells.Clear();
+            _editMode = false;
+            _compareMode = false;
+            _reviewDraft = "";
+            _expandedCard = -1;
+            ReloadFromDisk();
         }
         BackupBeforeOverwrite("按表格/图片位置排座前");
         var newStudents = dlg.NewStudents ?? new List<SeatStudent>();
@@ -1729,7 +1831,10 @@ public partial class SeatPage
     bool AskReviewSettings()
     {
         var dlg = new SeatSettingsDialog(_settings, SeatExchangeDialogs.CanConfigureOcrKeys, _roster) { Owner = OwnerWin };
-        return dlg.ShowDialog() == true;
+        if (dlg.ShowDialog() != true) return false;
+        // r348：保存设置落盘（原实现只在内存里改 _st，直到下一次保存动作才写盘）
+        SeatStore.SaveSettings(_settings);
+        return true;
     }
 
     void OpenImport()
@@ -1813,15 +1918,40 @@ public partial class SeatPage
         else if (res.Kind == "seatpackage" && res.Package != null)
         {
             // U 盘 .cbseat 与 BoardSync 座位包订单共用同一个 SeatPackageApplier（校验 / 差异 / 备份 / 覆盖）
+            // 教室机：本机锁定班级是唯一权威；教师机 / 办公室机：座位包按包内班级落到对应班级分库（必要时先切班）
+            bool classroom = BoardSyncService.IsClassroomMachine;
             string locked = BoardSyncService.LockedClassKey();
-            var (okV, errV) = SeatPackageApplier.Validate(res.Package, locked);
+            string expect = classroom ? locked : "";
+            var (okV, errV) = SeatPackageApplier.Validate(res.Package, expect);
             if (!okV)
             {
                 MessageBox.Show(OwnerWin, errV, "座位包校验", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
+            if (!classroom)
+            {
+                string pkgKey = SeatStore.NormClassKey(!string.IsNullOrWhiteSpace(res.Package.ClassKey) ? res.Package.ClassKey : res.Package.ClassName);
+                string curKey = SeatStore.NormClassKey(string.IsNullOrWhiteSpace(_roster.ClassKey) ? _roster.ClassName : _roster.ClassKey);
+                if (pkgKey.Length > 0 && !string.Equals(pkgKey, curKey, StringComparison.Ordinal))
+                {
+                    if (!SeatStore.SwitchClass(pkgKey, res.Package.ClassName, createIfMissing: true))
+                    {
+                        MessageBox.Show(OwnerWin, $"无法切换到座位包所属班级「{res.Package.ClassName}」：本机锁定班级或写盘失败。",
+                            "座位包校验", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                    _lastBackup = "";
+                    _pendingStudentId = "";
+                    _pickedCells.Clear();
+                    _editMode = false;
+                    _compareMode = false;
+                    _reviewDraft = "";
+                    _expandedCard = -1;
+                    ReloadFromDisk();
+                }
+            }
             if (!SeatExchangeDialogs.ConfirmSeatPackage(OwnerWin, _roster, _seating, _groups, res.Package, out var diff)) return;
-            var (ok, err, appliedDiff, backupName) = SeatPackageApplier.Apply(res.Package, locked, "座位包覆盖前（U 盘）");
+            var (ok, err, appliedDiff, backupName) = SeatPackageApplier.Apply(res.Package, expect, "座位包覆盖前（U 盘）");
             if (!ok)
             {
                 MessageBox.Show(OwnerWin, err, "应用座位包", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1946,43 +2076,63 @@ internal class PromptDialog : Window
     }
 }
 
-/// <summary>点评设置：快捷标签、得分权重、展示与轮播、随机不重复、腾讯云 OCR 配置入口。</summary>
+/// <summary>点评设置（r348）：评价方案（标签权重 / 默认分）管理、展示与轮播、随机不重复、抽人权重、腾讯云 OCR 配置入口。</summary>
 internal class SeatSettingsDialog : Window
 {
+    sealed class TagRow
+    {
+        public TextBox Name = new();
+        public TextBox Weight = new();
+    }
+
     readonly SeatSettings _st;
     readonly bool _isAdmin;
     readonly SeatRoster? _roster;
+    // r348：评价方案在副本上编辑，点「保存设置」才写回 _st（点取消不丢失原方案）
+    readonly List<ReviewScheme> _schemes = new();
+    string _activeId = "";
+    StackPanel? _schemeHost;
+    TextBox? _tbSchemePraise;
+    TextBox? _tbSchemeRemind;
+    readonly List<TagRow> _praiseRows = new();
+    readonly List<TagRow> _remindRows = new();
+    bool _suppressSchemeChange;
+
+    ReviewScheme CurScheme => _schemes.FirstOrDefault(s => s.Id == _activeId) ?? _schemes[0];
+
     public SeatSettingsDialog(SeatSettings st, bool isAdmin, SeatRoster? roster = null)
     {
         _st = st; _isAdmin = isAdmin; _roster = roster;
-        SeatUi.SetupWindow(this, "点评设置", 540, 730);
+        var act = SeatService.EnsureActiveReviewScheme(_st);
+        foreach (var s in _st.ReviewSchemes) _schemes.Add(CloneScheme(s));
+        _activeId = act.Id;
+
+        SeatUi.SetupWindow(this, "点评设置", 620, 780);
         ResizeMode = ResizeMode.NoResize;
+        Height = Math.Min(800, Math.Max(540, SystemParameters.WorkArea.Height - 40));
         var p = new StackPanel { Margin = new Thickness(18, 14, 18, 12) };
         p.Children.Add(SeatUi.Lbl("点评与展示设置", 16, true));
 
+        // ===== r348：评价方案（标签 + 标签权重 + 默认分，可保存多套切换） =====
+        p.Children.Add(SeatUi.Lbl("评价方案（按标签赋权重，可保存多套切换）", 12.5, true, SeatUi.Ink, margin: new Thickness(0, 10, 0, 4)));
+        _schemeHost = new StackPanel();
+        p.Children.Add(_schemeHost);
+        RebuildSchemeArea();
+        p.Children.Add(SeatUi.Lbl($"值日班干部岗位关键词（v1 预留）：{_st.DutyCadreKeywords}", 11, false, SeatUi.Hint, margin: new Thickness(0, 10, 0, 0)));
+
         var cbNoRepeat = new CheckBox { Content = "随机本轮不重复（默认开，可设置允许重复）", IsChecked = _st.RandomNoRepeat, Margin = new Thickness(0, 10, 0, 4), FontSize = 12.5, Cursor = Cursors.Hand };
-        var tbPraise = new TextBox { Text = _st.PraiseWeight.ToString(), Width = 60, Height = 28 };
-        var tbRemind = new TextBox { Text = _st.RemindWeight.ToString(), Width = 60, Height = 28 };
         var cbCarousel = new CheckBox { Content = "展示窗自动轮播", IsChecked = _st.CarouselSeconds > 0, FontSize = 12.5, Cursor = Cursors.Hand, Margin = new Thickness(0, 6, 0, 4) };
         var tbSeconds = new TextBox { Text = _st.CarouselSeconds.ToString(), Width = 60, Height = 28 };
         var cbLeaderboard = new CheckBox { Content = "展示窗显示小组表扬榜（默认关）", IsChecked = _st.ShowGroupLeaderboard, FontSize = 12.5, Cursor = Cursors.Hand, Margin = new Thickness(0, 6, 0, 4) };
+        // r342：抽人加权系数（组内编号倍率 + 个人倍率 + 少抽优先纠偏）
+        p.Children.Add(new Border { Height = 1, Background = SeatUi.Line, Margin = new Thickness(0, 10, 0, 8) });
+        p.Children.Add(SeatUi.Lbl("展示与抽人", 12.5, true, SeatUi.Ink));
         p.Children.Add(cbNoRepeat);
-        p.Children.Add(SeatUi.Row(SeatUi.Lbl("表扬权重", 12), tbPraise, SeatUi.Lbl("提醒权重", 12, margin: new Thickness(12, 0, 0, 0)), tbRemind));
         p.Children.Add(cbCarousel);
         p.Children.Add(SeatUi.Row(SeatUi.Lbl("轮播秒数", 12), tbSeconds, SeatUi.Lbl("今日全天表扬 · 只展示表扬，提醒不上墙", 11, false, SeatUi.Muted, margin: new Thickness(12, 0, 0, 0))));
         p.Children.Add(cbLeaderboard);
 
-        p.Children.Add(SeatUi.Lbl("快捷表扬标签（用 | 分隔）", 12, false, SeatUi.Muted, margin: new Thickness(0, 10, 0, 3)));
-        var tbPraiseTags = new TextBox { Text = string.Join("|", _st.QuickPraiseTags), Height = 28, Padding = new Thickness(6, 3, 6, 3) };
-        p.Children.Add(tbPraiseTags);
-        p.Children.Add(SeatUi.Lbl("快捷提醒标签（用 | 分隔）", 12, false, SeatUi.Muted, margin: new Thickness(0, 8, 0, 3)));
-        var tbRemindTags = new TextBox { Text = string.Join("|", _st.QuickRemindTags), Height = 28, Padding = new Thickness(6, 3, 6, 3) };
-        p.Children.Add(tbRemindTags);
-        p.Children.Add(SeatUi.Lbl($"值日班干部岗位关键词（v1 预留）：{_st.DutyCadreKeywords}", 11, false, SeatUi.Hint, margin: new Thickness(0, 8, 0, 0)));
-
-        // r342：抽人加权系数（组内编号倍率 + 个人倍率 + 少抽优先纠偏）
-        p.Children.Add(new Border { Height = 1, Background = SeatUi.Line, Margin = new Thickness(0, 10, 0, 8) });
-        p.Children.Add(SeatUi.Lbl("抽人权重（1 = 不变；<1 少抽中，>1 多抽中，范围 0.1~10）", 12, true, SeatUi.Ink));
+        p.Children.Add(SeatUi.Lbl("抽人权重（1 = 不变；<1 少抽中，>1 多抽中，范围 0.1~10）", 12, true, SeatUi.Ink, margin: new Thickness(0, 8, 0, 0)));
         var tierBoxes = new List<TextBox>();
         var tierRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 2) };
         for (int t = 1; t <= 6; t++)
@@ -2024,13 +2174,13 @@ internal class SeatSettingsDialog : Window
         var cancel = SeatUi.Btn("取消", 32, pad: 18);
         ok.Click += (_, _) =>
         {
+            CollectScheme();
+            _st.ReviewSchemes = _schemes;
+            _st.ActiveReviewSchemeId = _activeId;
+            SeatService.EnsureActiveReviewScheme(_st);   // 规范化方案并同步兼容镜像字段（PraiseWeight / QuickTags）
             _st.RandomNoRepeat = cbNoRepeat.IsChecked == true;
-            if (int.TryParse(tbPraise.Text, out int pw)) _st.PraiseWeight = pw;
-            if (int.TryParse(tbRemind.Text, out int rw)) _st.RemindWeight = rw;
             _st.CarouselSeconds = cbCarousel.IsChecked == true && int.TryParse(tbSeconds.Text, out int sec) ? Math.Max(2, sec) : 0;
             _st.ShowGroupLeaderboard = cbLeaderboard.IsChecked == true;
-            _st.QuickPraiseTags = tbPraiseTags.Text.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-            _st.QuickRemindTags = tbRemindTags.Text.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             _st.SeatOcrEnabled = cbOcr.IsChecked == true;
             var tw = new Dictionary<string, double>(StringComparer.Ordinal);
             for (int t = 1; t <= 6; t++)
@@ -2044,7 +2194,230 @@ internal class SeatSettingsDialog : Window
             DialogResult = true;
         };
         cancel.Click += (_, _) => DialogResult = false;
-        p.Children.Add(SeatUi.DialogFooter(ok, cancel));
-        Content = p;
+        // r348：保存按钮固定窗底（方案 / 标签行多时上方滚动，不必滚到底才能保存）
+        var footer = SeatUi.DialogFooter(ok, cancel);
+        footer.Margin = new Thickness(18, 6, 18, 12);
+        var dlgBg = new SolidColorBrush(Color.FromRgb(0xF5, 0xF7, 0xFA));
+        footer.Background = dlgBg;
+        var dock = new DockPanel { Background = dlgBg };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        dock.Children.Add(footer);
+        dock.Children.Add(new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = p
+        });
+        Content = dock;
+    }
+
+    static ReviewScheme CloneScheme(ReviewScheme s) => new()
+    {
+        Id = s.Id, Name = s.Name, PraiseWeight = s.PraiseWeight, RemindWeight = s.RemindWeight,
+        PraiseTags = s.PraiseTags.ToList(), RemindTags = s.RemindTags.ToList(),
+        PraiseTagWeights = new Dictionary<string, int>(s.PraiseTagWeights, StringComparer.Ordinal),
+        RemindTagWeights = new Dictionary<string, int>(s.RemindTagWeights, StringComparer.Ordinal)
+    };
+
+    void RebuildSchemeArea()
+    {
+        if (_schemeHost == null || _schemes.Count == 0) return;
+        _schemeHost.Children.Clear();
+        _praiseRows.Clear(); _remindRows.Clear();
+        _tbSchemePraise = null; _tbSchemeRemind = null;
+        var cur = CurScheme;
+
+        // 方案选择行：下拉 + 新建 / 重命名 / 删除
+        var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var lab = SeatUi.Lbl("方案", 12, false, SeatUi.Muted, margin: new Thickness(0, 0, 6, 0));
+        lab.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(lab, 0); row.Children.Add(lab);
+        _suppressSchemeChange = true;
+        var cmb = new ComboBox
+        {
+            ItemsSource = _schemes.Select(s => s.Name).ToList(),
+            SelectedIndex = Math.Max(0, _schemes.FindIndex(s => s.Id == _activeId)),
+            Height = 28, FontSize = 12.5, VerticalContentAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        cmb.SelectionChanged += (_, _) =>
+        {
+            if (_suppressSchemeChange || cmb.SelectedIndex < 0 || cmb.SelectedIndex >= _schemes.Count) return;
+            string id = _schemes[cmb.SelectedIndex].Id;
+            if (id == _activeId) return;
+            CollectScheme();
+            _activeId = id;
+            RebuildSchemeArea();
+        };
+        _suppressSchemeChange = false;
+        Grid.SetColumn(cmb, 1); row.Children.Add(cmb);
+        var bNew = SeatUi.BtnKind("新建", 26, "soft", 8, 6, 11.5);
+        bNew.Margin = new Thickness(6, 0, 0, 0);
+        bNew.ToolTip = "新建评价方案（复制当前方案的标签与权重，再按需修改）";
+        bNew.Click += (_, _) => NewScheme();
+        Grid.SetColumn(bNew, 2); row.Children.Add(bNew);
+        var bRen = SeatUi.BtnKind("重命名", 26, "link", 4, 6, 11.5);
+        bRen.ToolTip = "重命名当前评价方案";
+        bRen.Click += (_, _) => RenameScheme();
+        Grid.SetColumn(bRen, 3); row.Children.Add(bRen);
+        var bDel = SeatUi.BtnKind("删除", 26, "link", 4, 6, 11.5);
+        bDel.IsEnabled = _schemes.Count > 1;
+        bDel.ToolTip = _schemes.Count > 1 ? "删除当前评价方案（历史点评保留，只删配置）" : "至少保留一套评价方案";
+        bDel.Click += (_, _) => DeleteScheme();
+        Grid.SetColumn(bDel, 4); row.Children.Add(bDel);
+        _schemeHost.Children.Add(row);
+        _schemeHost.Children.Add(SeatUi.Lbl(
+            "切换方案后：点评面板的标签与权重立即按该方案执行；历史得分按当前方案重算。",
+            10.5, false, SeatUi.Hint, wrap: TextWrapping.Wrap, margin: new Thickness(0, 0, 0, 6)));
+
+        // 未选标签时的默认分
+        _schemeHost.Children.Add(SeatUi.Lbl("未选标签（或标签未设权重）时的默认分，填 1~10：", 11.5, false, SeatUi.Muted, margin: new Thickness(0, 2, 0, 3)));
+        _tbSchemePraise = new TextBox { Text = cur.PraiseWeight.ToString(), Width = 52, Height = 26, FontSize = 12.5, TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+        _tbSchemeRemind = new TextBox { Text = Math.Abs(cur.RemindWeight).ToString(), Width = 52, Height = 26, FontSize = 12.5, TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+        _schemeHost.Children.Add(SeatUi.Row(
+            SeatUi.Lbl("表扬 +", 12), _tbSchemePraise,
+            SeatUi.Lbl("提醒 −", 12, margin: new Thickness(16, 0, 0, 0)), _tbSchemeRemind));
+
+        // 标签与权重
+        _schemeHost.Children.Add(SeatUi.Lbl("表扬标签与权重（填 1~10：点该标签记表扬时自动 +该分）", 11.5, true, SeatUi.Success, margin: new Thickness(0, 8, 0, 4)));
+        BuildTagEditor(cur.PraiseTags, cur.PraiseTagWeights, _praiseRows, true, cur.PraiseWeight);
+        _schemeHost.Children.Add(SeatUi.Lbl("提醒标签与权重（填 1~10：点该标签记提醒时自动 −该分）", 11.5, true, SeatUi.Warn, margin: new Thickness(0, 8, 0, 4)));
+        BuildTagEditor(cur.RemindTags, cur.RemindTagWeights, _remindRows, false, cur.RemindWeight);
+    }
+
+    void BuildTagEditor(List<string> tags, Dictionary<string, int> weights, List<TagRow> rows, bool praise, int defaultW)
+    {
+        foreach (var t in tags)
+        {
+            int w = weights.TryGetValue(t, out int v) && v != 0 ? Math.Abs(v) : Math.Abs(defaultW);
+            var tr = new TagRow();
+            tr.Name.Text = t;
+            tr.Weight.Text = (w == 0 ? 1 : w).ToString();
+            rows.Add(tr);
+            _schemeHost!.Children.Add(BuildTagRowControl(tr, rows, praise));
+        }
+        var add = SeatUi.BtnKind(praise ? "＋ 添加表扬标签" : "＋ 添加提醒标签", 26, "soft", 8, 6, 11.5);
+        add.HorizontalAlignment = HorizontalAlignment.Left;
+        add.Margin = new Thickness(0, 2, 0, 0);
+        add.Click += (_, _) =>
+        {
+            var tr = new TagRow();
+            tr.Name.Text = "新标签" + (rows.Count + 1);
+            int sw = Math.Abs(praise ? CurScheme.PraiseWeight : CurScheme.RemindWeight);
+            tr.Weight.Text = (sw == 0 ? 1 : sw).ToString();
+            rows.Add(tr);
+            CollectScheme();
+            RebuildSchemeArea();
+        };
+        _schemeHost!.Children.Add(add);
+    }
+
+    UIElement BuildTagRowControl(TagRow tr, List<TagRow> rows, bool praise)
+    {
+        var g = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tr.Name.Width = 170; tr.Name.Height = 26; tr.Name.FontSize = 12.5; tr.Name.Padding = new Thickness(6, 2, 6, 2);
+        tr.Name.VerticalContentAlignment = VerticalAlignment.Center; tr.Name.HorizontalAlignment = HorizontalAlignment.Left;
+        tr.Name.ToolTip = praise ? "表扬标签名" : "提醒标签名";
+        Grid.SetColumn(tr.Name, 0); g.Children.Add(tr.Name);
+        var sign = SeatUi.Lbl(praise ? "+" : "−", 12.5, true, praise ? SeatUi.Success : SeatUi.Warn, margin: new Thickness(6, 0, 4, 0));
+        sign.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(sign, 1); g.Children.Add(sign);
+        tr.Weight.Width = 46; tr.Weight.Height = 26; tr.Weight.FontSize = 12.5; tr.Weight.TextAlignment = TextAlignment.Center;
+        tr.Weight.VerticalContentAlignment = VerticalAlignment.Center;
+        tr.Weight.ToolTip = "该标签每条的分值（1~10）";
+        Grid.SetColumn(tr.Weight, 2); g.Children.Add(tr.Weight);
+        var bDel = SeatUi.BtnKind("×", 24, "link", 2, 6, 13);
+        bDel.VerticalAlignment = VerticalAlignment.Center;
+        bDel.Margin = new Thickness(6, 0, 0, 0);
+        bDel.ToolTip = "删除该标签";
+        bDel.Click += (_, _) =>
+        {
+            rows.Remove(tr);
+            CollectScheme();
+            RebuildSchemeArea();
+        };
+        Grid.SetColumn(bDel, 3); g.Children.Add(bDel);
+        return g;
+    }
+
+    void CollectScheme()
+    {
+        if (_schemes.Count == 0) return;
+        var cur = CurScheme;
+        if (_tbSchemePraise != null && int.TryParse(_tbSchemePraise.Text.Trim(), out int pw) && pw >= 0)
+            cur.PraiseWeight = Math.Clamp(pw, 0, 10);
+        if (_tbSchemeRemind != null && int.TryParse(_tbSchemeRemind.Text.Trim(), out int rw) && rw >= 0)
+            cur.RemindWeight = -Math.Clamp(rw, 0, 10);
+        CollectTagRows(cur, _praiseRows, true);
+        CollectTagRows(cur, _remindRows, false);
+    }
+
+    static void CollectTagRows(ReviewScheme cur, List<TagRow> rows, bool praise)
+    {
+        var tags = new List<string>();
+        var map = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var r in rows)
+        {
+            string name = (r.Name.Text ?? "").Trim();
+            if (name.Length == 0 || tags.Contains(name, StringComparer.Ordinal)) continue;
+            int w = int.TryParse((r.Weight.Text ?? "").Trim(), out int v) ? Math.Abs(v) : 1;
+            w = Math.Clamp(w == 0 ? 1 : w, 1, 10);
+            tags.Add(name);
+            map[name] = praise ? w : -w;
+        }
+        if (praise) { cur.PraiseTags = tags; cur.PraiseTagWeights = map; }
+        else { cur.RemindTags = tags; cur.RemindTagWeights = map; }
+    }
+
+    void NewScheme()
+    {
+        CollectScheme();
+        var cur = CurScheme;
+        var dlg = new PromptDialog("新建评价方案", "方案名称（例如：常规课 / 复习课 / 实验课）") { Owner = this };
+        dlg.SetValue1(cur.Name + " 副本");
+        if (dlg.ShowDialog() != true) return;
+        string name = (dlg.Value1 ?? "").Trim();
+        if (name.Length == 0) name = "方案" + (_schemes.Count + 1);
+        if (_schemes.Any(s => string.Equals(s.Name, name, StringComparison.Ordinal))) name += " " + (_schemes.Count + 1);
+        var copy = CloneScheme(cur);
+        copy.Id = "rs_" + Guid.NewGuid().ToString("N")[..8];
+        copy.Name = name;
+        _schemes.Add(copy);
+        _activeId = copy.Id;
+        RebuildSchemeArea();
+    }
+
+    void RenameScheme()
+    {
+        CollectScheme();
+        var cur = CurScheme;
+        var dlg = new PromptDialog("重命名评价方案", "方案名称") { Owner = this };
+        dlg.SetValue1(cur.Name);
+        if (dlg.ShowDialog() != true) return;
+        string name = (dlg.Value1 ?? "").Trim();
+        if (name.Length == 0) return;
+        cur.Name = name;
+        RebuildSchemeArea();
+    }
+
+    void DeleteScheme()
+    {
+        if (_schemes.Count <= 1) return;
+        CollectScheme();
+        var cur = CurScheme;
+        if (MessageBox.Show(this, $"删除评价方案「{cur.Name}」？\n历史点评不会删除，仅移除这套标签与权重配置。", "删除评价方案",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        _schemes.Remove(cur);
+        _activeId = _schemes[0].Id;
+        RebuildSchemeArea();
     }
 }

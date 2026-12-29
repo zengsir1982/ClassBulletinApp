@@ -1181,6 +1181,152 @@ public static class SeatService
     // 点评与小组得分
     // =====================================================================
 
+    // ---- r348：评价方案（标签权重） ----
+
+    static void CleanReviewTagWeights(Dictionary<string, int> map, List<string> tags, bool praise)
+    {
+        // 权重表里出现（且权重非 0）、标签列表里没有的标签补进标签池（手改文件 / 旧版本容错）；
+        // 标签列表里有但权重表没有 = 沿用方案默认分。
+        foreach (var key in map.Keys.ToList())
+        {
+            int raw = map[key];
+            string k = (key ?? "").Trim();
+            if (!string.Equals(k, key, StringComparison.Ordinal))
+            {
+                map.Remove(key!);
+                if (k.Length > 0 && raw != 0) map[k] = raw;
+            }
+            if (k.Length == 0 || raw == 0) continue;
+            if (!tags.Contains(k, StringComparer.Ordinal)) tags.Add(k);
+        }
+        var keep = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var t in tags)
+        {
+            if (!map.TryGetValue(t, out int w)) continue;
+            int v = praise ? Math.Abs(w) : -Math.Abs(w);
+            if (v != 0) keep[t] = v;
+        }
+        map.Clear();
+        foreach (var kv in keep) map[kv.Key] = kv.Value;
+    }
+
+    /// <summary>
+    /// r348：保证 settings 至少有一套评价方案，并规范化所有方案（Id / 名称 / 标签 / 权重符号）；
+    /// 默认把当前方案镜像回旧字段 PraiseWeight / RemindWeight / QuickPraiseTags / QuickRemindTags。
+    /// 旧版 settings.json 没有 ReviewSchemes 时，自动把旧字段迁成「默认方案」。
+    /// </summary>
+    public static ReviewScheme EnsureActiveReviewScheme(SeatSettings settings, bool syncMirror = true)
+    {
+        if (settings.ReviewSchemes == null) settings.ReviewSchemes = new();
+        if (settings.ReviewSchemes.Count == 0)
+        {
+            var first = new ReviewScheme
+            {
+                Id = "rs_default",
+                Name = "默认方案",
+                PraiseWeight = Math.Abs(settings.PraiseWeight),
+                RemindWeight = -Math.Abs(settings.RemindWeight),
+                PraiseTags = (settings.QuickPraiseTags ?? new List<string>()).Select(x => (x ?? "").Trim())
+                    .Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).ToList(),
+                RemindTags = (settings.QuickRemindTags ?? new List<string>()).Select(x => (x ?? "").Trim())
+                    .Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).ToList()
+            };
+            settings.ReviewSchemes.Add(first);
+            settings.ActiveReviewSchemeId = first.Id;
+        }
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < settings.ReviewSchemes.Count; i++)
+        {
+            var rs = settings.ReviewSchemes[i] ??= new ReviewScheme();
+            rs.PraiseTags ??= new();
+            rs.RemindTags ??= new();
+            rs.PraiseTagWeights ??= new();
+            rs.RemindTagWeights ??= new();
+            rs.Name = string.IsNullOrWhiteSpace(rs.Name) ? $"方案{i + 1}" : rs.Name.Trim();
+            if (string.IsNullOrWhiteSpace(rs.Id) || !ids.Add(rs.Id))
+            {
+                rs.Id = NewId("rs");
+                while (!ids.Add(rs.Id)) rs.Id = NewId("rs");
+            }
+            // 允许默认分为 0（等于该类型不自动计分），但符号统一：表扬 >= 0 / 提醒 <= 0
+            rs.PraiseWeight = Math.Abs(rs.PraiseWeight);
+            rs.RemindWeight = -Math.Abs(rs.RemindWeight);
+            // 标签去空白 / 去重
+            static List<string> NormTags(List<string> src)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var res = new List<string>();
+                foreach (var t in src)
+                {
+                    string s = (t ?? "").Trim();
+                    if (s.Length > 0 && seen.Add(s)) res.Add(s);
+                }
+                return res;
+            }
+            var pt = NormTags(rs.PraiseTags);
+            rs.PraiseTags.Clear(); rs.PraiseTags.AddRange(pt);
+            var rt = NormTags(rs.RemindTags);
+            rs.RemindTags.Clear(); rs.RemindTags.AddRange(rt);
+            CleanReviewTagWeights(rs.PraiseTagWeights, rs.PraiseTags, true);
+            CleanReviewTagWeights(rs.RemindTagWeights, rs.RemindTags, false);
+        }
+        var active = settings.ReviewSchemes.FirstOrDefault(x => string.Equals(x.Id, settings.ActiveReviewSchemeId, StringComparison.Ordinal));
+        if (active == null)
+        {
+            active = settings.ReviewSchemes[0];
+            settings.ActiveReviewSchemeId = active.Id;
+        }
+        if (syncMirror)
+        {
+            settings.PraiseWeight = active.PraiseWeight;
+            settings.RemindWeight = active.RemindWeight;
+            settings.QuickPraiseTags = active.PraiseTags.ToList();
+            settings.QuickRemindTags = active.RemindTags.ToList();
+        }
+        return active;
+    }
+
+    /// <summary>r348：当前生效的评价方案（settings 尚未规范化时用旧字段合成临时默认方案，不修改 settings）。</summary>
+    public static ReviewScheme ActiveReviewScheme(SeatSettings settings)
+    {
+        if (settings.ReviewSchemes != null && settings.ReviewSchemes.Count > 0)
+        {
+            var hit = settings.ReviewSchemes.FirstOrDefault(x => x != null && string.Equals(x.Id, settings.ActiveReviewSchemeId, StringComparison.Ordinal))
+                      ?? settings.ReviewSchemes.FirstOrDefault(x => x != null);
+            if (hit != null) return hit;
+        }
+        return new ReviewScheme
+        {
+            Id = "rs_default",
+            Name = "默认方案",
+            PraiseWeight = settings.PraiseWeight,
+            RemindWeight = settings.RemindWeight,
+            PraiseTags = (settings.QuickPraiseTags ?? new List<string>()).ToList(),
+            RemindTags = (settings.QuickRemindTags ?? new List<string>()).ToList()
+        };
+    }
+
+    /// <summary>r348：当前方案下某个（类型 + 标签）的每条权重：命中标签权重优先，否则回退方案默认分。</summary>
+    public static int ReviewWeight(SeatSettings settings, string kind, string tag)
+    {
+        var sch = ActiveReviewScheme(settings);
+        string t = (tag ?? "").Trim();
+        if (kind == "praise")
+        {
+            if (t.Length > 0 && sch.PraiseTagWeights != null && sch.PraiseTagWeights.TryGetValue(t, out int w) && w != 0) return w;
+            return sch.PraiseWeight;
+        }
+        if (t.Length > 0 && sch.RemindTagWeights != null && sch.RemindTagWeights.TryGetValue(t, out int rw) && rw != 0) return rw;
+        return sch.RemindWeight;
+    }
+
+    /// <summary>r348：单条点评的计入分 = 权重 × 分值倍数（Points 旧记录默认 1）。三处计分统一走这里。</summary>
+    public static int ReviewScore(SeatSettings settings, ReviewEvent e)
+        => ReviewWeight(settings, e.Kind, e.Tag) * Math.Max(1, e.Points);
+
+    public static List<string> ActivePraiseTags(SeatSettings settings) => ActiveReviewScheme(settings).PraiseTags ?? new List<string>();
+    public static List<string> ActiveRemindTags(SeatSettings settings) => ActiveReviewScheme(settings).RemindTags ?? new List<string>();
+
     public static ReviewEvent AddReview(ReviewsFile file, AttendanceSession session, string studentId,
         string kind, string tag, string text, SeatRecorder recorder, string? batchId, string source, int points = 1)
     {
@@ -1235,8 +1381,8 @@ public static class SeatService
             if (g == null) continue;
             if (e.Kind == "praise") g.Praise++;
             else g.Remind++;
-            // 每条按 1~10 分记权（旧记录 Points 默认 1，口径不变）
-            g.Score += (e.Kind == "praise" ? settings.PraiseWeight : settings.RemindWeight) * Math.Max(1, e.Points);
+            // 每条按 1~10 分记权（旧记录 Points 默认 1，口径不变）；r348：命中标签权重优先
+            g.Score += ReviewScore(settings, e);
         }
         return res.OrderByDescending(g => g.Score).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
     }
@@ -1266,8 +1412,8 @@ public static class SeatService
             if (e.StudentId == null || !map.TryGetValue(e.StudentId, out var x)) continue;
             if (e.Kind == "praise") x.Praise++;
             else x.Remind++;
-            // 与小组得分同一条公式：旧记录 Points 默认 1，按 1~10 分加权
-            x.Score += (e.Kind == "praise" ? settings.PraiseWeight : settings.RemindWeight) * Math.Max(1, e.Points);
+            // 与小组得分同一条公式：旧记录 Points 默认 1，按 1~10 分加权；r348：命中标签权重优先
+            x.Score += ReviewScore(settings, e);
         }
 
         var sorted = res.OrderByDescending(x => x.Score)
@@ -1303,8 +1449,9 @@ public static class SeatService
         {
             if (e.Revoked || !string.Equals(e.StudentId, studentId, StringComparison.Ordinal)) continue;
             int pts = Math.Max(1, e.Points);
-            if (e.Kind == "praise") praise += settings.PraiseWeight * pts;
-            else remind += settings.RemindWeight * pts;
+            int w = ReviewWeight(settings, e.Kind, e.Tag);
+            if (e.Kind == "praise") praise += w * pts;
+            else remind += w * pts;
         }
         return (praise, remind);
     }

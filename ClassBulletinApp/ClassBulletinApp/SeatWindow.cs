@@ -112,25 +112,20 @@ public partial class SeatPage : UserControl
     public SeatPage()
     {
         _roster = SeatStore.LoadRoster();
-        _seating = SeatService.EnsureLayoutV4(SeatStore.LoadSeating());
+        _seating = SeatStore.LoadSeatingOrDefault();
         _attendance = SeatStore.LoadAttendance();
         _reviews = SeatStore.LoadReviews();
         _draw = SeatStore.LoadDraw();
         _groups = SeatService.EnsureDefaultScheme(SeatStore.LoadMemberGroups());
         _settings = SeatStore.LoadSettings();
         _prefill = SeatOcrPrefillStore.Load();
-
-        if (_seating.Cells.Count == 0)
-        {
-            var def = SeatService.CreateDefaultLayout();
-            _seating.Cols = def.Cols; _seating.Rows = def.Rows;
-            _seating.Cells = def.Cells; _seating.Grouping = def.Grouping;
-        }
         SeatService.SyncExtraZoneCells(_seating);
 
         string? cls = Store.LoadSettings().SelectedClass;
         if (string.IsNullOrWhiteSpace(cls)) cls = BoardSyncService.LockedClassKey();
         _roster.ClassName = string.IsNullOrWhiteSpace(_roster.ClassName) ? cls ?? "" : _roster.ClassName;
+        if (string.IsNullOrWhiteSpace(_roster.ClassKey) && !string.IsNullOrWhiteSpace(_roster.ClassName))
+            _roster.ClassKey = SeatStore.NormClassKey(_roster.ClassName);
         _schedule = Store.LoadSchedule();
         _overrides = Store.LoadOverrides();
         _period = GuessPeriod();
@@ -172,6 +167,61 @@ public partial class SeatPage : UserControl
     internal string DiagAttPen { get => _attPen; set { _attPen = value; RenderAll(); } }
     internal int DiagReviewPoints { get => _reviewPoints; set { _reviewPoints = Math.Clamp(value, 1, 10); RenderAll(); } }
     internal string DiagReviewKind { get => _reviewKind; set { _reviewKind = value; _reviewPoints = 1; RenderAll(); } }
+    // r348：评价方案 / 标签权重诊断钩子（--ui-check 用）
+    internal string DiagActiveReviewSchemeName => SeatService.ActiveReviewScheme(_settings).Name;
+    internal int DiagReviewSchemeCount => _settings.ReviewSchemes?.Count ?? 0;
+    internal int DiagReviewWeight(string kind, string tag) => SeatService.ReviewWeight(_settings, kind, tag);
+    internal string DiagReviewTag
+    {
+        get => _reviewTag;
+        set { _reviewTag = value ?? ""; _reviewPoints = 1; RenderAll(); }
+    }
+    internal int DiagReviewTotalPoints => ReviewTotalPoints(_reviewKind, _reviewTag, _reviewPoints);
+    internal int DiagSetReviewTagWeight(string kind, string tag, int weight)
+    {
+        bool praise = kind != "reminder";
+        string t = (tag ?? "").Trim();
+        var sch = SeatService.EnsureActiveReviewScheme(_settings, false);
+        if (t.Length > 0)
+        {
+            var tags = praise ? sch.PraiseTags : sch.RemindTags;
+            if (!tags.Contains(t, StringComparer.Ordinal)) tags.Add(t);
+            int w = Math.Clamp(Math.Abs(weight == 0 ? 1 : weight), 1, 10);
+            if (praise) sch.PraiseTagWeights[t] = w; else sch.RemindTagWeights[t] = -w;
+        }
+        SeatService.EnsureActiveReviewScheme(_settings);
+        RenderAll();
+        return SeatService.ReviewWeight(_settings, kind, t);
+    }
+    internal void DiagAddReviewScheme(string name, int praiseWeight, int remindWeight, bool activate)
+    {
+        SeatService.EnsureActiveReviewScheme(_settings, false);
+        string nm = string.IsNullOrWhiteSpace(name) ? "新方案" : name.Trim();
+        var sch = new ReviewScheme
+        {
+            Id = "rs_" + Guid.NewGuid().ToString("N")[..8], Name = nm,
+            PraiseWeight = Math.Clamp(Math.Abs(praiseWeight == 0 ? 1 : praiseWeight), 1, 10),
+            RemindWeight = -Math.Clamp(Math.Abs(remindWeight == 0 ? 1 : remindWeight), 1, 10)
+        };
+        _settings.ReviewSchemes.Add(sch);
+        if (activate) _settings.ActiveReviewSchemeId = sch.Id;
+        SeatService.EnsureActiveReviewScheme(_settings);
+        RenderAll();
+    }
+    internal bool DiagUseReviewScheme(string name)
+    {
+        var hit = _settings.ReviewSchemes?.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.Ordinal));
+        if (hit == null) return false;
+        _settings.ActiveReviewSchemeId = hit.Id;
+        SeatService.EnsureActiveReviewScheme(_settings);
+        RenderAll();
+        return true;
+    }
+    internal int DiagStudentScoreOf(string studentId, bool allTime = true)
+    {
+        var board = SeatService.ComputeStudentScores(_roster, _groups, _reviews, _settings, allTime ? null : (DateTime?)DateTime.Today);
+        return board.FirstOrDefault(x => x.StudentId == studentId)?.Score ?? 0;
+    }
     internal List<string> DiagFixedNotDrawn => _seating.FixedNotDrawn;
     internal SeatRoster DiagRoster => _roster;
     internal SeatingLayout DiagSeating => _seating;
@@ -399,7 +449,7 @@ public partial class SeatPage : UserControl
     {
         ResetDragState();
         _mode = mode;
-        if (mode != "seat") { _editMode = false; _compareMode = false; _pendingStudentId = ""; }
+        if (mode != "seat") { _editMode = false; _compareMode = false; _pendingStudentId = ""; _pickedCells.Clear(); }
         _statusText = "";
         ShowToast("");
         ResolveSessionAndRecorder();
@@ -413,6 +463,7 @@ public partial class SeatPage : UserControl
         _editMode = on;
         _pendingStudentId = "";
         ResetDragState();
+        if (!on) _pickedCells.Clear();   // r347：完成调整 / 退出编辑时清掉选中（查看态的选中留给「固定不抽」用）
         if (on)
         {
             _compareMode = false;
@@ -598,7 +649,7 @@ public partial class SeatPage : UserControl
 
     internal void ReloadFromDisk()
     {
-        var r = SeatStore.LoadRoster(); var s = SeatStore.LoadSeating();
+        var r = SeatStore.LoadRoster(); var s = SeatStore.LoadSeatingOrDefault();
         var a = SeatStore.LoadAttendance(); var v = SeatStore.LoadReviews();
         var d = SeatStore.LoadDraw(); var g = SeatService.EnsureDefaultScheme(SeatStore.LoadMemberGroups());
         _roster.Students = r.Students; _roster.ClassName = r.ClassName; _roster.ClassKey = r.ClassKey; _roster.Imports = r.Imports;
@@ -827,7 +878,7 @@ public partial class SeatPage : UserControl
                 return "拖动座位交换 · 拖到空位=挪位 · 加座带空白格点「＋」标注加座（右键取消）· 底坞可切 两人 / 两组 / 两列 / 两行";
             if (_compareMode)
                 return "图片版对照落位：点座位格 → 从本地名单挑人落位";
-            return "左上角表扬加权分 · 右上角提醒加权分（0 留空）· 左下角分组方案 · 右下角组内编号（1号最强）· 点底坞「调整座位」可拖拽调整";
+            return "左上角表扬加权分 · 右上角提醒加权分（0 留空）· 左下角分组方案 · 右下角组内编号（1号最强）· 点学生卡可选中并设「固定不抽」（随机抽人跳过）· 排座 / 对调点底坞「调整座位」";
         }
         if (_mode == "attendance")
             return "先选标记笔（出勤 / 迟到 / 请假 / 缺勤），再点学生姓名即标为该状态；点「循环」可恢复逐点切换 · 点底坞记录人可改（仅当前节次）";
@@ -839,6 +890,134 @@ public partial class SeatPage : UserControl
         if (Window.GetWindow(this) is MainWindow mw) mw.SetFocusMode(on);
         else { _focusChrome = on; RenderAll(); }
     }
+
+    // =====================================================================
+    // 按班级分库：页头班级切换（每班独立名单 / 座位 / 考勤 / 点评 / 抽人 / 分组）
+    // =====================================================================
+
+    /// <summary>页头班级名：平时可点开班级菜单切换；教室机锁定班级时只显示不可切。</summary>
+    UIElement BuildClassSwitchControl(string cls)
+    {
+        if (!SeatClassCatalog.SwitchAllowed)
+        {
+            var locked = SeatUi.Lbl(cls, 12.5, false, SeatUi.Muted);
+            locked.ToolTip = "本机为教室机并已锁定班级：座位表跟随本机锁定班级，不可切换";
+            return locked;
+        }
+        var btn = new Button
+        {
+            Content = cls + " ▾", FontSize = 12.5, FontWeight = FontWeights.Normal, Foreground = SeatUi.Muted,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(5, 1, 5, 1),
+            Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "切换座位表班级：每个班独立保存名单 / 座位 / 考勤 / 点评 / 抽人 / 分组，本机已有的班可随时切回"
+        };
+        btn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            ShowClassSwitchMenu(btn);
+        };
+        return btn;
+    }
+
+    void ShowClassSwitchMenu(Button anchor)
+    {
+        string curKey = SeatStore.NormClassKey(SeatStore.ActiveClassKey);
+        string curName = string.IsNullOrWhiteSpace(_roster.ClassName) ? curKey : _roster.ClassName;
+        var opts = SeatClassCatalog.Options(string.IsNullOrWhiteSpace(curKey) ? curName : curKey, curName);
+        var menu = new ContextMenu
+        {
+            PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            StaysOpen = false
+        };
+        foreach (var o in opts)
+        {
+            bool isCur = string.Equals(o.Key, curKey, StringComparison.Ordinal);
+            var mi = new MenuItem
+            {
+                Header = isCur ? $"{o.Name}（当前）" : (o.HasData ? o.Name : $"{o.Name}（新建空座位表）"),
+                IsEnabled = !isCur,
+                FontSize = 12.5
+            };
+            mi.Click += (_, _) => { SwitchToClass(o.Key, o.Name, askIfMissing: true); };
+            menu.Items.Add(mi);
+        }
+        if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = "没有可切换的班级", IsEnabled = false });
+        menu.IsOpen = true;
+    }
+
+    /// <summary>
+    /// 切换座位表班级：只移动当前班指针（目标班没有数据时经确认后建空座位表），原班数据完整保留。
+    /// 切换后整页重载为目标班的名单 / 座位 / 考勤 / 点评 / 抽人 / 分组。
+    /// </summary>
+    internal bool SwitchToClass(string key, string? name = null, bool askIfMissing = true)
+    {
+        string wantKey = SeatStore.NormClassKey(key);
+        string curKey = SeatStore.NormClassKey(SeatStore.ActiveClassKey);
+        if (wantKey.Length == 0) return false;
+        if (string.Equals(wantKey, curKey, StringComparison.Ordinal))
+        {
+            SetStatus($"当前已是「{_roster.ClassName}」座位表");
+            return false;
+        }
+        if (!SeatClassCatalog.SwitchAllowed)
+        {
+            if (!askIfMissing)
+                return false;
+            MessageBox.Show(OwnerWin, "本机为教室机并已锁定班级：座位表跟随本机锁定班级，不能切换到其他班级。", "切换座位表班级",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+        string wantName = SeatClassCatalog.DisplayNameFor(wantKey, name);
+        bool hasData = SeatStore.HasClassData(wantKey);
+        if (!hasData && askIfMissing)
+        {
+            string curName = string.IsNullOrWhiteSpace(_roster.ClassName) ? curKey : _roster.ClassName;
+            var ans = MessageBox.Show(OwnerWin,
+                $"本机还没有「{wantName}」的座位表数据。\n\n将新建该班的空座位表并切换过去（名单为空，可随后导入该班名单或座位表）。\n当前「{curName}」的数据会完整保留，可随时切回来。",
+                "切换座位表班级", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+            if (ans != MessageBoxResult.OK) return false;
+        }
+        if (!SeatStore.SwitchClass(wantKey, wantName, createIfMissing: true))
+        {
+            if (!askIfMissing) return false;
+            MessageBox.Show(OwnerWin, "切换班级失败：本机锁定班级或写盘失败。", "切换座位表班级",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        _lastBackup = "";
+        _pendingStudentId = "";
+        _pickedCells.Clear();
+        _editMode = false;
+        _compareMode = false;
+        _reviewDraft = "";
+        _expandedCard = -1;
+        ReloadFromDisk();
+        SetStatus($"已切换到「{_roster.ClassName}」座位表：每班名单 / 座位 / 考勤 / 点评独立保存，原班数据保留");
+        return true;
+    }
+
+    internal bool DiagClassSwitchAllowed => SeatClassCatalog.SwitchAllowed;
+    internal string DiagClassLabel => string.IsNullOrWhiteSpace(_roster.ClassName) ? "未选班级" : _roster.ClassName;
+    internal string DiagActiveClassKey => SeatStore.ActiveClassKey;
+    internal string DiagClassSwitchButtonText
+    {
+        get
+        {
+            string found = "";
+            void Walk(DependencyObject d)
+            {
+                if (d is Button b && b.Content is string s && s.EndsWith("▾", StringComparison.Ordinal)) found = s;
+                foreach (object o in LogicalTreeHelper.GetChildren(d))
+                    if (o is DependencyObject c) Walk(c);
+            }
+            foreach (var c in _pageHeadHost.Children)
+                if (c is DependencyObject dd) Walk(dd);
+            return found;
+        }
+    }
+    internal bool DiagSwitchClassTo(string key) => SwitchToClass(key, null, askIfMissing: false);
+    internal List<string> DiagClassOptions() => SeatClassCatalog.Options(SeatStore.ActiveClassKey, _roster.ClassName)
+        .Select(o => o.Key).ToList();
 
     /// <summary>r338：页头只留「标题 + 班级 + ⓘ 模式提示」一行（34px）；所有操作按钮在底部操作坞（RenderDock）。</summary>
     void RenderPageHead()
@@ -868,7 +1047,7 @@ public partial class SeatPage : UserControl
             Margin = new Thickness(10, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center
         });
         string cls = string.IsNullOrWhiteSpace(_roster.ClassName) ? "未选班级" : _roster.ClassName;
-        left.Children.Add(SeatUi.Lbl(cls, 12.5, false, SeatUi.Muted));
+        left.Children.Add(BuildClassSwitchControl(cls));
         var infoTb = SeatUi.Lbl("i", 10.5, true, new SolidColorBrush(Color.FromRgb(0x98, 0xA2, 0xB3)), TextAlignment.Center);
         infoTb.VerticalAlignment = VerticalAlignment.Center;
         left.Children.Add(new Border

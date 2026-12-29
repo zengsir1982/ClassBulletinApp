@@ -98,7 +98,7 @@ public partial class SeatPage
         if (_toastHost == null) return;
         if (_toastHost.Parent is Panel oldP) oldP.Children.Remove(_toastHost);
         if (_dockWrap == null) return;
-        bool batchOn = _mode == "seat" && _editMode && _pickedCells.Count > 0;
+        bool batchOn = _mode == "seat" && _pickedCells.Count > 0;
         _toastHost.Margin = new Thickness(0, batchOn ? -94 : -46, 0, 0);
         _dockWrap.Children.Add(_toastHost);
     }
@@ -182,8 +182,8 @@ public partial class SeatPage
         }
 
         _dockWrap = wrap;
-        // r342：批量条 / toast 浮在底坞正上方（不占内容行高）
-        bool batchOn2 = _mode == "seat" && _editMode && _pickedCells.Count > 0;
+        // r342：批量条 / toast 浮在底坞正上方（不占内容行高）；r347：查看态选中也出条（只含「固定不抽」）
+        bool batchOn2 = _mode == "seat" && _pickedCells.Count > 0;
         if (batchOn2 && BuildBatchBar() is FrameworkElement bb)
         {
             bb.HorizontalAlignment = HorizontalAlignment.Center;
@@ -191,8 +191,8 @@ public partial class SeatPage
             bb.Margin = new Thickness(0, -50, 0, 0);
             wrap.Children.Add(bb);
         }
-        // 调整座位批量条：浮在底坞正上方（不占内容行高）
-        bool batchOn = _mode == "seat" && _editMode && _pickedCells.Count > 0;
+        // 调整座位批量条：浮在底坞正上方（不占内容行高）；查看态选中时同位置显示「固定不抽」操作条
+        bool batchOn = _mode == "seat" && _pickedCells.Count > 0;
         // 批量条出现时给内容区让出底部空间，避免浮条压住最后一行座位卡
         if (_contentHost != null)
             _contentHost.Margin = new Thickness(_focusChrome ? 12 : 14, 0, 12, batchOn ? 58 : 6);
@@ -816,9 +816,29 @@ public partial class SeatPage
         return CornerInfoOf(cell);
     }
 
-    internal void DiagSetPraiseWeight(int w) { _settings.PraiseWeight = w; RenderAll(); }
-    internal void DiagSetRemindWeight(int w) { _settings.RemindWeight = w; RenderAll(); }
-    internal void DiagSetWeights(int praise, int remind) { _settings.PraiseWeight = praise; _settings.RemindWeight = remind; RenderAll(); }
+    // r348：所有权重改动都写进当前评价方案的默认分并同步镜像字段
+    internal void DiagSetPraiseWeight(int w)
+    {
+        var sch = SeatService.EnsureActiveReviewScheme(_settings, false);
+        sch.PraiseWeight = Math.Abs(w == 0 ? 1 : w);
+        SeatService.EnsureActiveReviewScheme(_settings);
+        RenderAll();
+    }
+    internal void DiagSetRemindWeight(int w)
+    {
+        var sch = SeatService.EnsureActiveReviewScheme(_settings, false);
+        sch.RemindWeight = -Math.Abs(w == 0 ? 1 : w);
+        SeatService.EnsureActiveReviewScheme(_settings);
+        RenderAll();
+    }
+    internal void DiagSetWeights(int praise, int remind)
+    {
+        var sch = SeatService.EnsureActiveReviewScheme(_settings, false);
+        sch.PraiseWeight = Math.Abs(praise == 0 ? 1 : praise);
+        sch.RemindWeight = -Math.Abs(remind == 0 ? 1 : remind);
+        SeatService.EnsureActiveReviewScheme(_settings);
+        RenderAll();
+    }
     internal (int Praise, int Remind) DiagWeights => (_settings.PraiseWeight, _settings.RemindWeight);
     internal int DiagTrimReviews(int keep)
     {

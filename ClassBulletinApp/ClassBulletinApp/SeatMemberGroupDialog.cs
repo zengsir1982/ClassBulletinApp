@@ -39,7 +39,7 @@ namespace ClassBulletinApp;
 internal sealed class SeatMemberGroupDialog : Window
 {
     const string DragFormat = "ClassBulletin.SeatMember";
-    const string DropRow = "row", DropCard = "card", DropTray = "tray";
+    const string DropRow = "row", DropCard = "card", DropTray = "tray", DropChip = "chip";
     /// <summary>r334：小组名称上限（座位卡左上角角标只放得下 5 个字）。</summary>
     internal const int GroupNameMaxLength = 5;
 
@@ -63,7 +63,7 @@ internal sealed class SeatMemberGroupDialog : Window
     Button? _btnDeleteScheme;
     bool _loading;
 
-    // r333：拖动反馈（跟手浮签 + 原行淡出 + 落点高亮）
+    // r333/r346：拖动反馈 —— 自研鼠标手势（同座位表）：整张姓名卡片浮起跟手 + 源卡淡出 + 落点高亮 / 插入线
     Canvas? _dragLayer;
     FrameworkElement? _dragSource;
     Border? _dragGhost;
@@ -71,6 +71,16 @@ internal sealed class SeatMemberGroupDialog : Window
     Brush? _dropHoverBg;
     Brush? _dropHoverBorder;
     System.Windows.Media.Effects.Effect? _dropHoverEffect;
+    bool _dragArmed, _dragActive, _dragNoCapture;
+    Point _dragStartPt;
+    Vector _dragGrab;
+    DropTarget? _dropTarget;
+    int _dropInsert = -1;
+    Border? _insertLine;
+    string _dragSid = "";
+    string _dragKind = "";
+    int _dragRowIndex = -1;
+    Border? _trayBorder;
 
     MemberGroupScheme? Active => _schemes.FirstOrDefault(s => s.Id == _activeId) ?? _schemes.FirstOrDefault();
 
@@ -92,14 +102,17 @@ internal sealed class SeatMemberGroupDialog : Window
         ResizeMode = ResizeMode.CanResize;
         ShowInTaskbar = false;
 
-        // r333：包一层 shell，拖动时把跟手浮签画在最上层（不参与命中，不挤布局）
+        // r333/r346：包一层 shell，拖动时把浮起的整张姓名卡片画在最上层（不参与命中，不挤布局）
         var shell = new Grid();
         shell.Children.Add(BuildBody());
         _dragLayer = new Canvas { IsHitTestVisible = false, ClipToBounds = true };
         shell.Children.Add(_dragLayer);
-        PreviewDragOver += (_, e) =>
+        PreviewMouseLeftButtonDown += OnLiftMouseDown;
+        PreviewMouseMove += OnLiftMouseMove;
+        PreviewMouseLeftButtonUp += OnLiftMouseUp;
+        PreviewKeyDown += (_, e) =>
         {
-            if (_dragGhost != null) PositionGhost(e.GetPosition(_dragLayer));
+            if (e.Key == Key.Escape && (_dragArmed || _dragActive)) { EndDragVisual(); e.Handled = true; }
         };
         Content = shell;
         RenderAll();
@@ -249,12 +262,9 @@ internal sealed class SeatMemberGroupDialog : Window
         {
             Background = SeatUi.Surface, BorderBrush = SeatUi.Line, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 10, 0, 0),
-            AllowDrop = true, Tag = DropTray
+            Tag = new DropTarget(DropTray, "", -1)
         };
-        tray.DragOver += OnDragOverAny;
-        tray.Drop += OnDropTray;
-        tray.DragEnter += (_, _) => SetDropHover(tray);
-        tray.DragLeave += (_, _) => { if (ReferenceEquals(_dropHover, tray)) ClearDropHover(); };
+        _trayBorder = tray;
         var trayGrid = new Grid();
         trayGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         trayGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -437,17 +447,13 @@ internal sealed class SeatMemberGroupDialog : Window
         {
             Background = SeatUi.Paper, BorderBrush = SeatUi.Line, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 10, 10, 10), Margin = new Thickness(4, 4, 4, 4),
-            Child = stack, AllowDrop = true
+            Child = stack
         };
         card.Tag = new DropTarget(DropCard, g.Id, -1);
-        card.DragOver += OnDragOverAny;
-        card.Drop += OnDropCard;
-        card.DragEnter += (_, _) => SetDropHover(card);
-        card.DragLeave += (_, _) => { if (ReferenceEquals(_dropHover, card)) ClearDropHover(); };
         return card;
     }
 
-    sealed record DropTarget(string Kind, string GroupId, int Index);
+    sealed record DropTarget(string Kind, string GroupId, int Index, string Sid = "");
 
     Border BuildMemberRow(MemberGroup g, string sid, int index)
     {
@@ -455,9 +461,9 @@ internal sealed class SeatMemberGroupDialog : Window
         {
             Background = SeatUi.GroupTint, BorderBrush = SeatUi.Line, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(7), Padding = new Thickness(4, 3, 5, 3), Margin = new Thickness(0, 0, 0, 4),
-            AllowDrop = true, Cursor = Cursors.SizeAll
+            Cursor = Cursors.SizeAll
         };
-        row.Tag = new DropTarget(DropRow, g.Id, index);
+        row.Tag = new DropTarget(DropRow, g.Id, index, sid);
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
@@ -486,21 +492,7 @@ internal sealed class SeatMemberGroupDialog : Window
         grid.Children.Add(handle);
 
         row.Child = grid;
-        row.DragOver += OnDragOverAny;
-        row.Drop += OnDropRow;
-        row.DragEnter += (_, _) => SetDropHover(row);
-        row.DragLeave += (_, _) => { if (ReferenceEquals(_dropHover, row)) ClearDropHover(); };
-
-        // 行上按住拖动即可开始拖拽（不限于把手）；r333 拖起时原行淡出 + 跟手浮签 + 落点高亮
-        Point down = default;
-        row.PreviewMouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); };
-        row.PreviewMouseMove += (_, e) =>
-        {
-            if (e.LeftButton != MouseButtonState.Pressed) return;
-            var p = e.GetPosition(this);
-            if (Math.Abs(p.X - down.X) < 5 && Math.Abs(p.Y - down.Y) < 5) return;
-            RunDrag(row, sid, "移到其他小组或托盘");
-        };
+        row.ToolTip = "按住拖动：整张姓名卡片浮起跟手移动，可移到其他小组 / 本组任意位置 / 未分组；右键也可移组";
 
         // 右键：移出小组 / 移到最前 / 移到最后
         row.ContextMenu = BuildRowMenu(g, sid);
@@ -549,22 +541,14 @@ internal sealed class SeatMemberGroupDialog : Window
         }
         foreach (var st in ungrouped)
         {
+            string sid = st.StudentId;
             var chip = new Border
             {
                 Background = SeatUi.Paper, BorderBrush = SeatUi.Line, BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 0, 6, 0),
                 Cursor = Cursors.Hand, Child = SeatUi.Lbl(st.Name, 12, false, SeatUi.Ink),
-                ToolTip = "拖到小组卡片或成员行即入组；也可点击后选小组入组"
-            };
-            string sid = st.StudentId;
-            Point down = default;
-            chip.PreviewMouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); };
-            chip.PreviewMouseMove += (_, e) =>
-            {
-                if (e.LeftButton != MouseButtonState.Pressed) return;
-                var p = e.GetPosition(this);
-                if (Math.Abs(p.X - down.X) < 5 && Math.Abs(p.Y - down.Y) < 5) return;
-                RunDrag(chip, sid, "拖到小组卡片入组");
+                Tag = new DropTarget(DropChip, "", -1, sid),
+                ToolTip = "按住拖动：姓名卡片浮起跟手，拖到小组卡片或成员行即入组；也可点击后选小组入组"
             };
             chip.MouseLeftButtonUp += (_, _) =>
             {
@@ -855,74 +839,346 @@ internal sealed class SeatMemberGroupDialog : Window
         if (active == null) return Array.Empty<string>();
         return active.Groups.Where(x => x.Id != groupId).Select(x => x.Id).ToArray();
     }
-    /// <summary>拖动视觉自检：返回落点高亮 / 浮签是否生效（不真的进入模态拖放循环）。</summary>
+    /// <summary>拖动视觉自检：整张姓名卡片浮起（按源卡尺寸）/ 源卡淡出 / 落点高亮 / 清理（不进入真实鼠标循环）。</summary>
     internal bool DiagDragFeedbackSmoke(string sid, string groupId)
     {
+        try { UpdateLayout(); } catch { }   // 刚重建的成员行要等一次布局才有 ActualWidth
+        var row = FindRowElement(sid, groupId);
         var card = _cardsGrid.Children.OfType<Border>().FirstOrDefault(c => c.Tag is DropTarget t && t.Kind == DropCard && t.GroupId == groupId);
-        if (card == null || _dragLayer == null) return false;
-        BeginDragVisual(card, sid, "测试落点");
-        bool ghost = _dragGhost != null && _dragLayer.Children.Contains(_dragGhost);
+        if (row == null || card == null || _dragLayer == null)
+        {
+            DiagDragSmokeDetail = $"find row={(row != null)} card={(card != null)} layer={(_dragLayer != null)}";
+            return false;
+        }
+        _dragSid = sid; _dragKind = DropRow; _dragRowIndex = RowIndexOf(sid, groupId);
+        _dragSource = row;
+        _dragStartPt = new Point(20, 20);
+        bool lifted = BeginLiftDrag(capture: false);
+        bool ghost = lifted && _dragGhost != null && _dragLayer.Children.Contains(_dragGhost)
+                     && Math.Abs(_dragGhost.Width - row.ActualWidth) < 0.6
+                     && Math.Abs(_dragGhost.Height - row.ActualHeight) < 0.6;
+        bool dim = Math.Abs(row.Opacity - 0.35) < 0.01;
         SetDropHover(card);
         bool hover = ReferenceEquals(_dropHover, card) && _dropHoverBg != null;
+        double rowW = row.ActualWidth, rowH = row.ActualHeight, gW = _dragGhost?.Width ?? -1, gH = _dragGhost?.Height ?? -1;
         EndDragVisual();
-        return ghost && hover && _dragGhost == null && _dropHover == null && Math.Abs(card.Opacity - 1) < 0.01
-               && _dragLayer.Children.Count == 0;
+        bool clean = _dragGhost == null && _dropHover == null && Math.Abs(row.Opacity - 1) < 0.01 && _dragLayer.Children.Count == 0;
+        DiagDragSmokeDetail = $"lifted={lifted} ghost={ghost} dim={dim} hover={hover} clean={clean} row={rowW:0.#}x{rowH:0.#} ghostSize={gW:0.#}x{gH:0.#} op={row.Opacity:0.##}";
+        return ghost && dim && hover && clean;
     }
 
-    // =====================================================================
-    // r333：拖动反馈（跟手浮签 + 原行淡出 + 落点高亮）
-    // =====================================================================
-    void RunDrag(FrameworkElement source, string sid, string hint)
+    internal static string DiagDragSmokeDetail = "";
+
+    /// <summary>诊断：模拟「整卡浮起 → 悬停目标成员行（上半 / 下半）→ 松手落位」，走真实投放链路（落点解析 + 插入序号）。</summary>
+    internal bool DiagLiftDropOnRow(string sid, string targetGroupId, int targetRowIndex, bool after)
     {
+        try { UpdateLayout(); } catch { }
+        var srcRow = FindRowElement(sid, null);
+        var tgtRow = FindRowElementAt(targetGroupId, targetRowIndex);
+        if (srcRow == null || tgtRow == null || _dragLayer == null) return false;
+        _dragSid = sid; _dragKind = DropRow; _dragRowIndex = RowIndexOf(sid, null);
+        _dragSource = srcRow;
+        _dragStartPt = new Point(20, 20);
+        if (!BeginLiftDrag(capture: false)) return false;
+        Point p;
         try
         {
-            BeginDragVisual(source, sid, hint);
-            DragDrop.DoDragDrop(source, new DataObject(DragFormat, sid), DragDropEffects.Move);
+            var rp = tgtRow.TransformToVisual(_dragLayer).Transform(new Point(0, 0));
+            p = new Point(rp.X + tgtRow.ActualWidth * 0.5, rp.Y + tgtRow.ActualHeight * (after ? 0.82 : 0.18));
         }
-        catch { }
-        finally { EndDragVisual(); }
+        catch { EndDragVisual(); return false; }
+        UpdateLiftDrag(p);
+        var target = _dropTarget; int insert = _dropInsert;
+        EndDragVisual();
+        if (target == null || target.Kind != DropRow) return false;
+        ApplyLiftDrop(sid, target, insert);
+        return true;
     }
 
-    void BeginDragVisual(FrameworkElement source, string sid, string hint)
+    /// <summary>诊断截图（--shot membergroupsdrag）：摆出「整卡浮起悬停在别组小组卡上」的拖动中态（不走真实鼠标循环）。</summary>
+    internal void DiagShowDragForShot()
     {
-        if (_dragLayer == null) return;
-        _dragSource = source;
-        source.Opacity = 0.42;
-        string nm = _roster.Find(sid)?.Name ?? sid;
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(SeatUi.Lbl("≡", 13, true, SeatUi.Primary, margin: new Thickness(0, 0, 6, 0)));
-        row.Children.Add(SeatUi.Lbl(nm, 12.5, true, SeatUi.Ink));
-        row.Children.Add(SeatUi.Lbl("  " + hint, 10.5, false, SeatUi.Muted));
-        _dragGhost = new Border
+        try { UpdateLayout(); } catch { }
+        var active = Active;
+        if (active == null || _dragLayer == null) return;
+        var srcGroup = active.Groups.FirstOrDefault(g => g.StudentIds.Count > 0);
+        if (srcGroup == null) return;
+        string sid = srcGroup.StudentIds[Math.Min(1, srcGroup.StudentIds.Count - 1)];   // 第 2 人：浮卡带「2号」徽标
+        var srcRow = FindRowElement(sid, srcGroup.Id);
+        var tgtCard = _cardsGrid.Children.OfType<Border>()
+            .FirstOrDefault(c => c.Tag is DropTarget t && t.Kind == DropCard && t.GroupId != srcGroup.Id);
+        if (srcRow == null || tgtCard == null) return;
+        _dragSid = sid; _dragKind = DropRow; _dragRowIndex = RowIndexOf(sid, srcGroup.Id);
+        _dragSource = srcRow;
+        try
         {
-            Background = SeatUi.Paper,
-            BorderBrush = SeatUi.Primary, BorderThickness = new Thickness(1.5),
-            CornerRadius = new CornerRadius(9), Padding = new Thickness(10, 5, 12, 5),
-            IsHitTestVisible = false, Opacity = 0.96,
+            var sr = srcRow.TransformToVisual(_dragLayer).Transform(new Point(0, 0));
+            _dragStartPt = new Point(sr.X + Math.Min(30, srcRow.ActualWidth * 0.25), sr.Y + srcRow.ActualHeight * 0.5);
+        }
+        catch { _dragStartPt = new Point(20, 20); }
+        if (!BeginLiftDrag(capture: false)) return;
+        try
+        {
+            var rp = tgtCard.TransformToVisual(_dragLayer).Transform(new Point(0, 0));
+            // 指针停在目标组标题行下缘（命中小组卡 → 整组高亮），浮卡原位跟手 → 露出目标组标题与首行
+            var p = new Point(rp.X + tgtCard.ActualWidth * 0.64, rp.Y + 30);
+            UpdateLiftDrag(p);
+        }
+        catch { }
+    }
+
+    Border? FindRowElement(string sid, string? groupId)
+    {
+        Border? found = null;
+        void Walk(DependencyObject d)
+        {
+            if (found != null) return;
+            if (d is Border b && b.Tag is DropTarget t && t.Kind == DropRow && t.Sid == sid
+                && (groupId == null || t.GroupId == groupId)) { found = b; return; }
+            int n = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < n && found == null; i++) Walk(VisualTreeHelper.GetChild(d, i));
+        }
+        Walk(_cardsGrid);
+        return found;
+    }
+
+    Border? FindRowElementAt(string groupId, int index)
+    {
+        Border? found = null;
+        void Walk(DependencyObject d)
+        {
+            if (found != null) return;
+            if (d is Border b && b.Tag is DropTarget t && t.Kind == DropRow && t.GroupId == groupId && t.Index == index) { found = b; return; }
+            int n = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < n && found == null; i++) Walk(VisualTreeHelper.GetChild(d, i));
+        }
+        Walk(_cardsGrid);
+        return found;
+    }
+
+    int RowIndexOf(string sid, string? groupId)
+        => Active?.Groups.FirstOrDefault(g => (groupId == null || g.Id == groupId) && g.StudentIds.Contains(sid)) is { } g
+            ? g.StudentIds.IndexOf(sid) : -1;
+
+    // =====================================================================
+    // r346：整卡浮起拖拽（自研鼠标手势 + 浮卡跟手；不用 OLE DoDragDrop，触摸屏也顺）
+    // =====================================================================
+    static DropTarget? FindDropTargetAt(DependencyObject? d, out FrameworkElement? host)
+    {
+        host = null;
+        var cur = d;
+        while (cur != null)
+        {
+            if (cur is FrameworkElement fe && fe.Tag is DropTarget t) { host = fe; return t; }
+            cur = cur is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(cur) : LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
+    }
+
+    void OnLiftMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_loading || _dragActive) return;
+        if (e.OriginalSource is not DependencyObject src) return;
+        var dt = FindDropTargetAt(src, out var host);
+        if (dt == null || host == null) return;
+        if (dt.Kind != DropRow && dt.Kind != DropChip) return;
+        if (string.IsNullOrWhiteSpace(dt.Sid)) return;
+        _dragArmed = true;
+        _dragActive = false;
+        _dragSource = host;
+        _dragSid = dt.Sid;
+        _dragKind = dt.Kind;
+        _dragRowIndex = dt.Kind == DropRow ? dt.Index : -1;
+        _dropTarget = null;
+        _dropInsert = -1;
+        try { _dragStartPt = e.GetPosition(_dragLayer); } catch { _dragStartPt = new Point(20, 20); }
+    }
+
+    void OnLiftMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_dragNoCapture) return;
+        if (!_dragArmed && !_dragActive) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            if (_dragActive) EndDragVisual();
+            else ResetDragArmed();
+            return;
+        }
+        Point pt;
+        try { pt = e.GetPosition(_dragLayer); } catch { return; }
+        if (!_dragActive)
+        {
+            if (Math.Abs(pt.X - _dragStartPt.X) < 5 && Math.Abs(pt.Y - _dragStartPt.Y) < 5) return;
+            if (!BeginLiftDrag()) { ResetDragArmed(); return; }
+        }
+        UpdateLiftDrag(pt);
+        e.Handled = true;
+    }
+
+    void OnLiftMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_dragNoCapture) return;
+        if (!_dragArmed && !_dragActive) return;
+        if (!_dragActive)
+        {
+            // 只是普通点击（未拖动）：照常交给 chip 的点击菜单等
+            ResetDragArmed();
+            return;
+        }
+        e.Handled = true;
+        var target = _dropTarget;
+        int insert = _dropInsert;
+        string sid = _dragSid;
+        EndDragVisual();
+        if (target != null && sid.Length > 0) ApplyLiftDrop(sid, target, insert);
+    }
+
+    void ResetDragArmed()
+    {
+        _dragArmed = false;
+        _dragSource = null;
+        _dragSid = "";
+        _dragKind = "";
+        _dragRowIndex = -1;
+    }
+
+    bool BeginLiftDrag(bool capture = true)
+    {
+        if (_dragLayer == null || _dragSource == null) return false;
+        Rect rect;
+        try
+        {
+            var p0 = _dragSource.TransformToVisual(_dragLayer).Transform(new Point(0, 0));
+            rect = new Rect(p0, new System.Windows.Size(_dragSource.ActualWidth, _dragSource.ActualHeight));
+        }
+        catch { return false; }
+        if (rect.Width < 4 || rect.Height < 4) return false;
+        _dragActive = true;
+        _dragArmed = false;
+        _dragNoCapture = !capture;
+        _dragGrab = _dragStartPt - new Point(rect.X, rect.Y);
+        _dragSource.Opacity = 0.35;
+        _dragGhost = BuildLiftGhost(rect);
+        _dragLayer.Children.Add(_dragGhost);
+        _insertLine = new Border
+        {
+            Height = 3, Background = SeatUi.Primary, CornerRadius = new CornerRadius(1.5),
+            IsHitTestVisible = false, Visibility = Visibility.Collapsed
+        };
+        _dragLayer.Children.Add(_insertLine);
+        if (capture)
+        {
+            try { Mouse.Capture(this, CaptureMode.SubTree); } catch { }
+            Cursor = Cursors.SizeAll;
+        }
+        UpdateLiftDrag(_dragStartPt);
+        return true;
+    }
+
+    /// <summary>浮起的整张姓名卡片：按源卡尺寸复制（白底主色描边 + 轻微放大 + 投影），内容为组内号 + 姓名 + ≡。</summary>
+    Border BuildLiftGhost(Rect rect)
+    {
+        string nm = _roster.Find(_dragSid)?.Name ?? _dragSid;
+        double fs = _dragKind == DropRow ? 13.5 : 12.5;
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(7, 0, 5, 0), IsHitTestVisible = false
+        };
+        if (_dragKind == DropRow && _dragRowIndex >= 0)
+        {
+            row.Children.Add(new Border
+            {
+                Background = SeatUi.Paper, BorderBrush = SeatUi.PrimaryBorder, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 1, 4, 1), VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0), IsHitTestVisible = false,
+                Child = SeatUi.Lbl($"{_dragRowIndex + 1}号", 10.5, true, SeatUi.PrimaryDark)
+            });
+        }
+        row.Children.Add(new TextBlock
+        {
+            Text = nm, FontSize = fs, FontWeight = FontWeights.Bold, Foreground = SeatUi.PrimaryDark,
+            FontFamily = new FontFamily("Microsoft YaHei UI, Microsoft YaHei, Segoe UI"),
+            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false
+        });
+        row.Children.Add(SeatUi.Lbl("≡", 14, true, SeatUi.Hint, margin: new Thickness(8, 0, 2, 0)));
+        return new Border
+        {
+            Width = rect.Width, Height = rect.Height,
+            Background = new SolidColorBrush(Color.FromArgb(0xF8, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = SeatUi.Primary, BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(9),
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new ScaleTransform(1.06, 1.06),
+            Opacity = 0.97, IsHitTestVisible = false,
             Child = row,
             Effect = new System.Windows.Media.Effects.DropShadowEffect
             {
                 Color = SeatUi.Primary is SolidColorBrush sb ? sb.Color : Color.FromRgb(0x2E, 0x6F, 0xE5),
-                BlurRadius = 16, ShadowDepth = 2, Direction = 270, Opacity = 0.4
+                BlurRadius = 18, ShadowDepth = 3, Direction = 270, Opacity = 0.42
             }
         };
-        _dragGhost.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
-        _dragLayer.Children.Add(_dragGhost);
-        Point p;
-        try { p = Mouse.GetPosition(_dragLayer); } catch { p = new Point(24, 24); }
-        PositionGhost(p);
     }
 
-    void PositionGhost(Point p)
+    void UpdateLiftDrag(Point pt)
     {
         if (_dragGhost == null || _dragLayer == null) return;
-        double gw = _dragGhost.ActualWidth > 0 ? _dragGhost.ActualWidth : _dragGhost.DesiredSize.Width;
-        double gh = _dragGhost.ActualHeight > 0 ? _dragGhost.ActualHeight : _dragGhost.DesiredSize.Height;
-        double left = p.X + 14, top = p.Y + 12;
-        if (_dragLayer.ActualWidth > 0) left = Math.Min(left, Math.Max(0, _dragLayer.ActualWidth - gw - 4));
-        if (_dragLayer.ActualHeight > 0) top = Math.Min(top, Math.Max(0, _dragLayer.ActualHeight - gh - 4));
+        double gw = _dragGhost.Width > 0 ? _dragGhost.Width : _dragGhost.DesiredSize.Width;
+        double gh = _dragGhost.Height > 0 ? _dragGhost.Height : _dragGhost.DesiredSize.Height;
+        double left = pt.X - _dragGrab.X, top = pt.Y - _dragGrab.Y;
+        if (_dragLayer.ActualWidth > 0) left = Math.Max(-gw * 0.25, Math.Min(left, _dragLayer.ActualWidth - gw * 0.75));
+        if (_dragLayer.ActualHeight > 0) top = Math.Max(-gh * 0.25, Math.Min(top, _dragLayer.ActualHeight - gh * 0.75));
         Canvas.SetLeft(_dragGhost, left);
         Canvas.SetTop(_dragGhost, top);
+
+        // 命中落点：成员行（上半=插到该行前 / 下半=插到该行后）、小组卡（追加到组尾）、未分组托盘（移出）
+        DropTarget? target = null; FrameworkElement? host = null; int insert = -1;
+        try
+        {
+            var hit = InputHitTest(pt) as DependencyObject;
+            if (hit != null) target = FindDropTargetAt(hit, out host);
+        }
+        catch { }
+        if (target != null)
+        {
+            if (target.Kind == DropChip)
+            {
+                target = _trayBorder?.Tag as DropTarget ?? new DropTarget(DropTray, "", -1);
+                host = _trayBorder;
+            }
+            if (target.Kind == DropRow && host != null)
+            {
+                double rel = 0.5;
+                try
+                {
+                    var rp = host.TransformToVisual(_dragLayer).Transform(new Point(0, 0));
+                    if (host.ActualHeight > 1) rel = Math.Clamp((pt.Y - rp.Y) / host.ActualHeight, 0, 1);
+                }
+                catch { }
+                insert = Math.Max(0, target.Index + (rel > 0.55 ? 1 : 0));
+            }
+        }
+        else host = null;
+        _dropTarget = target;
+        _dropInsert = insert;
+        if (target != null && host is Border hb) SetDropHover(hb); else ClearDropHover();
+        if (_insertLine != null)
+        {
+            if (target != null && target.Kind == DropRow && host is Border rb)
+            {
+                try
+                {
+                    var rp = rb.TransformToVisual(_dragLayer).Transform(new Point(0, 0));
+                    Canvas.SetLeft(_insertLine, rp.X - 2);
+                    Canvas.SetTop(_insertLine, insert > target.Index ? rp.Y + rb.ActualHeight - 1.5 : rp.Y - 1.5);
+                    _insertLine.Width = Math.Max(4, rb.ActualWidth + 4);
+                    _insertLine.Visibility = Visibility.Visible;
+                }
+                catch { _insertLine.Visibility = Visibility.Collapsed; }
+            }
+            else _insertLine.Visibility = Visibility.Collapsed;
+        }
     }
 
     void EndDragVisual()
@@ -930,14 +1186,25 @@ internal sealed class SeatMemberGroupDialog : Window
         if (_dragSource != null)
         {
             try { _dragSource.Opacity = 1; } catch { }
-            _dragSource = null;
         }
+        ResetDragArmed();
+        _dragActive = false;
+        _dragNoCapture = false;
+        _dropTarget = null;
+        _dropInsert = -1;
         if (_dragGhost != null)
         {
             try { _dragLayer?.Children.Remove(_dragGhost); } catch { }
             _dragGhost = null;
         }
+        if (_insertLine != null)
+        {
+            try { _dragLayer?.Children.Remove(_insertLine); } catch { }
+            _insertLine = null;
+        }
         ClearDropHover();
+        try { if (ReferenceEquals(Mouse.Captured, this)) Mouse.Capture(null); } catch { }
+        try { Cursor = null; } catch { }
     }
 
     /// <summary>拖动经过可落点（成员行 / 小组卡 / 未分组托盘）时高亮描边 + 主色光晕。</summary>
@@ -978,38 +1245,24 @@ internal sealed class SeatMemberGroupDialog : Window
     }
 
     // =====================================================================
-    // 拖拽与成员移动
+    // 拖拽投放与成员移动
     // =====================================================================
-    void OnDragOverAny(object sender, DragEventArgs e)
+    void ApplyLiftDrop(string sid, DropTarget target, int insert)
     {
-        e.Effects = e.Data.GetDataPresent(DragFormat) ? DragDropEffects.Move : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    void OnDropRow(object sender, DragEventArgs e)
-    {
-        if (!e.Data.GetDataPresent(DragFormat)) return;
-        string sid = (string)e.Data.GetData(DragFormat);
-        if (sender is FrameworkElement fe && fe.Tag is DropTarget t)
-            MoveMember(sid, t.GroupId, t.Index);
-        e.Handled = true;
-    }
-
-    void OnDropCard(object sender, DragEventArgs e)
-    {
-        if (!e.Data.GetDataPresent(DragFormat)) return;
-        string sid = (string)e.Data.GetData(DragFormat);
-        if (sender is FrameworkElement fe && fe.Tag is DropTarget t)
-            MoveMember(sid, t.GroupId, -1);
-        e.Handled = true;
-    }
-
-    void OnDropTray(object sender, DragEventArgs e)
-    {
-        if (!e.Data.GetDataPresent(DragFormat)) return;
-        string sid = (string)e.Data.GetData(DragFormat);
-        MoveMember(sid, null, -1);
-        e.Handled = true;
+        var active = Active;
+        if (active == null || string.IsNullOrWhiteSpace(sid)) return;
+        if (target.Kind == DropTray) { MoveMember(sid, null, -1); return; }
+        if (target.Kind == DropCard) { MoveMember(sid, target.GroupId, -1); return; }
+        if (target.Kind != DropRow) return;
+        var srcGroup = active.Groups.FirstOrDefault(g => g.StudentIds.Contains(sid));
+        int curIdx = srcGroup?.StudentIds.IndexOf(sid) ?? -1;
+        int idx = insert >= 0 ? insert : target.Index;
+        if (srcGroup != null && srcGroup.Id == target.GroupId)
+        {
+            if (idx == curIdx || idx == curIdx + 1) return;   // 原地松手：不变
+            if (curIdx >= 0 && curIdx < idx) idx--;
+        }
+        MoveMember(sid, target.GroupId, idx);
     }
 
     /// <summary>把学生移到指定小组（null=移出到未分组）的指定位置（-1=末尾）。</summary>
