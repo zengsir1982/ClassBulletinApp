@@ -14,8 +14,14 @@ namespace ScheduleCore.Seat;
 public class SeatOcrCandidate
 {
     public string Text { get; set; } = "";
+    /// <summary>文本框中心 X（像素，原点左上）。</summary>
     public double X { get; set; }
+    /// <summary>文本框中心 Y（像素，原点左上）。</summary>
     public double Y { get; set; }
+    /// <summary>文本框宽（像素；旧缓存 / 其它来源可为 0）。</summary>
+    public double W { get; set; }
+    /// <summary>文本框高（像素；用于估计同一排 / 同一列的容差与纠偏）。</summary>
+    public double H { get; set; }
     public double Confidence { get; set; }
     public SeatStudent? Student { get; set; }
     /// <summary>high | mid | low | none</summary>
@@ -143,14 +149,37 @@ public class TencentSeatOcrProvider : ISeatOcrProvider
             {
                 string text = item.TryGetProperty("DetectedText", out var t) ? t.GetString() ?? "" : "";
                 if (string.IsNullOrWhiteSpace(text)) continue;
-                double x = 0, y = 0, conf = 0;
-                if (item.TryGetProperty("Polygon", out var poly) && poly.GetArrayLength() > 0)
+                double x = 0, y = 0, w = 0, h = 0, conf = 0;
+                bool hasCenter = false;
+                if (item.TryGetProperty("Polygon", out var poly) && poly.ValueKind == JsonValueKind.Array && poly.GetArrayLength() > 0)
                 {
-                    x = poly[0].TryGetProperty("X", out var px) ? px.GetDouble() : 0;
-                    y = poly[0].TryGetProperty("Y", out var py) ? py.GetDouble() : 0;
+                    // 取多边形包围盒的中心 + 宽高：只取左上角会把长姓名 / 短姓名错开成不同列
+                    double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+                    foreach (var pt in poly.EnumerateArray())
+                    {
+                        if (!pt.TryGetProperty("X", out var px) || !pt.TryGetProperty("Y", out var py)) continue;
+                        double vx = px.GetDouble(), vy = py.GetDouble();
+                        if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
+                        if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
+                        hasCenter = true;
+                    }
+                    if (hasCenter)
+                    {
+                        x = (minX + maxX) / 2; y = (minY + maxY) / 2;
+                        w = Math.Max(0, maxX - minX); h = Math.Max(0, maxY - minY);
+                    }
+                }
+                if (!hasCenter && item.TryGetProperty("ItemPolygon", out var ip) && ip.ValueKind == JsonValueKind.Object)
+                {
+                    double ix = ip.TryGetProperty("X", out var ivx) ? ivx.GetDouble() : 0;
+                    double iy = ip.TryGetProperty("Y", out var ivy) ? ivy.GetDouble() : 0;
+                    double iw = ip.TryGetProperty("Width", out var ivw) ? ivw.GetDouble() : 0;
+                    double ih = ip.TryGetProperty("Height", out var ivh) ? ivh.GetDouble() : 0;
+                    x = ix + iw / 2; y = iy + ih / 2;
+                    w = Math.Max(0, iw); h = Math.Max(0, ih);
                 }
                 if (item.TryGetProperty("Confidence", out var cf)) conf = cf.GetDouble();
-                result.Add(new SeatOcrCandidate { Text = text.Trim(), X = x, Y = y, Confidence = conf / 100.0 });
+                result.Add(new SeatOcrCandidate { Text = text.Trim(), X = x, Y = y, W = w, H = h, Confidence = conf / 100.0 });
             }
         return (true, "", "", result);
     }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using ScheduleCore.Roster;
 
 namespace ScheduleCore.Seat;
@@ -71,27 +72,69 @@ public static class SeatChartRosterBootstrap
         "出勤", "应到", "实到", "星期", "备注", "说明", "合计", "总计", "小组", "组长",
         "过道", "走廊", "前门", "后门", "黑板", "屏幕", "多媒体", "课程", "课表", "时间",
         "上午", "下午", "中午", "空位", "空座", "第一", "第二", "第三", "第四", "第五",
-        "第六", "第七", "第八", "第九", "第十", "名单", "座位", "邀请", "欢迎", "请假"
+        "第六", "第七", "第八", "第九", "第十", "名单", "座位", "邀请", "欢迎", "请假",
+        "附注", "图例", "口径", "未排座", "已排座", "导出", "总网格", "主阵列", "加座带", "讲台侧"
     };
 
-    /// <summary>判断一段文字是否像学生姓名（过滤表头 / 标签 / 数字 / 标点 / 长句）。</summary>
-    public static bool IsNameCandidate(string? raw)
+    // 座位表单元格里姓名前后常见的装饰：组长标记（※ / * / ★）、项目符号、括号编号与尾部标点 / 编号
+    const string LeadMarks = "※*★☆√✓✔#●○■□▲△◆◇·•-—_ ";
+    const string TailMarks = "，,。.、;；:：!！?？~～-—_*※★☆·•/\\| ";
+
+    /// <summary>
+    /// 从座位表单元格文字中提取学生姓名：兼容
+    /// 「姓名+组内编号 / 学号」（如 侯景腾1、※侯景腾1、林昊6,）、「姓名↵N组 · N号」（本机导出的多行单元格）、
+    /// 以及两侧带装饰符号 / 括号编号的写法；取不出像姓名的文字时返回空串（表头 / 标签 / 说明会被过滤）。
+    /// </summary>
+    public static string ExtractName(string? raw)
     {
-        string t = (raw ?? "").Trim();
-        if (t.Length == 0) return false;
-        string compact = SeatImporter.NormalizeName(t);
-        if (compact.Length < 2 || compact.Length > 8) return false;
-        if (compact.Length > 4 && !t.Contains('·') && !t.Contains('•')) return false;   // 长句多为标题 / 说明
-        foreach (char ch in t)
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string text = raw.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\u00A0', ' ');
+        foreach (var line in text.Split('\n'))
         {
-            if (char.IsDigit(ch)) return false;
-            if ("：:,.，。；;、/\\|()（）[]【】<>《》+-—_=~!！?？\"'“”‘’".IndexOf(ch) >= 0) return false;
+            string one = CleanNameLine(line);
+            if (one.Length > 0) return one;
         }
-        foreach (var w in BlockWords)
-            if (compact.Contains(w, StringComparison.Ordinal)) return false;
-        // 至少包含一个汉字或字母（纯符号已被上面排除）
-        return compact.Any(c => char.IsLetter(c));
+        return "";
     }
+
+    static string CleanNameLine(string? line)
+    {
+        string s = (line ?? "").Trim();
+        s = s.Trim(LeadMarks.ToCharArray()).Trim();
+        if (s.Length == 0) return "";
+        // 去掉行首序号（"1. 张三" / "1、张三"）
+        s = Regex.Replace(s, @"^\d+\s*[\.、\)）]\s*", "").Trim();
+        for (int guard = 0; guard < 6 && s.Length > 0; guard++)
+        {
+            string prev = s;
+            s = s.TrimEnd().TrimEnd(TailMarks.ToCharArray()).Trim();
+            if (s.Length == 0) return "";
+            // 尾部括号编号：张三(1) / 张三（1号）
+            var m = Regex.Match(s, @"[\(（]\s*\d+\s*号?\s*[\)）]$");
+            if (m.Success) { s = s.Substring(0, s.Length - m.Length); continue; }
+            // 尾部「第N号 / N号 / N名 / N位 / N组」
+            m = Regex.Match(s, @"(?:第\s*)?\d+\s*[组号名位]$");
+            if (m.Success) { s = s.Substring(0, s.Length - m.Length); continue; }
+            // 尾部纯数字（姓名+编号）
+            m = Regex.Match(s, @"\d+$");
+            if (m.Success) { s = s.Substring(0, s.Length - m.Length); continue; }
+            if (s == prev) break;
+        }
+        s = s.Trim();
+        if (s.Length < 2) return "";
+        if (s.Any(char.IsWhiteSpace)) return "";        // 「张小明 李四」这种一格多人不算单个姓名
+        foreach (char ch in s)
+            if (!(char.IsLetter(ch) || char.IsSurrogate(ch) || ch == '·' || ch == '•')) return "";
+        string compact = SeatImporter.NormalizeName(s);
+        if (compact.Length < 2 || compact.Length > 8) return "";
+        if (compact.Length > 4 && !s.Contains('·') && !s.Contains('•')) return "";   // 长句多为标题 / 说明
+        foreach (var w in BlockWords)
+            if (compact.Contains(w, StringComparison.Ordinal)) return "";
+        return s;
+    }
+
+    /// <summary>判断一段文字是否像学生姓名（过滤表头 / 标签 / 数字 / 标点 / 长句；兼容姓名后带编号与装饰标记）。</summary>
+    public static bool IsNameCandidate(string? raw) => ExtractName(raw).Length > 0;
 
     static string NormKey(string? s) => ClassRosterService.NormalizeName(s);
 
@@ -116,8 +159,8 @@ public static class SeatChartRosterBootstrap
 
         foreach (var h in hits ?? Array.Empty<SeatChartNameHit>())
         {
-            string raw = (h.RawText ?? "").Trim();
-            if (!IsNameCandidate(raw)) continue;
+            string raw = ExtractName(h.RawText);
+            if (raw.Length == 0) continue;
             string key = NormKey(raw);
             if (key.Length == 0) continue;
 
@@ -239,11 +282,11 @@ public static class SeatChartRosterBootstrap
                 continue;
             }
 
-            // new
-            string name = (d.Name ?? "").Trim();
-            if (name.Length == 0) name = (d.RawText ?? "").Trim();
+            // new（姓名同样做一次清洗：去掉 ※ 等装饰与尾部编号，避免把「侯景腾1」这类文本建成学生）
+            string name = ExtractName(d.Name);
+            if (name.Length == 0) name = ExtractName(d.RawText);
             string key = NormKey(name);
-            if (!IsNameCandidate(name) || key.Length == 0)
+            if (name.Length == 0 || key.Length == 0)
             {
                 d.Action = "ignore"; d.Note = "姓名为空或不像姓名，已忽略";
                 warnings.Add($"第 {d.R + 1} 行「{d.RawText}」姓名无效，已忽略");

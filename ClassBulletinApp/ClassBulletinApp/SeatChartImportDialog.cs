@@ -8,7 +8,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using ClosedXML.Excel;
 using Microsoft.Win32;
 using ScheduleCore.Roster;
 using ScheduleCore.Seat;
@@ -50,6 +49,10 @@ internal sealed class SeatChartRaw
 {
     public List<(int R, int C, SeatChartPlacement P)> Grid { get; } = new();
     public List<SeatChartPlacement> PodiumSides { get; } = new();
+    /// <summary>解析已按布局算好落位坐标（R = 主阵列 / 加座带排行，C = 主阵列相对列）；不再走压缩与自动翻转。</summary>
+    public bool PreMapped { get; set; }
+    /// <summary>PreMapped 来自图片 OCR（提示文案与表格区分）。</summary>
+    public bool PreMappedFromImage { get; set; }
 }
 
 /// <summary>
@@ -110,6 +113,8 @@ internal sealed class SeatChartImportDialog : Window
     (string Path, bool Image)? _pendingPreload;
 
     public List<SeatChartPlacement>? Result { get; private set; }
+    /// <summary>图片 OCR 时用户在隐私告知里选了「不用，改对照落位」：本窗已关闭，调用方应带这张图片进入图片对照落位。</summary>
+    internal string? CompareFallbackImage { get; private set; }
     /// <summary>C3：按位置识别时新建的座位表学生（调用方确认写入后才并入名单）。</summary>
     public List<SeatStudent> NewStudents => _newStudents;
     /// <summary>C3：是否把新建学生同步写回主花名册（默认勾选）。</summary>
@@ -238,6 +243,66 @@ internal sealed class SeatChartImportDialog : Window
         _filePath = path;
         LoadHits(ParseTableRaw(path, _roster));
     }
+
+    /// <summary>诊断：按当前布局加载 Excel / CSV 座位表（与真实"按表格位置排座"同一套表格解析，不弹校对窗）。</summary>
+    internal void DiagLoadTable(string path)
+    {
+        _filePath = path;
+        LoadHits(ParseTableRaw(path, _roster, _seating));
+    }
+
+    /// <summary>
+    /// 诊断：用给定 OCR 候选直接走「图片位置排座」的映射 → 落位预览（不联网、不弹校对窗；
+    /// 与 LoadFileWithReview 图片分支同一套 SeatChartOcrMapper.Map + raw 构造）。
+    /// </summary>
+    internal void DiagLoadOcr(IReadOnlyList<SeatOcrCandidate> detected)
+    {
+        var hits = SeatChartOcrMapper.Map(detected, _seating);
+        if (hits.Count == 0)
+        {
+            ShowEmpty("图片里没有识别到像姓名的文本（请确认是清晰座位表照片，或改用 Excel / CSV）。");
+            return;
+        }
+        var raw = new SeatChartRaw { PreMapped = true, PreMappedFromImage = true };
+        var usedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var h in hits)
+        {
+            var m = SeatImporter.MatchStudent(h.RawText, _roster.ActiveStudents);
+            if (m.Student == null || m.Level == "none" || !usedIds.Add(m.Student.StudentId)) continue;
+            var p = new SeatChartPlacement { StudentId = m.Student.StudentId, RawText = h.RawText, Level = m.Level };
+            if (h.IsZone)
+            {
+                p.Kind = "zone"; p.Zone = h.Zone; p.Slot = h.Slot;
+                raw.PodiumSides.Add(p);
+            }
+            else
+            {
+                p.Kind = "main"; p.Row = h.R; p.Col = h.C;
+                raw.Grid.Add((h.R, h.C, p));
+            }
+        }
+        if (raw.Grid.Count == 0 && raw.PodiumSides.Count == 0)
+        {
+            ShowEmpty("识别到的姓名都没有命中在读名单。");
+            return;
+        }
+        LoadHits(raw);
+    }
+
+    /// <summary>在图片 OCR 隐私告知里选「不用，改对照落位」：记下待对照的图片并关闭本窗（调用方带图进入对照落位）。</summary>
+    void DeclineToCompare(string path)
+    {
+        CompareFallbackImage = path;
+        try
+        {
+            if (IsLoaded) DialogResult = false;
+            else Close();
+        }
+        catch { try { Close(); } catch { } }
+    }
+
+    /// <summary>诊断：模拟图片 OCR 隐私告知里点「不用，改对照落位」（与真实分支同一套状态变化）。</summary>
+    internal void DiagDeclineToCompare(string path) => DeclineToCompare(path);
     internal void DiagSetFlip(bool vertical, bool horizontal)
     {
         _suppressFlipEvents = true;
@@ -299,6 +364,9 @@ internal sealed class SeatChartImportDialog : Window
     void ShowEmpty(string message)
     {
         _raw = new SeatChartRaw();
+        _compress.IsEnabled = _flipV.IsEnabled = true;
+        _flipH.IsEnabled = true;
+        _autoNote.Text = "";
         _all.Clear(); _valid.Clear(); _mainValid.Clear(); _bandValid.Clear(); _zoneValid.Clear();
         _bandPendingMark.Clear(); _outOfGrid.Clear(); _zoneOverflow.Clear();
         _viewRoster = _roster;
@@ -318,6 +386,7 @@ internal sealed class SeatChartImportDialog : Window
             if (image)
             {
                 hits = ReadImageHits(path, out string ierr);
+                if (CompareFallbackImage != null) return;     // 已选择「不用，改对照落位」：本窗已关闭，交给调用方
                 if (hits.Count == 0)
                 {
                     ShowEmpty(ierr.Length > 0 ? ierr : "图片里没有识别到可用的姓名（可改用 Excel / CSV 座位表）。");
@@ -326,7 +395,7 @@ internal sealed class SeatChartImportDialog : Window
             }
             else
             {
-                hits = ReadTableHits(path);
+                hits = SeatChartTableReader.ReadHits(path, _seating);
                 if (hits.Count == 0)
                 {
                     ShowEmpty("表格里没有找到可作为姓名的单元格内容（请确认选的是座位表，姓名单元格为 2~4 个汉字）。");
@@ -358,7 +427,7 @@ internal sealed class SeatChartImportDialog : Window
                     view.Students.Add(st);
             _viewRoster = view;
 
-            var raw = new SeatChartRaw();
+            var raw = new SeatChartRaw { PreMapped = true, PreMappedFromImage = image };
             foreach (var d in review.ResultDecisions)
             {
                 if (d.IsIgnore || string.IsNullOrEmpty(d.StudentId)) continue;
@@ -391,45 +460,10 @@ internal sealed class SeatChartImportDialog : Window
         }
     }
 
-    /// <summary>表格：读出所有像姓名的单元格（不先按名单过滤）；「讲台」同一行左右两侧归入讲台侧加座。</summary>
-    static List<SeatChartNameHit> ReadTableHits(string path)
-    {
-        var grid = ReadGrid(path);
-        int poolR = -1, poolC = -1;
-        for (int r = 0; r < grid.Count && poolR < 0; r++)
-            for (int c = 0; c < grid[r].Length; c++)
-            {
-                string t = (grid[r][c] ?? "").Trim();
-                if (t.Length >= 2 && t.Length <= 6 && t.Contains("讲台", StringComparison.Ordinal)) { poolR = r; poolC = c; break; }
-            }
-        var raw = new List<SeatChartNameHit>();
-        var left = new List<(int Dist, SeatChartNameHit H)>();
-        var right = new List<(int Dist, SeatChartNameHit H)>();
-        for (int r = 0; r < grid.Count; r++)
-            for (int c = 0; c < grid[r].Length; c++)
-            {
-                string text = (grid[r][c] ?? "").Trim();
-                if (!SeatChartRosterBootstrap.IsNameCandidate(text)) continue;
-                var h = new SeatChartNameHit { RawText = text, R = r, C = c };
-                if (poolR >= 0 && r == poolR)
-                {
-                    h.IsZone = true;
-                    if (c < poolC) { h.Zone = "podium-left"; left.Add((poolC - c, h)); }
-                    else if (c > poolC) { h.Zone = "podium-right"; right.Add((c - poolC, h)); }
-                    continue;
-                }
-                raw.Add(h);
-            }
-        int slot = 1;
-        foreach (var (_, h) in left.OrderBy(x => x.Dist).ThenBy(x => x.H.RawText, StringComparer.Ordinal))
-        { h.Slot = slot++; raw.Add(h); }
-        slot = 1;
-        foreach (var (_, h) in right.OrderBy(x => x.Dist).ThenBy(x => x.H.RawText, StringComparer.Ordinal))
-        { h.Slot = slot++; raw.Add(h); }
-        return raw;
-    }
-
-    /// <summary>图片：OCR 识别出像姓名的文本行（不先按名单过滤），同名去重取置信度最高；讲台同行左右归入讲台侧加座。</summary>
+    /// <summary>
+    /// 图片：OCR 识别出像姓名的文本行（不先按名单过滤），映射交给 <see cref="SeatChartOcrMapper"/>：
+    /// 文本框中心 + 框高定容差、倾斜纠偏、补空列 / 空排、对齐主阵列 / 加座带 / 讲台侧加座。
+    /// </summary>
     List<SeatChartNameHit> ReadImageHits(string path, out string error)
     {
         error = "";
@@ -446,55 +480,15 @@ internal sealed class SeatChartImportDialog : Window
                 "按图片位置排座", MessageBoxButton.OK, MessageBoxImage.Information);
             return new();
         }
-        if (!SeatExchangeDialogs.AskOcrConsent(this)) { error = "未同意云端识别隐私告知，已取消。"; return new(); }
+        if (!SeatExchangeDialogs.AskOcrConsent(this)) { error = "未同意云端识别隐私告知，已取消。"; DeclineToCompare(path); return new(); }
         var provider = new TencentSeatOcrProvider();
         var detected = Task.Run(() => provider.RecognizeAsync(path, cfg.SecretId, cfg.SecretKey, cfg.Region)).GetAwaiter().GetResult();
-        var candidates = detected
-            .Where(c => SeatChartRosterBootstrap.IsNameCandidate(c.Text))
-            .GroupBy(c => SeatImporter.NormalizeName(c.Text), StringComparer.Ordinal)
-            .Select(g => g.OrderByDescending(c => c.Confidence).First())
-            .ToList();
-        if (candidates.Count == 0)
+        var hits = SeatChartOcrMapper.Map(detected, _seating);
+        if (hits.Count == 0)
         {
             error = "图片里没有识别到像姓名的文本（请确认是清晰座位表照片，或改用 Excel / CSV）。";
             return new();
         }
-        var podium = detected.FirstOrDefault(d => (d.Text ?? "").Trim().Contains("讲台", StringComparison.Ordinal));
-        var hits = new List<SeatChartNameHit>();
-        var gridCands = new List<SeatOcrCandidate>();
-        var left = new List<(double Dist, SeatChartNameHit H)>();
-        var right = new List<(double Dist, SeatChartNameHit H)>();
-        double tolY = 0;
-        if (podium != null)
-        {
-            var ys = candidates.Select(c => c.Y).OrderBy(v => v).ToList();
-            var gaps = new List<double>();
-            for (int i = 1; i < ys.Count; i++) { double g = ys[i] - ys[i - 1]; if (g > 4) gaps.Add(g); }
-            gaps.Sort();
-            tolY = gaps.Count > 0 ? Math.Max(18, gaps[gaps.Count / 2] * 0.6) : 1e9;
-        }
-        foreach (var c in candidates)
-        {
-            var h = new SeatChartNameHit { RawText = (c.Text ?? "").Trim() };
-            if (podium != null && Math.Abs(c.Y - podium.Y) <= tolY && Math.Abs(c.X - podium.X) > 1)
-            {
-                h.IsZone = true;
-                if (c.X < podium.X) { h.Zone = "podium-left"; left.Add((podium.X - c.X, h)); }
-                else { h.Zone = "podium-right"; right.Add((c.X - podium.X, h)); }
-            }
-            else gridCands.Add(c);
-        }
-        if (gridCands.Count > 0)
-        {
-            var rowOf = ClusterRank(gridCands.Select(c => c.Y).ToList());
-            var colOf = ClusterRank(gridCands.Select(c => c.X).ToList());
-            for (int i = 0; i < gridCands.Count; i++)
-                hits.Add(new SeatChartNameHit { RawText = (gridCands[i].Text ?? "").Trim(), R = rowOf[i], C = colOf[i] });
-        }
-        int slot = 1;
-        foreach (var (_, h) in left.OrderBy(x => x.Dist)) { h.Slot = slot++; hits.Add(h); }
-        slot = 1;
-        foreach (var (_, h) in right.OrderBy(x => x.Dist)) { h.Slot = slot++; hits.Add(h); }
         return hits;
     }
 
@@ -504,7 +498,7 @@ internal sealed class SeatChartImportDialog : Window
         _raw = raw;
         _autoNote.Text = "";
         bool autoV = false;
-        if (raw.Grid.Count > 0)
+        if (!raw.PreMapped && raw.Grid.Count > 0)
         {
             int mainRows = SeatService.MainRows(_seating), mainCols = SeatService.MainCols(_seating);
             bool comp = _compress.IsChecked == true;
@@ -525,67 +519,39 @@ internal sealed class SeatChartImportDialog : Window
         _flipV.IsChecked = autoV;
         _flipH.IsChecked = false;
         _suppressFlipEvents = false;
+        // 表格 / 图片（PreMapped）：已按讲台方向与布局对齐，压缩 / 翻转开关不再适用，禁用避免误操作
+        _compress.IsEnabled = _flipV.IsEnabled = _flipH.IsEnabled = !raw.PreMapped;
+        if (raw.PreMapped) _autoNote.Text = raw.PreMappedFromImage
+            ? "已按图片内讲台位置与当前座位布局自动对齐排 / 列"
+            : "已按表格内讲台方向与当前座位布局自动对齐排 / 列";
         Rebuild();
     }
 
-    static List<string[]> ReadGrid(string path)
+    /// <summary>
+    /// Excel / CSV：按单元格读出姓名并匹配在读名单（姓名清洗见 SeatChartRosterBootstrap.ExtractName）。
+    /// seating 非空时由 SeatChartTableReader 按讲台方向与布局直接算好落位坐标（PreMapped：R = 主阵列 / 加座带排行，C = 主阵列相对列），
+    /// 不再走空白行压缩与自动翻转；seating 为空时保留原始行列（供 CSV 诊断 / 老路径压缩翻转）。
+    /// </summary>
+    internal static SeatChartRaw ParseTableRaw(string path, SeatRoster roster, SeatingLayout? seating = null)
     {
-        string ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext == ".csv")
-        {
-            string text;
-            try { text = File.ReadAllText(path, Encoding.UTF8); }
-            catch { text = File.ReadAllText(path, Encoding.Default); }
-            return text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
-                       .Select(l => l.TrimStart('\uFEFF').Split(',')).ToList();
-        }
-        using var wb = new XLWorkbook(path);
-        var ws = wb.Worksheets.FirstOrDefault() ?? throw new Exception("Excel 无工作表");
-        var used = ws.RangeUsed() ?? throw new Exception("Excel 为空");
-        return used.Rows().Select(r => r.Cells().Select(c => c.GetString().Trim()).ToArray()).ToList();
-    }
-
-    /// <summary>Excel / CSV：按单元格行列读取，匹配在读名单；同一「讲台」行左右两侧的姓名归入讲台侧加座。</summary>
-    internal static SeatChartRaw ParseTableRaw(string path, SeatRoster roster)
-    {
-        var grid = ReadGrid(path);
-        int poolR = -1, poolC = -1;
-        for (int r = 0; r < grid.Count && poolR < 0; r++)
-            for (int c = 0; c < grid[r].Length; c++)
-            {
-                string t = (grid[r][c] ?? "").Trim();
-                if (t.Length >= 2 && t.Length <= 6 && t.Contains("讲台", StringComparison.Ordinal)) { poolR = r; poolC = c; break; }
-            }
-        var raw = new SeatChartRaw();
+        var raw = new SeatChartRaw { PreMapped = seating != null };
         var usedIds = new HashSet<string>(StringComparer.Ordinal);
-        var left = new List<(int Dist, SeatChartPlacement P)>();
-        var right = new List<(int Dist, SeatChartPlacement P)>();
-        for (int r = 0; r < grid.Count; r++)
-            for (int c = 0; c < grid[r].Length; c++)
+        foreach (var h in SeatChartTableReader.ReadHits(path, seating))
+        {
+            var m = SeatImporter.MatchStudent(h.RawText, roster.ActiveStudents);
+            if (m.Student == null || m.Level == "none" || !usedIds.Add(m.Student.StudentId)) continue;
+            var p = new SeatChartPlacement { StudentId = m.Student.StudentId, RawText = h.RawText, Level = m.Level };
+            if (h.IsZone)
             {
-                string text = (grid[r][c] ?? "").Trim();
-                if (text.Length < 2 || text.Length > 8) continue;
-                if (text.Contains("姓名") || text.Contains("学号") || text.Contains("班级") || text.Contains("讲台")) continue;
-                var m = SeatImporter.MatchStudent(text, roster.ActiveStudents);
-                if (m.Student == null || m.Level == "none" || !usedIds.Add(m.Student.StudentId)) continue;
-                var p = new SeatChartPlacement { StudentId = m.Student.StudentId, RawText = text, Level = m.Level };
-                if (poolR >= 0 && r == poolR)
-                {
-                    p.Kind = "zone";
-                    if (c < poolC) { p.Zone = "podium-left"; left.Add((poolC - c, p)); }
-                    else if (c > poolC) { p.Zone = "podium-right"; right.Add((c - poolC, p)); }
-                    continue;
-                }
-                p.Kind = "main";
-                raw.Grid.Add((r, c, p));
+                p.Kind = "zone"; p.Zone = h.Zone; p.Slot = h.Slot;
+                raw.PodiumSides.Add(p);
             }
-        // 离讲台最近的排 1 号槽
-        int slot = 1;
-        foreach (var (_, p) in left.OrderBy(x => x.Dist).ThenBy(x => x.P.RawText, StringComparer.Ordinal))
-        { p.Slot = slot++; raw.PodiumSides.Add(p); }
-        slot = 1;
-        foreach (var (_, p) in right.OrderBy(x => x.Dist).ThenBy(x => x.P.RawText, StringComparer.Ordinal))
-        { p.Slot = slot++; raw.PodiumSides.Add(p); }
+            else
+            {
+                p.Kind = "main"; p.Row = h.R; p.Col = h.C;
+                raw.Grid.Add((h.R, h.C, p));
+            }
+        }
         return raw;
     }
 
@@ -606,97 +572,7 @@ internal sealed class SeatChartImportDialog : Window
         return list;
     }
 
-    /// <summary>图片：OCR 识别后按 Y / X 聚类；「讲台」同一行的左右姓名归入讲台侧加座。</summary>
-    SeatChartRaw ReadImageRaw(string path)
-    {
-        var cfg = SeatOcrConfigStore.Load();
-        if (string.IsNullOrWhiteSpace(cfg.SecretId) || string.IsNullOrWhiteSpace(cfg.SecretKey))
-        {
-            if (!_canConfigOcr) SeatExchangeDialogs.AskOcrKeyConfig(this, false);
-            cfg = SeatOcrConfigStore.Load();
-        }
-        if (string.IsNullOrWhiteSpace(cfg.SecretId) || string.IsNullOrWhiteSpace(cfg.SecretKey))
-        {
-            MessageBox.Show(this, "未配置腾讯云 OCR 密钥，图片识别暂不可用。\n可先用 Excel / CSV 座位表按位置排座，或改用「名单点选落位」。",
-                "按图片位置排座", MessageBoxButton.OK, MessageBoxImage.Information);
-            return new();
-        }
-        if (!SeatExchangeDialogs.AskOcrConsent(this)) return new();
-        var provider = new TencentSeatOcrProvider();
-        var detected = Task.Run(() => provider.RecognizeAsync(path, cfg.SecretId, cfg.SecretKey, cfg.Region)).GetAwaiter().GetResult();
-        var matched = SeatOcrConfigStore.MatchToRoster(detected, _roster)
-            .Where(c => c.Student != null && !(c.Text ?? "").Contains("讲台"))
-            .GroupBy(c => c.Student!.StudentId).Select(g => g.First()).ToList();
-        if (matched.Count == 0) return new();
-        var podium = detected.FirstOrDefault(d => (d.Text ?? "").Trim().Contains("讲台"));
-        var raw = new SeatChartRaw();
-        var gridMatched = new List<SeatOcrCandidate>();
-        var left = new List<(double Dist, SeatChartPlacement P)>();
-        var right = new List<(double Dist, SeatChartPlacement P)>();
-        double tolY = 0;
-        if (podium != null)
-        {
-            var ys = matched.Select(c => c.Y).OrderBy(v => v).ToList();
-            var gaps = new List<double>();
-            for (int i = 1; i < ys.Count; i++) { double g = ys[i] - ys[i - 1]; if (g > 4) gaps.Add(g); }
-            gaps.Sort();
-            tolY = gaps.Count > 0 ? Math.Max(18, gaps[gaps.Count / 2] * 0.6) : 1e9;
-        }
-        foreach (var c in matched)
-        {
-            var p = new SeatChartPlacement { StudentId = c.Student!.StudentId, RawText = c.Text, Level = c.Level };
-            if (podium != null && Math.Abs(c.Y - podium.Y) <= tolY && Math.Abs(c.X - podium.X) > 1)
-            {
-                p.Kind = "zone";
-                if (c.X < podium.X) { p.Zone = "podium-left"; left.Add((podium.X - c.X, p)); }
-                else { p.Zone = "podium-right"; right.Add((c.X - podium.X, p)); }
-            }
-            else { p.Kind = "main"; gridMatched.Add(c); }
-        }
-        if (gridMatched.Count > 0)
-        {
-            var rowOf = ClusterRank(gridMatched.Select(c => c.Y).ToList());
-            var colOf = ClusterRank(gridMatched.Select(c => c.X).ToList());
-            for (int i = 0; i < gridMatched.Count; i++)
-            {
-                var c = gridMatched[i];
-                raw.Grid.Add((rowOf[i], colOf[i], new SeatChartPlacement
-                {
-                    StudentId = c.Student!.StudentId, RawText = c.Text, Level = c.Level, Kind = "main"
-                }));
-            }
-        }
-        int slot = 1;
-        foreach (var (_, p) in left.OrderBy(x => x.Dist)) { p.Slot = slot++; raw.PodiumSides.Add(p); }
-        slot = 1;
-        foreach (var (_, p) in right.OrderBy(x => x.Dist)) { p.Slot = slot++; raw.PodiumSides.Add(p); }
-        return raw;
-    }
-
     static int ParseInt(string s) => int.TryParse(s, out int v) ? v : 0;
-
-    static List<int> ClusterRank(List<double> values)
-    {
-        int n = values.Count;
-        var order = Enumerable.Range(0, n).OrderBy(i => values[i]).ToArray();
-        var gaps = new List<double>();
-        for (int i = 1; i < n; i++)
-        {
-            double g = values[order[i]] - values[order[i - 1]];
-            if (g > 0.5) gaps.Add(g);
-        }
-        gaps.Sort();
-        double tol = gaps.Count > 0 ? Math.Max(4.0, gaps[gaps.Count / 2] * 0.55) : 1e9;
-        var rank = new int[n];
-        int cur = 0;
-        rank[order[0]] = 0;
-        for (int i = 1; i < n; i++)
-        {
-            if (values[order[i]] - values[order[i - 1]] > tol) cur++;
-            rank[order[i]] = cur;
-        }
-        return rank.ToList();
-    }
 
     static List<SeatChartPlacement> MapByGrid(List<(int R, int C, SeatChartPlacement P)> hits,
         bool compress, int dc, int dr, bool flipV = false, bool flipH = false)
@@ -729,7 +605,16 @@ internal sealed class SeatChartImportDialog : Window
         bool comp = _compress.IsChecked == true;
         int dc = ParseInt(_colOffset.Text), dr = ParseInt(_rowOffset.Text);
         bool flipV = _flipV.IsChecked == true, flipH = _flipH.IsChecked == true;
-        var mapped = MapByGrid(_raw.Grid, comp, dc, dr, flipV, flipH);
+        List<SeatChartPlacement> mapped;
+        if (_raw.PreMapped)
+        {
+            // 表格解析已给出最终落位坐标：不做空白压缩 / 偏移 / 翻转
+            if (flipH) flipH = false;
+            if (flipV) flipV = false;
+            foreach (var h in _raw.Grid) { h.P.Row = h.R; h.P.Col = h.C; }
+            mapped = _raw.Grid.Select(h => h.P).ToList();
+        }
+        else mapped = MapByGrid(_raw.Grid, comp, dc, dr, flipV, flipH);
         var zones = _raw.PodiumSides.Select(p => new SeatChartPlacement
         {
             StudentId = p.StudentId, RawText = p.RawText, Level = p.Level,
@@ -804,6 +689,7 @@ internal sealed class SeatChartImportDialog : Window
         s += $"（主阵列 {mainCols} 列 × {mainRows} 排，总网格 {_seating.Cols} × {_seating.Rows}）";
         s += flipV ? " · 已上下翻转" : "";
         s += flipH ? " · 已左右翻转" : "";
+        s += _raw.PreMapped ? (_raw.PreMappedFromImage ? " · 已按图片讲台位置自动对齐" : " · 已按表格讲台方向自动对齐") : "";
         _summary.Text = s;
 
         var notes = new List<string>();

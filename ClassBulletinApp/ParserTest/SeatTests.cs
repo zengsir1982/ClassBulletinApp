@@ -631,6 +631,340 @@ public static class SeatTests
             try { if (File.Exists(xlsx)) File.Delete(xlsx); } catch { }
         }
 
+        // ---------- 按表格位置排座：真实座位表（原表 / 导入表 / 本机导出）姓名清洗 + 位置映射 ----------
+        foreach (var (raw, exp, label) in new (string, string, string)[]
+        {
+            ("※侯景腾1", "侯景腾", "组长标记 ※ + 尾部编号"),
+            ("林昊6,", "林昊", "尾部编号 + 逗号"),
+            ("吴圣烯6", "吴圣烯", "尾部编号"),
+            ("黄梓乐\n1组 · 7号", "黄梓乐", "导出多行单元格取第一行姓名"),
+            ("董彦进\r\n4组 · 7号", "董彦进", "导出多行（CRLF）"),
+            (" 潘彤彤1 ", "潘彤彤", "两侧空白 + 编号"),
+            ("1. 张三", "张三", "行首序号"),
+            ("张三（1号）", "张三", "尾部括号编号（全角）"),
+            ("张三(2)", "张三", "尾部括号编号（半角）"),
+            ("赵一", "赵一", "两字姓名保留"),
+            ("李欢琪", "李欢琪", "无编号姓名保留"),
+            ("讲台", "", "讲台过滤"),
+            ("讲　台", "", "全角空格讲台过滤"),
+            ("第二组", "", "组标签过滤"),
+            ("第一组                   第五组", "", "两组标签同格过滤"),
+            ("后门", "", "后门过滤"),
+            ("前门", "", "前门过滤"),
+            ("八年级22班座位表", "", "标题过滤"),
+            ("八年级(22)班 · 座位表", "", "导出标题过滤"),
+            ("导出时间 2026-12-28 08:39　·　总网格 8 列 × 7 排（主阵列 8 × 6）", "", "导出副标题过滤"),
+            ("附注", "", "附注过滤"),
+            ("未排座学生：0 人（全部在读学生均已排座）", "", "附注行过滤"),
+            ("加座带图例：浅黄格 = 已标加座格", "", "图例行过滤"),
+            ("张小明 李四", "", "一格两人不当作单个姓名"),
+            ("20260101", "", "纯数字过滤"),
+        })
+            Check(SeatChartRosterBootstrap.ExtractName(raw) == exp,
+                $"表格姓名清洗：{label}「{raw.Replace("\r", "").Replace("\n", "↵")}」→「{exp}」");
+
+        // 测试布局：主阵列 8×6 + 底排加座带 1 排 + 讲台左右侧加座各 2 位
+        var chartLay = SeatService.CreateDefaultLayout();
+        chartLay.Cols = 8; chartLay.Rows = 7; chartLay.ExtraLeftCols = 0; chartLay.ExtraRightCols = 0;
+        chartLay.ExtraBottomRows = 1; chartLay.ExtraSeats = new();
+        SeatService.RebuildCells(chartLay);
+        chartLay.ExtraZones.Add(new SeatExtraZone { Id = "pl", Name = "讲台左", Anchor = "podium-left", Slots = new() { "1", "2" } });
+        chartLay.ExtraZones.Add(new SeatExtraZone { Id = "pr", Name = "讲台右", Anchor = "podium-right", Slots = new() { "1", "2" } });
+        SeatService.SyncExtraZoneCells(chartLay);
+        Check(SeatService.MainCols(chartLay) == 8 && SeatService.MainRows(chartLay) == 6
+              && SeatService.IsBandCell(chartLay, 6, 3) && SeatService.IsMainCell(chartLay, 0, 0),
+            "表格解析测试布局：主阵列 8×6 + 底排加座带 + 讲台左右侧加座");
+
+        string[] sur = "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马".ToCharArray().Select(ch => ch.ToString()).ToArray();
+        string Nm(int i) => sur[i] + "明";     // 52 个互不相同且不含表头关键词的两字姓名
+        SeatChartNameHit? HitAt(List<SeatChartNameHit> hs, int r, int c) => hs.FirstOrDefault(h => !h.IsZone && h.R == r && h.C == c);
+        SeatChartNameHit? ZoneAt(List<SeatChartNameHit> hs, string zone, int slot) => hs.FirstOrDefault(h => h.IsZone && h.Zone == zone && h.Slot == slot);
+        bool MainAll(List<SeatChartNameHit> hs)
+        {
+            for (int r = 0; r < 6; r++)
+                for (int c = 0; c < 8; c++)
+                {
+                    var h = HitAt(hs, r, c);
+                    if (h == null || h.RawText != Nm(r * 8 + c)) return false;
+                }
+            return true;
+        }
+
+        // 夹具 1：本机导出版式（标题 / 副标题合并行、讲台在上「讲　台」合并、姓名↵N组 · N号、底排加座带、附注图例行）
+        string fxExport = Path.Combine(Path.GetTempPath(), "seat_chart_export_" + Guid.NewGuid().ToString("N") + ".xlsx");
+        // 夹具 2：导入表版式（8 列纯网格、讲台在下居中合并、讲台行左右两侧各 1 人、第一排单座）
+        string fxImport = Path.Combine(Path.GetTempPath(), "seat_chart_import_" + Guid.NewGuid().ToString("N") + ".xlsx");
+        // 夹具 3：老师原表版式（12 列含过道列、座位跨高低两行、※ 组长标记 + 组内编号、讲台在下、组标签 / 前后门 / 备注）
+        string fxRaw = Path.Combine(Path.GetTempPath(), "seat_chart_raw_" + Guid.NewGuid().ToString("N") + ".xlsx");
+        try
+        {
+            using (var wb = new ClosedXML.Excel.XLWorkbook())
+            {
+                var ws = wb.AddWorksheet("座位表");
+                ws.Cell(1, 1).Value = "八年级(22)班 · 座位表";
+                ws.Range(1, 1, 1, 8).Merge();
+                ws.Cell(2, 1).Value = "导出时间 2026-12-28 08:39　·　总网格 8 列 × 7 排（主阵列 8 × 6）　·　讲台在上方，学生面向讲台（↑）";
+                ws.Range(2, 1, 2, 8).Merge();
+                ws.Cell(3, 3).Value = Nm(50) + "\n1组 · 7号";
+                ws.Cell(3, 4).Value = "讲　台";
+                ws.Range(3, 4, 3, 5).Merge();
+                ws.Cell(3, 6).Value = Nm(51) + "\n4组 · 7号";
+                for (int rr = 0; rr < 6; rr++)
+                    for (int cc = 0; cc < 8; cc++)
+                        ws.Cell(4 + rr, cc + 1).Value = Nm(rr * 8 + cc) + "\n" + (cc + 1) + "组 · " + (rr + 1) + "号";
+                ws.Cell(10, 4).Value = Nm(48) + "\n6组 · 7号";
+                ws.Cell(10, 6).Value = Nm(49) + "\n2组 · 7号";
+                ws.Cell(12, 1).Value = "附注";
+                ws.Range(12, 1, 12, 8).Merge();
+                ws.Cell(13, 1).Value = "未排座学生：0 人（全部在读学生均已排座）";
+                ws.Range(13, 1, 13, 8).Merge();
+                ws.Cell(14, 1).Value = "加座带图例：浅黄格 = 已标加座格；未标加座格为空位不占号";
+                ws.Range(14, 1, 14, 8).Merge();
+                wb.SaveAs(fxExport);
+            }
+            var h1 = SeatChartTableReader.ReadHits(fxExport, chartLay);
+            Check(h1.Count == 52 && MainAll(h1),
+                $"本机导出版式座位表：48 主阵列逐格落位正确（共识别 {h1.Count} 处姓名）");
+            Check(HitAt(h1, 6, 3)?.RawText == Nm(48) && HitAt(h1, 6, 5)?.RawText == Nm(49),
+                "本机导出版式座位表：底排加座带 (6,3) / (6,5) 落位正确");
+            Check(ZoneAt(h1, "podium-left", 1)?.RawText == Nm(50) && ZoneAt(h1, "podium-right", 1)?.RawText == Nm(51),
+                "本机导出版式座位表：讲台左侧 / 右侧各 1 人落位正确");
+            Check(!h1.Any(h => h.RawText.Contains("附注") || h.RawText.Contains("图例") || h.RawText.Contains("未排座") || h.RawText.Contains("座位表")),
+                "本机导出版式座位表：标题 / 附注 / 图例不混入姓名");
+
+            using (var wb = new ClosedXML.Excel.XLWorkbook())
+            {
+                var ws = wb.AddWorksheet("Sheet1");
+                ws.Cell(1, 4).Value = Nm(48);                       // 第一排单座（离讲台最远）
+                for (int rr = 2; rr <= 7; rr++)
+                {
+                    int rowIdx = 7 - rr;                            // 讲台在下：源表底排 = 靠讲台第 1 排
+                    for (int cc = 0; cc < 8; cc++)
+                    {
+                        string txt = Nm(rowIdx * 8 + cc);
+                        if (rr == 3 && cc == 1) txt = "※" + txt + "1";
+                        else if (rr == 4 && cc == 7) txt = txt + "6,";
+                        else if (rr == 6 && cc == 4) { }
+                        else txt = txt + (cc + 1);
+                        ws.Cell(rr, cc + 1).Value = txt;
+                    }
+                }
+                ws.Cell(8, 2).Value = Nm(50);
+                ws.Cell(8, 4).Value = "讲台";
+                ws.Range(8, 4, 8, 5).Merge();
+                ws.Cell(8, 7).Value = Nm(51);
+                wb.SaveAs(fxImport);
+            }
+            var h2 = SeatChartTableReader.ReadHits(fxImport, chartLay);
+            Check(h2.Count == 51 && MainAll(h2),
+                $"导入表版式（讲台在下）：自动上下翻转后 48 主阵列逐格落位正确（共识别 {h2.Count} 处姓名）");
+            Check(HitAt(h2, 6, 3)?.RawText == Nm(48), "导入表版式：第一排单座落到底排加座带 (6,3)");
+            Check(ZoneAt(h2, "podium-left", 1)?.RawText == Nm(50) && ZoneAt(h2, "podium-right", 1)?.RawText == Nm(51),
+                "导入表版式：讲台行左右两侧姓名归讲台侧加座");
+            Check(!h2.Any(x => x.IsZone && x.Zone != "podium-left" && x.Zone != "podium-right"),
+                "导入表版式：讲台只归为 podium-left / podium-right");
+
+            using (var wb = new ClosedXML.Excel.XLWorkbook())
+            {
+                var ws = wb.AddWorksheet("Sheet1");
+                int[] seatCols = { 1, 2, 4, 5, 7, 8, 10, 11 };      // 0-based，12 列里 A/D/G/J 为过道 / 标签列
+                ws.Cell(1, 1).Value = "八年级22班座位表";
+                ws.Row(1).Height = 22;
+                ws.Row(2).Height = 6;
+                ws.Cell(3, 1).Value = "后门";
+                ws.Cell(16, 1).Value = "前门";
+                ws.Cell(10, 1).Value = "第二组";
+                ws.Cell(10, 4).Value = "第四组";
+                ws.Cell(10, 7).Value = "第六组";
+                ws.Cell(10, 10).Value = "第八组";
+                ws.Cell(18, 3).Value = "第一组";
+                ws.Cell(18, 5).Value = "第三组                   第五组";
+                ws.Cell(17, 12).Value = "第七组";
+                ws.Cell(20, 6).Value = "讲台";
+                ws.Cell(21, 2).Value = "备注：带※为组长，姓名后数字为组内编号";
+                for (int k = 0; k < 6; k++)
+                {
+                    int big = 3 + 2 * k, tiny = 4 + 2 * k;
+                    ws.Row(big).Height = 40;
+                    ws.Row(tiny).Height = 6;
+                    for (int j = 0; j < 8; j++)
+                    {
+                        string name = Nm((5 - k) * 8 + j);          // 讲台在下：表顶那排 = 第 6 排
+                        int col1 = seatCols[j] + 1;
+                        if (k % 2 == 0)
+                        {
+                            ws.Cell(big, col1).Value = "※" + name + "1";
+                            ws.Range(big, col1, tiny, col1).Merge();
+                        }
+                        else
+                        {
+                            ws.Cell(tiny, col1).Value = j == 7 ? name + "6," : name + (j % 6 + 1);
+                        }
+                    }
+                }
+                for (int c = 1; c <= 12; c++)
+                    ws.Column(c).Width = (c == 1 || c == 4 || c == 7 || c == 10) ? 4 : 10;
+                wb.SaveAs(fxRaw);
+            }
+            var h3 = SeatChartTableReader.ReadHits(fxRaw, chartLay);
+            Check(h3.Count == 48 && MainAll(h3) && !h3.Any(x => x.IsZone),
+                $"原表版式（12 列含过道、高低两行合并、※ + 编号、讲台在下）：48 人逐格落位正确（共识别 {h3.Count} 处姓名）");
+            Check(!h3.Any(x => x.RawText.Contains("组") || x.RawText.Contains("门") || x.RawText.Contains("讲台")
+                               || x.RawText.Contains("备注") || x.RawText.Contains("座位表")),
+                "原表版式：讲台 / 组标签 / 前后门 / 备注 / 标题不混入姓名");
+        }
+        finally
+        {
+            try { if (File.Exists(fxExport)) File.Delete(fxExport); } catch { }
+            try { if (File.Exists(fxImport)) File.Delete(fxImport); } catch { }
+            try { if (File.Exists(fxRaw)) File.Delete(fxRaw); } catch { }
+        }
+
+        Check(SeatChartRosterBootstrap.ExtractName("1组") == "" && SeatChartRosterBootstrap.ExtractName("张三1组") == "张三",
+            "表格姓名清洗：纯组编号 / 姓名后组编号");
+
+        // ---------- 按图片位置排座（OCR）：中心坐标 + 框高容差 / 倾斜纠偏 / 补空列 / 对齐布局 ----------
+        {
+            string Nx(int i) => (i < 52 ? "甲" : "乙") + sur[i % sur.Length];   // 最多 104 个互不相同的两字姓名
+            SeatOcrCandidate Oc(string text, double x, double y, double w = 84, double h = 36, double conf = 0.95)
+                => new() { Text = text, X = x, Y = y, W = w, H = h, Confidence = conf };
+            var rnd = new Random(20261228);
+            double J() => rnd.Next(-5, 6);
+            bool MainGrid(List<SeatChartNameHit> hs, bool flippedV = false)
+            {
+                for (int rr = 0; rr < 6; rr++)
+                    for (int cc = 0; cc < 8; cc++)
+                    {
+                        var h = HitAt(hs, flippedV ? 5 - rr : rr, cc);
+                        if (h == null || h.RawText != Nx(rr * 8 + cc)) return false;
+                    }
+                return true;
+            }
+
+            // A）摆正截图：讲台在上、抖动 ±5px、长短 / 装饰文字（※ + 编号 / 逗号 / 多行 / 括号编号）、
+            //    底排加座带 2 人、讲台同行左右各 1 人、组标签 / 备注 / 后门等干扰文字
+            var ocrA = new List<SeatOcrCandidate>();
+            for (int rr = 0; rr < 6; rr++)
+                for (int cc = 0; cc < 8; cc++)
+                {
+                    int i = rr * 8 + cc;
+                    string txt = i switch
+                    {
+                        5 => "※" + Nx(i) + "1",
+                        12 => Nx(i) + "6,",
+                        20 => Nx(i) + "\n1组 · 7号",
+                        33 => Nx(i) + "（2号）",
+                        _ => Nx(i)
+                    };
+                    ocrA.Add(Oc(txt, 140 + cc * 110 + J(), 120 + rr * 75 + J()));
+                }
+            ocrA.Add(Oc(Nx(48), 140 + 3 * 110 + J(), 120 + 6 * 75 + J()));
+            ocrA.Add(Oc(Nx(49), 140 + 5 * 110 + J(), 120 + 6 * 75 + J()));
+            ocrA.Add(Oc("讲台", 525, 60, 160, 36));
+            ocrA.Add(Oc(Nx(50), 380, 62));
+            ocrA.Add(Oc(Nx(51), 680, 57));
+            ocrA.Add(Oc("1组", 380, 640));
+            ocrA.Add(Oc("第一组", 300, 690));
+            ocrA.Add(Oc("备注：带※为组长", 500, 720));
+            ocrA.Add(Oc("讲台", 525, 60, 160, 36));
+            ocrA.Add(Oc("后门", 80, 640));
+            var mA = SeatChartOcrMapper.Map(ocrA, chartLay);
+            Check(mA.Count == 52 && MainGrid(mA),
+                $"OCR 图片版：抖动截图 48 主阵列逐格落位正确（含装饰文字清洗；共 {mA.Count} 处）");
+            Check(HitAt(mA, 6, 3)?.RawText == Nx(48) && HitAt(mA, 6, 5)?.RawText == Nx(49),
+                "OCR 图片版：底排加座带 (6,3) / (6,5) 落位正确");
+            Check(ZoneAt(mA, "podium-left", 1)?.RawText == Nx(50) && ZoneAt(mA, "podium-right", 1)?.RawText == Nx(51),
+                "OCR 图片版：讲台同行左右姓名归讲台侧加座");
+            Check(!mA.Any(h => h.RawText.Contains("组") || h.RawText.Contains("备注") || h.RawText.Contains("后门")
+                               || h.RawText.Contains("讲台")),
+                "OCR 图片版：组标签 / 编号 / 备注 / 后门不混入姓名");
+
+            // B）整列空位（图片里完全空白）：补空列，其后各列不错位
+            var ocrB = new List<SeatOcrCandidate>();
+            for (int rr = 0; rr < 6; rr++)
+                for (int cc = 0; cc < 8; cc++)
+                {
+                    if (cc == 2) continue;
+                    ocrB.Add(Oc(Nx(rr * 8 + cc), 140 + cc * 110 + J(), 120 + rr * 75 + J()));
+                }
+            var mB = SeatChartOcrMapper.Map(ocrB, chartLay);
+            Check(mB.Count == 42 && mB.All(h => !h.IsZone && h.C != 2)
+                  && HitAt(mB, 0, 0)?.RawText == Nx(0) && HitAt(mB, 0, 3)?.RawText == Nx(3)
+                  && HitAt(mB, 5, 1)?.RawText == Nx(41) && HitAt(mB, 5, 3)?.RawText == Nx(43),
+                $"OCR 图片版：整列空位自动补空列、其后各列不错位（{mB.Count} 人）");
+
+            // C）带左加座列的布局：9 视觉列（左 1 为加座带）按主阵列左边界对齐，左加座列 C = -1
+            var ocrLeftLay = SeatService.CreateDefaultLayout();
+            ocrLeftLay.Cols = 9; ocrLeftLay.Rows = 6; ocrLeftLay.ExtraLeftCols = 1; ocrLeftLay.ExtraRightCols = 0;
+            ocrLeftLay.ExtraBottomRows = 0; ocrLeftLay.ExtraSeats = new();
+            SeatService.RebuildCells(ocrLeftLay);
+            SeatService.SyncExtraZoneCells(ocrLeftLay);
+            var ocrC = new List<SeatOcrCandidate>();
+            for (int rr = 0; rr < 6; rr++)
+                for (int k = 0; k < 9; k++)
+                    ocrC.Add(Oc(Nx(rr * 9 + k), 100 + k * 100 + J(), 100 + rr * 70 + J()));
+            var mC = SeatChartOcrMapper.Map(ocrC, ocrLeftLay);
+            bool leftOk = SeatService.MainCols(ocrLeftLay) == 8 && mC.Count == 54;
+            for (int rr = 0; rr < 6 && leftOk; rr++)
+            {
+                var band = mC.FirstOrDefault(h => !h.IsZone && h.R == rr && h.C == -1);
+                if (band == null || band.RawText != Nx(rr * 9)) { leftOk = false; break; }
+                for (int cc = 0; cc < 8; cc++)
+                {
+                    var h = HitAt(mC, rr, cc);
+                    if (h == null || h.RawText != Nx(rr * 9 + cc + 1)) { leftOk = false; break; }
+                }
+            }
+            Check(leftOk, $"OCR 图片版：带左加座列时按视觉列对齐（左加座 C=-1、主阵列不错位；{mC.Count} 处）");
+
+            // D）拍照倾斜 2.5° + 讲台在下：先纠偏再按讲台方向翻转
+            double cxD = 525, cyD = 300;
+            void Rot(double deg, ref double x, ref double y)
+            {
+                double a = deg * Math.PI / 180.0, co = Math.Cos(a), si = Math.Sin(a);
+                double dx = x - cxD, dy = y - cyD;
+                x = cxD + dx * co + dy * si;
+                y = cyD - dx * si + dy * co;
+            }
+            var ocrD = new List<SeatOcrCandidate>();
+            for (int rr = 0; rr < 6; rr++)
+                for (int cc = 0; cc < 8; cc++)
+                {
+                    double x = 140 + cc * 110 + J(), y = 120 + rr * 75 + J();
+                    Rot(2.5, ref x, ref y);
+                    ocrD.Add(Oc(Nx(rr * 8 + cc), x, y));
+                }
+            double pxD = 525, pyD = 560;
+            Rot(2.5, ref pxD, ref pyD);
+            ocrD.Add(Oc("讲台", pxD, pyD, 160, 36));
+            var mD = SeatChartOcrMapper.Map(ocrD, chartLay);
+            Check(mD.Count == 48 && MainGrid(mD, flippedV: true),
+                $"OCR 图片版：拍照倾斜 2.5° + 讲台在下自动纠偏并翻转（共 {mD.Count} 处）");
+
+            // E）无布局（默认 8×6）：按默认主阵列映射并补空列
+            var mE = SeatChartOcrMapper.Map(new List<SeatOcrCandidate>
+            {
+                Oc("甲赵", 100, 100), Oc("甲钱", 100, 170),
+                Oc("甲孙", 200, 100), Oc("甲李", 300, 100), Oc("甲周", 500, 100),
+            }, null);
+            Check(mE.Count == 5 && HitAt(mE, 0, 0)?.RawText == "甲赵" && HitAt(mE, 0, 1)?.RawText == "甲孙"
+                  && HitAt(mE, 0, 2)?.RawText == "甲李" && HitAt(mE, 0, 4)?.RawText == "甲周"
+                  && HitAt(mE, 1, 0)?.RawText == "甲钱",
+                "OCR 图片版：无布局时按默认 8×6 主阵列映射并补空列");
+
+            // F）同一列被抖动拆成两簇（470 / 515，间距大于容差但明显小于列距）：自动并回，不挤占后续列
+            var ocrF = new List<SeatOcrCandidate>();
+            for (int rr = 0; rr < 6; rr++)
+                for (int cc = 0; cc < 8; cc++)
+                {
+                    double x = cc == 3 ? 515 - (rr % 2) * 45 : 140 + cc * 110;
+                    ocrF.Add(Oc(Nx(rr * 8 + cc), x + J() * 0.5, 120 + rr * 75 + J()));
+                }
+            var mF = SeatChartOcrMapper.Map(ocrF, chartLay);
+            Check(mF.Count == 48 && MainGrid(mF),
+                $"OCR 图片版：同列被抖动拆成两簇时自动并回、后续列不错位（共 {mF.Count} 处）");
+        }
+
         Console.WriteLine($"=== 座位表断言：{_pass} 通过 / {_fail} 失败 ===");
         if (_fail > 0) Environment.ExitCode = 1;
     }

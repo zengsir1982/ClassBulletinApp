@@ -1594,7 +1594,22 @@ public partial class SeatPage
     {
         var dlg = new SeatChartImportDialog(OwnerWin, _roster, _seating, SeatExchangeDialogs.CanConfigureOcrKeys);
         if (!string.IsNullOrWhiteSpace(preloadPath)) dlg.PreloadFile(preloadPath!, image);
-        if (dlg.ShowDialog() != true || dlg.Result == null || dlg.Result.Count == 0) return;
+        bool ok = dlg.ShowDialog() == true;
+        ApplyChartImportDialog(dlg, ok);
+    }
+
+    /// <summary>
+    /// 按位置排座向导关闭后的处理：确认写入；若用户没确认，但向导里在云端识别隐私告知选了「不用，改对照落位」，
+    /// 则带所选图片直接进入「图片版对照落位」（点座位格 → 从本地名单挑人落位）。
+    /// </summary>
+    internal void ApplyChartImportDialog(SeatChartImportDialog dlg, bool ok)
+    {
+        if (!ok || dlg.Result == null || dlg.Result.Count == 0)
+        {
+            if (!string.IsNullOrWhiteSpace(dlg.CompareFallbackImage))
+                EnterCompareMode(dlg.CompareFallbackImage!);
+            return;
+        }
         BackupBeforeOverwrite("按表格/图片位置排座前");
         var newStudents = dlg.NewStudents ?? new List<SeatStudent>();
         // C3：校对确认的新学生先并入座位表名单（取消校对时不会走到这里，名单保持原样）
@@ -1722,6 +1737,18 @@ public partial class SeatPage
         bool canConfigOcr = SeatExchangeDialogs.CanConfigureOcrKeys;
         var res = SeatExchangeDialogs.AskImport(OwnerWin, _settings, canConfigOcr);
         if (res == null) return;
+        ApplyImportResult(res);
+    }
+
+    /// <summary>处理「导入与排座」结果；Kind=compare = 在云端识别告知里选「不用，改对照落位」→ 带图进入图片对照落位。</summary>
+    internal void ApplyImportResult(SeatImportResult res)
+    {
+        if (res == null) return;
+        if (res.Kind == "compare")
+        {
+            EnterCompareMode(string.IsNullOrWhiteSpace(res.ImagePath) ? res.FileName : res.ImagePath);
+            return;
+        }
         if (res.Kind == "chart")
         {
             OpenChartImportFrom(res.FileName, res.ChartIsImage);
@@ -1811,13 +1838,30 @@ public partial class SeatPage
     {
         var dlg = new OpenFileDialog { Title = "选择图片版座位表（仅本机读取，零联网）", Filter = "图片 (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg" };
         if (dlg.ShowDialog(OwnerWin) != true) return;
-        _compareImage = dlg.FileName;
+        EnterCompareMode(dlg.FileName);
+    }
+
+    /// <summary>带指定图片进入「图片版对照落位」（不弹选图框）：原图只读垫底，点座位格 → 从本地名单挑人落位。</summary>
+    internal void EnterCompareMode(string imagePath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+        {
+            MessageBox.Show(OwnerWin, "找不到座位表图片：" + (imagePath ?? ""), "图片版对照落位",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        _compareImage = imagePath;
         _compareMode = true;
         _editMode = false;
         _mode = "seat";
+        _pendingStudentId = "";
+        _pickedCells.Clear();
         RenderAll();
         SetStatus("对照落位：点座位格 → 从本地名单挑人落位；识别预填为应急可选项");
     }
+
+    internal bool DiagCompareMode => _compareMode;
+    internal string DiagCompareImage => _compareImage ?? "";
 
     void OpenExportMenu(Button anchor)
     {

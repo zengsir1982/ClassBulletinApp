@@ -4433,6 +4433,284 @@ public partial class App : System.Windows.Application
                 }
                 finally { try { File.Delete(csv); } catch { } }
             });
+            Check("按表格位置排座：真实座位表（本机导出 / 导入表 / 老师原表）姓名与位置准确识别", () =>
+            {
+                var lay = SeatService.CreateDefaultLayout();
+                lay.Cols = 8; lay.Rows = 7; lay.ExtraLeftCols = 0; lay.ExtraRightCols = 0;
+                lay.ExtraBottomRows = 1; lay.ExtraSeats = new();
+                SeatService.RebuildCells(lay);
+                lay.ExtraZones.Add(new SeatExtraZone { Id = "pl", Name = "讲台左", Anchor = "podium-left", Slots = new() { "1", "2" } });
+                lay.ExtraZones.Add(new SeatExtraZone { Id = "pr", Name = "讲台右", Anchor = "podium-right", Slots = new() { "1", "2" } });
+                SeatService.SyncExtraZoneCells(lay);
+                if (SeatService.MainCols(lay) != 8 || SeatService.MainRows(lay) != 6 || !SeatService.IsBandCell(lay, 6, 3))
+                    throw new Exception("测试布局不对：主阵列 8×6 + 底排加座带");
+
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                var roster = page.DiagRoster;
+                string[] need = { "田雅涵", "黄湘莹", "许紫莹", "黄梓乐", "董彦进", "吴圣烯", "林可嘉", "侯景腾", "李福梽", "李晓烔" };
+                if (need.Any(n => !roster.ActiveStudents.Any(s => s.Name == n)))
+                    throw new Exception("诊断名单缺测试学生");
+                string sidOf(string n) => roster.ActiveStudents.First(s => s.Name == n).StudentId;
+                string[] files =
+                {
+                    @"F:\座位表_八年级(22)班_20261228.xlsx",
+                    @"F:\study\参考资料\八22班座位表.xlsx",
+                    @"F:\study\参考资料\八22班座位表导入.xlsx"
+                };
+                foreach (var f in files)
+                    if (!File.Exists(f)) throw new Exception("缺少测试座位表：" + f);
+
+                SeatChartImportDialog? dlg = null;
+                try
+                {
+                    void Load(string path)
+                    {
+                        if (dlg != null) { try { dlg.Close(); } catch { } }
+                        dlg = new SeatChartImportDialog(null, roster, lay, false);
+                        dlg.DiagLoadTable(path);
+                        dlg.DiagSetAutoMark(true);
+                        if (dlg.DiagFlipV || dlg.DiagFlipH) throw new Exception("表格已按布局对齐，不应再自动翻转");
+                    }
+                    SeatChartPlacement? Find(string name)
+                        => dlg!.DiagPlacements.FirstOrDefault(p => p.StudentId == sidOf(name));
+                    void AssertMain(string name, int r, int c, Dictionary<string, (int R, int C)> exp, string tag)
+                    {
+                        var p = Find(name);
+                        if (p == null || p.Kind != "main" || p.Row != exp[name].R || p.Col != exp[name].C || p.StudentId != sidOf(name))
+                            throw new Exception($"{tag}：{name} 主阵列落位不对（实际 {p?.Kind} R{p?.Row} C{p?.Col} / 期望 R{exp[name].R} C{exp[name].C}）");
+                    }
+                    void AssertBand(string name, int r, int c, string tag)
+                    {
+                        var p = Find(name);
+                        if (p == null || p.Kind != "band" || p.Row != r || p.Col != c || !p.NeedsMark)
+                            throw new Exception($"{tag}：{name} 加座带落位不对（实际 {p?.Kind} R{p?.Row} C{p?.Col}）");
+                    }
+                    void AssertZone(string name, string zone, int slot, string tag)
+                    {
+                        var p = Find(name);
+                        if (p == null || p.Kind != "zone" || p.Zone != zone || p.Slot != slot)
+                            throw new Exception($"{tag}：{name} 讲台侧落位不对（实际 {p?.Kind} {p?.Zone}#{p?.Slot}）");
+                    }
+                    void AssertMainAll(Dictionary<string, (int R, int C)> exp, string tag)
+                    {
+                        foreach (var kv in exp) AssertMain(kv.Key, kv.Value.R, kv.Value.C, exp, tag);
+                    }
+
+                    // 1) 本机导出版：52 人（主阵列 48 + 底排加座带 2 + 讲台侧 2），多行姓名 / 附注行都能处理
+                    Load(files[0]);
+                    if (dlg!.DiagPlacements.Count != 52 || dlg.DiagPlacements.Select(p => p.StudentId).Distinct().Count() != 52)
+                        throw new Exception("本机导出版：应落位 52 人，实际 " + dlg.DiagPlacements.Count);
+                    AssertMainAll(new Dictionary<string, (int R, int C)>
+                    {
+                        ["田雅涵"] = (0, 0), ["莫宏斌"] = (0, 1), ["张华坚"] = (0, 7),
+                        ["钟铭轩"] = (1, 0), ["黄羿图"] = (2, 0), ["张晋涛"] = (2, 7), ["林昊"] = (3, 7),
+                        ["李福梽"] = (4, 0), ["侯景腾"] = (4, 5), ["黄煜"] = (4, 6), ["许紫莹"] = (4, 7),
+                        ["黄湘莹"] = (5, 7)
+                    }, "本机导出版");
+                    AssertBand("吴圣烯", 6, 3, "本机导出版");
+                    AssertBand("林可嘉", 6, 5, "本机导出版");
+                    AssertZone("黄梓乐", "podium-left", 1, "本机导出版");
+                    AssertZone("董彦进", "podium-right", 1, "本机导出版");
+                    if (!dlg.DiagSummaryText.Contains("识别 52 处姓名 · 命中在读名单 52 人 · 主阵列 48 · 加座带 2（自动补标 2 格） · 讲台侧 2")
+                        || !dlg.DiagSummaryText.Contains("已按表格讲台方向自动对齐"))
+                        throw new Exception("本机导出版摘要不对：" + dlg.DiagSummaryText);
+                    if (dlg.DiagZonePreviewCount != 2 || dlg.DiagPreviewCellCount != 71)
+                        throw new Exception($"本机导出版预览不对：讲台侧面板 {dlg.DiagZonePreviewCount} / 预览格 {dlg.DiagPreviewCellCount}");
+
+                    // 2) 导入表（讲台在下 + 第一排单座 + 错别字李福志 / 李晓炯）：自动上下翻转，51 人
+                    Load(files[2]);
+                    if (dlg!.DiagPlacements.Count != 51)
+                        throw new Exception("导入表：应落位 51 人，实际 " + dlg.DiagPlacements.Count);
+                    AssertMainAll(new Dictionary<string, (int R, int C)>
+                    {
+                        ["田雅涵"] = (0, 0), ["张华坚"] = (0, 7), ["黄羿图"] = (2, 0), ["林昊"] = (3, 7),
+                        ["李福梽"] = (4, 0), ["侯景腾"] = (4, 5), ["黄煜"] = (4, 6), ["黄湘莹"] = (4, 7),
+                        ["李晓烔"] = (5, 2), ["许紫莹"] = (5, 7)
+                    }, "导入表");
+                    AssertBand("吴圣烯", 6, 3, "导入表");
+                    AssertZone("黄梓乐", "podium-left", 1, "导入表");
+                    AssertZone("董彦进", "podium-right", 1, "导入表");
+                    if (dlg.DiagPlacements.Any(p => p.StudentId == sidOf("林可嘉")))
+                        throw new Exception("导入表里本来没有林可嘉，不应识别出");
+                    if (Find("李福梽")!.Level != "mid" || Find("李晓烔")!.Level != "mid")
+                        throw new Exception("导入表错别字应记为姓名相近（mid）命中");
+                    if (!dlg.DiagSummaryText.Contains("识别 51 处姓名 · 命中在读名单 51 人 · 主阵列 48 · 加座带 1（自动补标 1 格） · 讲台侧 2"))
+                        throw new Exception("导入表摘要不对：" + dlg.DiagSummaryText);
+
+                    // 3) 老师原表（※ 组长 + 编号 + 过道列 + 跨高低行 + 讲台在下 + 组标签/前后门/备注）：52 人
+                    Load(files[1]);
+                    if (dlg!.DiagPlacements.Count != 52)
+                        throw new Exception("老师原表：应落位 52 人，实际 " + dlg.DiagPlacements.Count);
+                    AssertMainAll(new Dictionary<string, (int R, int C)>
+                    {
+                        ["田雅涵"] = (0, 0), ["张华坚"] = (0, 7), ["钟铭轩"] = (1, 0), ["张书宁"] = (1, 2),
+                        ["黄羿图"] = (2, 0), ["林昊"] = (3, 7), ["黄湘莹"] = (4, 7), ["区锦怡"] = (5, 0),
+                        ["许紫莹"] = (5, 7)
+                    }, "老师原表");
+                    AssertBand("林可嘉", 6, 1, "老师原表");
+                    AssertBand("吴圣烯", 6, 3, "老师原表");
+                    AssertZone("黄梓乐", "podium-left", 1, "老师原表");
+                    AssertZone("董彦进", "podium-right", 1, "老师原表");
+                    if (Find("李福梽")!.Level != "mid" || Find("李晓烔")!.Level != "mid")
+                        throw new Exception("老师原表错别字应记为姓名相近（mid）命中");
+                    if (!dlg.DiagSummaryText.Contains("识别 52 处姓名 · 命中在读名单 52 人 · 主阵列 48 · 加座带 2（自动补标 2 格） · 讲台侧 2"))
+                        throw new Exception("老师原表摘要不对：" + dlg.DiagSummaryText);
+                    if (dlg.DiagPlacements.Any(p => p.RawText.Contains("组") || p.RawText.Contains("门") || p.RawText.Contains("讲台")
+                                                     || p.RawText.Contains("备注") || p.RawText.Contains("座位表")))
+                        throw new Exception("老师原表：标签文字混入了学生姓名");
+                }
+                finally { try { dlg?.Close(); } catch { } }
+                return w;
+            });
+            Check("按图片位置排座：「不用，改对照落位」进入图片版对照落位编辑界面", () =>
+            {
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                string img1 = Path.Combine(Path.GetTempPath(), "uicheck_cmp1_" + Guid.NewGuid().ToString("N") + ".png");
+                string img2 = Path.Combine(Path.GetTempPath(), "uicheck_cmp2_" + Guid.NewGuid().ToString("N") + ".png");
+                // 1×1 透明 PNG：只验证对照图垫底与模式切换，不依赖真实座位表照片
+                byte[] png1 = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+                try
+                {
+                    File.WriteAllBytes(img1, png1);
+                    File.WriteAllBytes(img2, png1);
+                    if (page.DiagCompareMode) throw new Exception("初始不应处于对照落位");
+                    // ① 按位置排座向导（选了图片）里在隐私告知点「不用，改对照落位」：向导记下图片并关闭 → 座位页进入对照落位
+                    var dlg = new SeatChartImportDialog(null, page.DiagRoster, page.DiagSeating, false);
+                    dlg.DiagDeclineToCompare(img1);
+                    if (dlg.CompareFallbackImage != img1) throw new Exception("按位置排座向导没记下待对照的图片");
+                    page.ApplyChartImportDialog(dlg, false);
+                    if (!page.DiagCompareMode || page.DiagCompareImage != img1)
+                        throw new Exception($"按位置排座向导回退未进入对照落位：compare={page.DiagCompareMode} img={page.DiagCompareImage}");
+                    // ② 导入与排座 → ④ 识别预填（应急）→ 选图片 → 隐私告知点「不用，改对照落位」：Kind=compare 结果 → 同一对照落位
+                    page.ApplyImportResult(new SeatImportResult { Kind = "compare", FileName = Path.GetFileName(img2), ImagePath = img2 });
+                    if (!page.DiagCompareMode || page.DiagCompareImage != img2)
+                        throw new Exception($"导入与排座回退未切换对照图：compare={page.DiagCompareMode} img={page.DiagCompareImage}");
+                }
+                finally
+                {
+                    try { File.Delete(img1); } catch { }
+                    try { File.Delete(img2); } catch { }
+                }
+                return w;
+            });
+            Check("按图片位置排座：OCR 姓名 + 中心坐标逐格落位（抖动 / 倾斜 / 空列 / 加座带 / 讲台侧不再只落几位）", () =>
+            {
+                var lay = SeatService.CreateDefaultLayout();
+                lay.Cols = 8; lay.Rows = 7; lay.ExtraLeftCols = 0; lay.ExtraRightCols = 0;
+                lay.ExtraBottomRows = 1; lay.ExtraSeats = new();
+                SeatService.RebuildCells(lay);
+                lay.ExtraZones.Add(new SeatExtraZone { Id = "pl", Name = "讲台左", Anchor = "podium-left", Slots = new() { "1", "2" } });
+                lay.ExtraZones.Add(new SeatExtraZone { Id = "pr", Name = "讲台右", Anchor = "podium-right", Slots = new() { "1", "2" } });
+                SeatService.SyncExtraZoneCells(lay);
+                if (SeatService.MainCols(lay) != 8 || SeatService.MainRows(lay) != 6 || !SeatService.IsBandCell(lay, 6, 3))
+                    throw new Exception("测试布局不对：主阵列 8×6 + 底排加座带");
+
+                var w = new MainWindow();
+                w.DiagEnterSeat();
+                if (w.SeatPageHost.Content is not SeatPage page) throw new Exception("座位页未创建");
+                var roster = page.DiagRoster;
+                var stu = roster.ActiveStudents
+                    .Where(s => SeatChartRosterBootstrap.ExtractName(s.Name) == s.Name && !string.IsNullOrWhiteSpace(s.Name))
+                    .GroupBy(s => SeatImporter.NormalizeName(s.Name)).Select(g => g.First()).Take(52).ToList();
+                if (stu.Count < 52) throw new Exception("在读学生不足 52 人，无法构造 52 人 OCR 座位表：" + stu.Count);
+                string idOf(int i) => stu[i].StudentId;
+
+                SeatOcrCandidate Oc(string text, double x, double y, double bw = 84, double bh = 36)
+                    => new() { Text = text, X = x, Y = y, W = bw, H = bh, Confidence = 0.95 };
+                var rnd = new Random(20261228);
+                double J() => rnd.Next(-5, 6);
+                var cands = new List<SeatOcrCandidate>();
+                for (int rr = 0; rr < 6; rr++)
+                    for (int cc = 0; cc < 8; cc++)
+                    {
+                        int i = rr * 8 + cc;
+                        string txt = i == 5 ? "※" + stu[i].Name + "1" : i == 20 ? stu[i].Name + "\n1组 · 7号" : stu[i].Name;
+                        cands.Add(Oc(txt, 140 + cc * 110 + J(), 120 + rr * 75 + J()));
+                    }
+                cands.Add(Oc(stu[48].Name, 140 + 3 * 110 + J(), 120 + 6 * 75 + J()));
+                cands.Add(Oc(stu[49].Name, 140 + 5 * 110 + J(), 120 + 6 * 75 + J()));
+                cands.Add(Oc("讲台", 525, 60, 160, 36));
+                cands.Add(Oc(stu[50].Name, 380, 62));
+                cands.Add(Oc(stu[51].Name, 680, 57));
+                cands.Add(Oc("1组", 380, 640));
+                cands.Add(Oc("备注：带※为组长", 500, 720));
+                SeatChartImportDialog? dlg = null;
+                try
+                {
+                    dlg = new SeatChartImportDialog(null, roster, lay, false);
+                    dlg.DiagLoadOcr(cands);
+                    dlg.DiagSetAutoMark(true);
+                    if (dlg.DiagFlipV || dlg.DiagFlipH) throw new Exception("图片已按讲台对齐，不应再自动翻转");
+                    if (dlg.DiagPlacements.Count != 52 || dlg.DiagPlacements.Select(p => p.StudentId).Distinct().Count() != 52)
+                        throw new Exception($"OCR 图片版应落位 52 人，实际 {dlg.DiagPlacements.Count}");
+                    SeatChartPlacement? Find(int idx) => dlg!.DiagPlacements.FirstOrDefault(p => p.StudentId == idOf(idx));
+                    for (int rr = 0; rr < 6; rr++)
+                        for (int cc = 0; cc < 8; cc++)
+                        {
+                            var p = Find(rr * 8 + cc);
+                            if (p == null || p.Kind != "main" || p.Row != rr || p.Col != cc)
+                                throw new Exception($"OCR 图片版主阵列第 {rr + 1} 排第 {cc + 1} 列落位不对：{stu[rr * 8 + cc].Name} 实际 {p?.Kind} R{p?.Row} C{p?.Col}");
+                        }
+                    var b48 = Find(48); var b49 = Find(49);
+                    if (b48 == null || b48.Kind != "band" || b48.Row != 6 || b48.Col != 3
+                        || b49 == null || b49.Kind != "band" || b49.Row != 6 || b49.Col != 5)
+                        throw new Exception($"OCR 图片版底排加座带落位不对：{b48?.Kind} R{b48?.Row} C{b48?.Col} / {b49?.Kind} R{b49?.Row} C{b49?.Col}");
+                    var z50 = Find(50); var z51 = Find(51);
+                    if (z50 == null || z50.Kind != "zone" || z50.Zone != "podium-left" || z50.Slot != 1
+                        || z51 == null || z51.Kind != "zone" || z51.Zone != "podium-right" || z51.Slot != 1)
+                        throw new Exception("OCR 图片版讲台侧落位不对");
+                    if (!dlg.DiagSummaryText.Contains("识别 52 处姓名 · 命中在读名单 52 人 · 主阵列 48 · 加座带 2（自动补标 2 格） · 讲台侧 2")
+                        || !dlg.DiagSummaryText.Contains("已按图片讲台位置自动对齐")
+                        || dlg.DiagSummaryText.Contains("超出总网格") || dlg.DiagSummaryText.Contains("未写入"))
+                        throw new Exception("OCR 图片版摘要不对：" + dlg.DiagSummaryText);
+
+                    // 倾斜 2.5° + 讲台在下 + 第 3 列整列空位：纠偏 / 翻转 / 补空列后仍逐格落位（不再只落几位）
+                    var rnd2 = new Random(7);
+                    double J2() => rnd2.Next(-4, 5);
+                    double cx = 525, cy = 300;
+                    void Rot(double deg, ref double x, ref double y)
+                    {
+                        double a = deg * Math.PI / 180.0, co = Math.Cos(a), si = Math.Sin(a);
+                        double dx = x - cx, dy = y - cy;
+                        x = cx + dx * co + dy * si;
+                        y = cy - dx * si + dy * co;
+                    }
+                    var skew = new List<SeatOcrCandidate>();
+                    for (int rr = 0; rr < 6; rr++)
+                        for (int cc = 0; cc < 8; cc++)
+                        {
+                            if (cc == 2) continue;
+                            double x = 140 + cc * 110 + J2(), y = 120 + rr * 75 + J2();
+                            Rot(2.5, ref x, ref y);
+                            skew.Add(Oc(stu[rr * 8 + cc].Name, x, y));
+                        }
+                    double px = 525, py = 560;
+                    Rot(2.5, ref px, ref py);
+                    skew.Add(Oc("讲台", px, py, 160, 36));
+                    try { dlg.Close(); } catch { }
+                    dlg = new SeatChartImportDialog(null, roster, lay, false);
+                    dlg.DiagLoadOcr(skew);
+                    dlg.DiagSetAutoMark(true);
+                    if (dlg.DiagPlacements.Count != 42 || dlg.DiagPlacements.Any(p => p.StudentId == idOf(2)))
+                        throw new Exception($"OCR 倾斜 + 空列图片应落位 42 人（不含空列），实际 {dlg.DiagPlacements.Count}");
+                    for (int rr = 0; rr < 6; rr++)
+                        for (int cc = 0; cc < 8; cc++)
+                        {
+                            if (cc == 2) continue;
+                            var p = dlg.DiagPlacements.FirstOrDefault(pp => pp.StudentId == idOf(rr * 8 + cc));
+                            if (p == null || p.Kind != "main" || p.Row != 5 - rr || p.Col != cc)
+                                throw new Exception($"OCR 倾斜图片主阵列落位不对：第 {rr + 1} 排第 {cc + 1} 列 {stu[rr * 8 + cc].Name} 实际 {p?.Kind} R{p?.Row} C{p?.Col}");
+                        }
+                    if (!dlg.DiagSummaryText.Contains("主阵列 42") || dlg.DiagSummaryText.Contains("超出总网格"))
+                        throw new Exception("OCR 倾斜图片摘要不对：" + dlg.DiagSummaryText);
+                }
+                finally { try { dlg?.Close(); } catch { } }
+                return w;
+            });
             Check("r3xx 优化：专注同位置 / 固定不抽双向 / 标记笔 / 分数步进 / 全天导出 / 按位置排座", () =>
             {
                 var w = new MainWindow();

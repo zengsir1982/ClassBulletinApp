@@ -41,6 +41,8 @@ internal class SeatImportResult
     public string FileName = "";
     /// <summary>Kind=chart 时：所选座位表文件是否为图片（true=OCR，false=电子表格）。</summary>
     public bool ChartIsImage;
+    /// <summary>Kind=compare 时：已在云端识别告知里选「不用，改对照落位」，带这张图片进入图片对照落位。</summary>
+    public string ImagePath = "";
 }
 
 /// <summary>座位包 / 名单导入、差异预览、展示与设置弹窗。</summary>
@@ -177,7 +179,15 @@ internal static class SeatExchangeDialogs
         {
             var imgDlg = new OpenFileDialog { Title = "选择座位表图片（仅此图上传云端）", Filter = "图片 (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg" };
             if (imgDlg.ShowDialog(owner) != true) return;
-            if (!AskOcrConsent(owner)) return;
+            if (!AskOcrConsent(owner))
+            {
+                // 不用云端 OCR：不留在本窗，直接带这张图片进入座位表的「图片版对照落位」
+                result.Kind = "compare";
+                result.FileName = Path.GetFileName(imgDlg.FileName);
+                result.ImagePath = imgDlg.FileName;
+                w.DialogResult = true;
+                return;
+            }
             var cfg = SeatOcrConfigStore.Load();
             if (!canConfigOcr && string.IsNullOrWhiteSpace(cfg.SecretId))
             {
@@ -233,6 +243,7 @@ internal static class SeatExchangeDialogs
             12, false, SeatUi.Body, wrap: TextWrapping.Wrap, margin: new Thickness(0, 10, 0, 8)));
         var ok = SeatUi.Btn("同意并识别", 32, true, 16);
         var cancel = SeatUi.Btn("不用，改对照落位", 32, pad: 16);
+        cancel.ToolTip = "不调用云端 OCR，直接带这张图片进入「图片版对照落位」：点座位格 → 从本地名单挑人落位";
         ok.Click += (_, _) => w.DialogResult = true;
         cancel.Click += (_, _) => w.DialogResult = false;
         root.Children.Add(SeatUi.DialogFooter(ok, cancel));
